@@ -152,10 +152,33 @@ export function pdfMarksBySourcePath(
  * Tuples whose indices are reversed (bullet glyphs emitted out of order,
  * #119) are normalized, and the offsets follow the same order as the indices.
  */
-export function pdfItemCoveredRange(
+/** A character range inside one text item, plus whether its extract is focused. */
+export interface CoveredItemRange {
+  start: number;
+  end: number;
+  focus: boolean;
+}
+
+/**
+ * Every character range of item `idx` that `marks` cover, one entry per
+ * mark.
+ *
+ * A single selection tuple is `[beginIndex, startOffset, endIndex, endOffset]`
+ * and inclusive on both indices, so a span covering several items covers
+ * *every character* of the middle ones and only a slice of the first and
+ * last. Returning that slice is what lets the painter highlight the selected
+ * text instead of the whole line.
+ *
+ * Every mark matters, not just the first: a line can carry several extracts
+ * with different ranges, and returning only one of them silently loses the
+ * rest. `end: Infinity` means "to the end of the item".
+ */
+export function pdfItemCoveredRanges(
   idx: number,
   marks: readonly PdfExtractMark[],
-): { start: number; end: number } | null {
+  emphasizeId: string | null,
+): CoveredItemRange[] {
+  const out: CoveredItemRange[] = [];
   for (const m of marks) {
     const [beginIndex, startOffset, endIndex, endOffset] = m.selection;
     if (!Number.isInteger(beginIndex)) continue;
@@ -166,9 +189,9 @@ export function pdfItemCoveredRange(
     const lastOffset = Math.max(firstOffset, Math.max(startOffset, endOffset));
     const start = idx === lo ? firstOffset : 0;
     const end = idx === hi ? lastOffset : Infinity;
-    return { start, end };
+    out.push({ start, end, focus: m.elementId === emphasizeId });
   }
-  return null;
+  return out;
 }
 
 /**

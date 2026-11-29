@@ -13,7 +13,7 @@
 
 import type { App } from "obsidian";
 import {
-  pdfItemCoveredRange,
+  pdfItemCoveredRanges,
   pdfTextItemPaint,
   selectLeafPdfTextSpans,
   type PdfExtractMark,
@@ -25,6 +25,7 @@ import {
   subscribePdfTextLayer,
 } from "./pdf-view";
 import { fractionInBox } from "./pdf-box";
+import { locateInTextNodes } from "./pdf-text-nodes";
 
 export const PDF_MARK_LAYER_CLASS = "ir-pdf-mark-layer";
 
@@ -95,19 +96,32 @@ function itemHighlightRects(
   el: HTMLElement,
   covered: { start: number; end: number },
 ): DOMRect[] {
-  const node = el.firstChild;
-  if (
-    node &&
-    node.nodeType === Node.TEXT_NODE &&
-    covered.end > covered.start
-  ) {
-    const range = document.createRange();
-    range.setStart(node, covered.start);
-    const end = Number.isFinite(covered.end)
-      ? Math.min(covered.end, node.nodeValue?.length ?? 0)
-      : (node.nodeValue?.length ?? 0);
-    if (end > covered.start) {
-      range.setEnd(node, end);
+  // A pdf.js span often splits its text across several text nodes (mid-line
+  // styling), so a character offset can land on any of them. Walk them and
+  // range the true boundaries; falling back to the whole item's box when
+  // they can't be ranged. Clipping to the first node instead would paint a
+  // too-short, mis-positioned rect that looks deliberate — worse than a
+  // coarse box.
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  const lengths: number[] = [];
+  let node: Node | null;
+  while ((node = walker.nextNode())) {
+    lengths.push(node.nodeValue?.length ?? 0);
+  }
+  const spot =
+    lengths.length > 0 && covered.end > covered.start
+      ? locateInTextNodes(lengths, covered.start, covered.end)
+      : null;
+  if (spot) {
+    const nodes: Text[] = [];
+    const w2 = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    while ((node = w2.nextNode())) nodes.push(node as Text);
+    const a = nodes[spot.startNode];
+    const b = nodes[spot.endNode];
+    if (a && b) {
+      const range = document.createRange();
+      range.setStart(a, Math.min(spot.startOffset, a.nodeValue?.length ?? 0));
+      range.setEnd(b, Math.min(spot.endOffset, b.nodeValue?.length ?? 0));
       const rects = Array.from(range.getClientRects()).filter(
         (r) => r.width > 0 && r.height > 0,
       );
@@ -132,11 +146,28 @@ function paintPage(
     const idx = Number.isInteger(fromAttr) ? fromAttr : i;
     const paint = pdfTextItemPaint(idx, marks, emphasizeId);
     if (paint.source) {
-      const covered = pdfItemCoveredRange(idx, marks);
-      const boxes = covered
-        ? itemHighlightRects(el, covered)
-        : [el.getBoundingClientRect()].filter((b) => b.width > 0 && b.height > 0);
-      for (const b of boxes) rects.push({ rect: b, focus: paint.focus });
+      // One set of rects per covering mark, so a line with several extracts
+      // shows all of them rather than only the first.
+      const covered = pdfItemCoveredRanges(idx, marks, emphasizeId);
+      const boxes =
+        covered.length > 0
+          ? covered.flatMap((c) => itemHighlightRects(el, c))
+          : [el.getBoundingClientRect()].filter(
+              (b) => b.width > 0 && b.height > 0,
+            );
+      const focusOnly = covered.length === 0;
+      for (const b of boxes) {
+        rects.push({ rect: b, focus: focusOnly ? paint.focus : false });
+      }
+      // The highlighted range keeps its own emphasis rather than tinting the
+      // whole item.
+      const focusRects = covered
+        .filter((c) => c.focus)
+        .flatMap((c) => itemHighlightRects(el, c));
+      for (const b of focusRects) {
+        const i = rects.findIndex((r) => r.rect === b);
+        if (i >= 0) rects[i]!.focus = true;
+      }
     }
   });
   paintOverlayRects(pageEl, rects);

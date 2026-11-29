@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   mergeContiguousPdfSegments,
-  pdfItemCoveredRange,
+  type PdfExtractMark,
+  pdfItemCoveredRanges,
   pdfMarksBySourcePath,
   pdfTextItemPaint,
   selectLeafPdfTextSpans,
@@ -10,44 +11,47 @@ import {
 import type { IrElement } from "../src/ir/model";
 import type { ElementId } from "../src/ir/ids";
 
-test("pdfItemCoveredRange: chars covered inside each item, not the whole item", () => {
-  const marks = [
-    {
-      elementId: "el_a",
-      page: 1,
-      // item 5 from offset 10 through item 7 to offset 20
-      selection: [5, 10, 7, 20] as [number, number, number, number],
-    },
-  ];
-  assert.deepEqual(pdfItemCoveredRange(4, marks), null);
-  assert.deepEqual(pdfItemCoveredRange(5, marks), { start: 10, end: Infinity });
-  assert.deepEqual(pdfItemCoveredRange(6, marks), { start: 0, end: Infinity });
-  assert.deepEqual(pdfItemCoveredRange(7, marks), { start: 0, end: 20 });
-  assert.deepEqual(pdfItemCoveredRange(8, marks), null);
+const mark = (
+  elementId: string,
+  selection: [number, number, number, number],
+): PdfExtractMark => ({ elementId, page: 1, selection });
+
+test("pdfItemCoveredRanges: chars covered inside each item, not the whole item", () => {
+  const marks = [mark("el_a", [5, 10, 7, 20])];
+  assert.deepEqual(pdfItemCoveredRanges(4, marks, null), []);
+  assert.deepEqual(pdfItemCoveredRanges(5, marks, null), [{ start: 10, end: Infinity, focus: false }]);
+  assert.deepEqual(pdfItemCoveredRanges(6, marks, null), [{ start: 0, end: Infinity, focus: false }]);
+  assert.deepEqual(pdfItemCoveredRanges(7, marks, null), [{ start: 0, end: 20, focus: false }]);
+  assert.deepEqual(pdfItemCoveredRanges(8, marks, null), []);
 });
 
-test("pdfItemCoveredRange clamps a selection inside a single item", () => {
-  const marks = [
-    {
-      elementId: "el_a",
-      page: 1,
-      selection: [3, 4, 3, 12] as [number, number, number, number],
-    },
-  ];
-  assert.deepEqual(pdfItemCoveredRange(3, marks), { start: 4, end: 12 });
+test("pdfItemCoveredRanges clamps a selection inside a single item", () => {
+  const marks = [mark("el_a", [3, 4, 3, 12])];
+  assert.deepEqual(pdfItemCoveredRanges(3, marks, null), [{ start: 4, end: 12, focus: false }]);
 });
 
-test("pdfItemCoveredRange survives reversed index tuples from out-of-order bullet streams (#119)", () => {
-  const marks = [
-    {
-      elementId: "el_bullets",
-      page: 1,
-      selection: [12, 0, 4, 18] as [number, number, number, number],
-    },
-  ];
-  assert.deepEqual(pdfItemCoveredRange(4, marks), { start: 0, end: Infinity });
-  assert.deepEqual(pdfItemCoveredRange(8, marks), { start: 0, end: Infinity });
-  assert.deepEqual(pdfItemCoveredRange(12, marks), { start: 0, end: 18 });
+test("pdfItemCoveredRanges returns one range per extract on the same item", () => {
+  // Regression: a line carrying two extracts used to lose the second one,
+  // because only the first covering mark was returned. Both must surface.
+  const marks = [mark("el_a", [5, 40, 7, 12]), mark("el_b", [6, 0, 6, 8])];
+  assert.deepEqual(pdfItemCoveredRanges(6, marks, "el_b"), [
+    { start: 0, end: Infinity, focus: false },
+    { start: 0, end: 8, focus: true },
+  ]);
+  // Two extracts wholly inside one item both paint
+  const nested = [mark("el_a", [3, 2, 3, 20]), mark("el_b", [3, 8, 3, 14])];
+  assert.deepEqual(pdfItemCoveredRanges(3, nested, null), [
+    { start: 2, end: 20, focus: false },
+    { start: 8, end: 14, focus: false },
+  ]);
+});
+
+test("pdfItemCoveredRanges survives reversed index tuples from out-of-order bullet streams (#119)", () => {
+  const marks = [mark("el_bullets", [12, 0, 4, 18])];
+  assert.deepEqual(pdfItemCoveredRanges(4, marks, null), [{ start: 0, end: Infinity, focus: false }]);
+  assert.deepEqual(pdfItemCoveredRanges(8, marks, null), [{ start: 0, end: Infinity, focus: false }]);
+  assert.deepEqual(pdfItemCoveredRanges(12, marks, null), [{ start: 0, end: 18, focus: false }]);
+  assert.deepEqual(pdfItemCoveredRanges(3, marks, null), []);
 });
 
 test("pdfTextItemPaint: inclusive index range, focus only the current card", () => {
