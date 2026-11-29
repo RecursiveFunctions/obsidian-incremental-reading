@@ -9,7 +9,7 @@
  * Highlight API lives in `src/ir/multi-select-dom.ts`.
  */
 
-import type { PdfSegment } from "./model";
+import type { NormalizedRect, PdfSegment } from "./model";
 
 /** A held span captured from a PDF text layer. */
 export interface PdfHeldSelection {
@@ -35,18 +35,85 @@ export interface BodyHeldSelection {
   end: number;
 }
 
-export type HeldSelection = PdfHeldSelection | BodyHeldSelection;
+/**
+ * A whole image embed captured from a rendered markdown body. `markup` is
+ * the exact `![[...]]` / `![](...)` slice so the bundle can re-embed it
+ * without rasterizing or copying the file.
+ */
+export interface NoteImageHeldSelection {
+  kind: "note-image";
+  /** Note path, or `slot:<id>` for a review card. */
+  sourcePath: string;
+  markup: string;
+  /** Resolved vault image path, used for dedupe and validation. */
+  imagePath: string;
+}
+
+/**
+ * A rasterized rectangle (PDF page region or a cropped note image). Bytes
+ * stay in memory until the bundle is committed, so clearing the cart never
+ * leaves orphan attachments.
+ */
+export interface RegionHeldSelection {
+  kind: "region";
+  /** Note/PDF path, or `slot:<id>` for a review card. */
+  sourcePath: string;
+  png: ArrayBuffer;
+  nameHint: string;
+  page?: number;
+  rect?: NormalizedRect;
+  /** Note regions anchor on the source image embed. */
+  anchorImagePath?: string;
+  anchorMarkup?: string;
+}
+
+export type HeldSelection =
+  | PdfHeldSelection
+  | BodyHeldSelection
+  | NoteImageHeldSelection
+  | RegionHeldSelection;
+
+/** Commit metadata captured on the first add, before the cursor can move. */
+export interface CartTarget {
+  key: string;
+  kind: "note" | "pdf" | "slot";
+  notePath?: string;
+  provenancePath?: string;
+  placementPath?: string;
+  pdfPath?: string;
+  slotId?: string;
+}
 
 export type HoldAttemptResult =
   | { ok: true }
   | {
       ok: false;
-      reason: "empty" | "duplicate" | "source-mismatch";
+      reason: "empty" | "duplicate" | "source-mismatch" | "full";
       heldSourcePath?: string;
     };
 
+/**
+ * Failsafes, not workflow limits: a bundle can hold a very large number of
+ * items and a very large total of rasterized regions before it refuses more.
+ */
+export const CART_MAX_ITEMS = 500;
+export const CART_MAX_BYTES = 1024 * 1024 * 1024;
+
+/** Total rasterized bytes held in memory by a set of items. */
+export function bundleBytes(items: ReadonlyArray<HeldSelection>): number {
+  return items.reduce(
+    (n, s) => n + (s.kind === "region" ? s.png.byteLength : 0),
+    0,
+  );
+}
+
 export function selectionSourcePath(sel: HeldSelection): string {
   return sel.kind === "pdf" ? sel.pdfPath : sel.sourcePath;
+}
+
+/** Text carried by a text selection; empty for image/region items. */
+export function selectionText(sel: HeldSelection): string {
+  return sel.kind === "pdf" || sel.kind === "body" ? sel.text : "";
 }
 
 export function formatHeldSelectionConflictNotice(heldSourcePath: string): string {
@@ -64,11 +131,25 @@ export function heldSelectionKey(s: HeldSelection): string {
       .join("|");
     return `pdf:${s.pdfPath}:${segs}:${s.text}`;
   }
-  return `body:${s.sourcePath}:${s.start}-${s.end}`;
+  if (s.kind === "body") {
+    return `body:${s.sourcePath}:${s.start}-${s.end}`;
+  }
+  if (s.kind === "note-image") {
+    return `note-image:${s.sourcePath}:${s.imagePath}:${s.markup}`;
+  }
+  const r = s.rect;
+  const rectKey = r ? `${r.x},${r.y},${r.w},${r.h}` : "";
+  return `region:${s.sourcePath}:${s.page ?? 0}:${s.anchorImagePath ?? ""}:${rectKey}:${s.png.byteLength}`;
 }
 
 export class PendingSelections {
   private items: HeldSelection[] = [];
+  private target: CartTarget | null = null;
+
+  /** Commit metadata recorded on the first successful add. */
+  getTarget(): CartTarget | null {
+    return this.target;
+  }
 
   /** Source key of the currently held set, or null when empty. */
   sourcePath(): string | null {
@@ -91,10 +172,24 @@ export class PendingSelections {
    * review slot so extracting elsewhere never silently drops them (#123).
    */
   tryAdd(sel: HeldSelection): HoldAttemptResult {
-    if (!sel.text.trim()) return { ok: false, reason: "empty" };
+    const empty =
+      sel.kind === "note-image"
+        ? !sel.markup.trim() || !sel.imagePath.trim()
+        : sel.kind === "region"
+          ? sel.png.byteLength === 0
+          : !sel.text.trim();
+    if (empty) return { ok: false, reason: "empty" };
+    // Source first: a foreign item should report the conflict, not the cap.
     const conflict = this.conflictSourcePath(selectionSourcePath(sel));
     if (conflict) {
       return { ok: false, reason: "source-mismatch", heldSourcePath: conflict };
+    }
+    if (this.items.length >= CART_MAX_ITEMS) {
+      return { ok: false, reason: "full" };
+    }
+    if (sel.kind === "region") {
+      const total = bundleBytes(this.items) + sel.png.byteLength;
+      if (total > CART_MAX_BYTES) return { ok: false, reason: "full" };
     }
     const key = heldSelectionKey(sel);
     if (this.items.some((s) => heldSelectionKey(s) === key)) {
@@ -109,13 +204,38 @@ export class PendingSelections {
     return this.tryAdd(sel).ok;
   }
 
+  /**
+   * Add and, when the cart was empty, record the commit target. The target is
+   * never recorded for a rejected add, so a failed hold cannot pin a source
+   * that later blocks every other surface.
+   */
+  tryAddWithTarget(
+    sel: HeldSelection,
+    target: CartTarget,
+  ): HoldAttemptResult {
+    if (selectionSourcePath(sel) !== target.key) {
+      return {
+        ok: false,
+        reason: "source-mismatch",
+        heldSourcePath:
+          this.conflictSourcePath(selectionSourcePath(sel)) ?? target.key,
+      };
+    }
+    const res = this.tryAdd(sel);
+    if (res.ok && this.items.length === 1) this.target = target;
+    return res;
+  }
+
   /** Remove the most recently held span (Ctrl+Z-style undo of a hold). */
   pop(): HeldSelection | undefined {
-    return this.items.pop();
+    const dropped = this.items.pop();
+    if (this.items.length === 0) this.target = null;
+    return dropped;
   }
 
   clear(): void {
     this.items = [];
+    this.target = null;
   }
 
   get size(): number {
@@ -143,9 +263,8 @@ export class PendingSelections {
 
   /** Drop every held span that belongs to `pdfPath` / `sourcePath`. */
   drop(pathKey: string): void {
-    this.items = this.items.filter((s) =>
-      s.kind === "pdf" ? s.pdfPath !== pathKey : s.sourcePath !== pathKey,
-    );
+    this.items = this.items.filter((s) => selectionSourcePath(s) !== pathKey);
+    if (this.items.length === 0) this.target = null;
   }
 }
 
@@ -159,7 +278,7 @@ export function mergeWithLive<T extends HeldSelection>(
   live: T | null,
 ): T[] {
   const out = [...held];
-  if (live && live.text.trim()) {
+  if (live && selectionText(live).trim()) {
     const key = heldSelectionKey(live);
     if (!out.some((s) => heldSelectionKey(s) === key)) out.push(live);
   }

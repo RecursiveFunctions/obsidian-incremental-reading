@@ -7,6 +7,7 @@ import {
   isMultiSelectModifier,
   mergeWithLive,
   selectionSourcePath,
+  selectionText,
   type PdfHeldSelection,
 } from "../src/ir/multi-select";
 
@@ -24,10 +25,10 @@ test("PendingSelections accumulates in order and dedupes identical spans", () =>
   assert.equal(p.add(pdfSel("one")), false);
   assert.equal(p.add(pdfSel("   ")), false);
   assert.equal(p.size, 2);
-  assert.deepEqual(p.list().map((s) => s.text), ["one", "two"]);
+  assert.deepEqual(p.list().map(selectionText), ["one", "two"]);
   assert.equal(p.pdf("a.pdf").length, 2);
   assert.equal(p.pdf("b.pdf").length, 0);
-  assert.equal(p.pop()?.text, "two");
+  assert.equal(selectionText(p.pop()!), "two");
   p.clear();
   assert.equal(p.size, 0);
 });

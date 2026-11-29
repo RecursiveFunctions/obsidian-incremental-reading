@@ -7,6 +7,7 @@
 
 import {
   PendingSelections,
+  type CartTarget,
   type HeldSelection,
   type HoldAttemptResult,
 } from "./multi-select";
@@ -100,6 +101,20 @@ export class MultiSelectController {
   /** Hold a span; paints `range` when given. False when duplicate or mismatched source. */
   hold(sel: HeldSelection, range: Range | null): boolean {
     return this.holdWithResult(sel, range).ok;
+  }
+
+  /** Hold and record the commit target when the cart was empty. */
+  holdWithTarget(
+    sel: HeldSelection,
+    target: CartTarget,
+    range: Range | null = null,
+  ): HoldAttemptResult {
+    const res = this.pending.tryAddWithTarget(sel, target);
+    if (!res.ok) return res;
+    if (range) this.ranges.push(range.cloneRange());
+    this.repaint();
+    this.onChange?.(this.pending.size);
+    return res;
   }
 
   /** Drop the most recent hold. */

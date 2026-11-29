@@ -47,8 +47,13 @@ import type { MultiSelectController } from "./ir/multi-select-dom";
 import {
   formatHeldSelectionConflictNotice,
   mergeWithLive,
+  selectionSourcePath,
   type BodyHeldSelection,
+  type HeldSelection,
 } from "./ir/multi-select";
+import { bundleTextSpans } from "./ir/bundle";
+import { resolveSpanSeparator } from "./ir/separator";
+import { findImageEmbedRange } from "./ir/image-embed";
 import { joinSelectionTexts } from "./ir/pdf-canvas";
 import {
   createClozeFromText,
@@ -349,6 +354,10 @@ export interface IrReviewViewHost {
     promote?: boolean;
     priorityOverride?: number;
   }) => Promise<IrElement | undefined>;
+  commitBundle?: (
+    live?: HeldSelection | null,
+    opts?: { promote?: boolean },
+  ) => Promise<void>;
   nothingDue?: UpcomingLoad | null;
   getUpcoming?: () => Promise<UpcomingLoad | null>;
   openTreeFromIdlePane?: () => void;
@@ -647,6 +656,10 @@ export class IrReviewView extends ItemView {
     promote?: boolean;
     priorityOverride?: number;
   }) => Promise<IrElement | undefined>;
+  private readonly commitBundleHost?: (
+    live?: HeldSelection | null,
+    opts?: { promote?: boolean },
+  ) => Promise<void>;
   private nothingDue: UpcomingLoad | null;
   private readonly getUpcoming?: () => Promise<UpcomingLoad | null>;
   private readonly openTreeFromIdlePane?: () => void;
@@ -716,6 +729,7 @@ export class IrReviewView extends ItemView {
     this.startOutstandingDue = host.startOutstandingDue;
     this.emptyVault = host.emptyVault ?? false;
     this.commitPdfExtract = host.commitPdfExtract;
+    this.commitBundleHost = host.commitBundle;
     this.nothingDue = host.nothingDue ?? null;
     this.getUpcoming = host.getUpcoming;
     this.openTreeFromIdlePane = host.openTreeFromIdlePane;
@@ -918,9 +932,9 @@ export class IrReviewView extends ItemView {
         !evt.metaKey &&
         (evt.code === "KeyX" || evt.code === "KeyZ")
       ) {
-        if (evt.code === "KeyX" && this.canMakeChild()) {
+        if (evt.code === "KeyX" && this.canCommitBundle()) {
           evt.preventDefault();
-          void this.handleExtract();
+          void this.extractOrCommitBundle();
         } else if (evt.code === "KeyZ" && this.canMakeClozeChild()) {
           evt.preventDefault();
           void this.handleCloze();
@@ -1638,13 +1652,21 @@ export class IrReviewView extends ItemView {
     const doc = this.contentEl.ownerDocument;
     const live = doc.getSelection();
     const range = live && live.rangeCount > 0 ? live.getRangeAt(0) : null;
-    const res = ms.holdWithResult(
+    const res = ms.holdWithTarget(
       {
         kind: "body",
         sourcePath: this.heldKey(slot),
         text: sel.text,
         start: sel.start,
         end: sel.end,
+      },
+      {
+        key: this.heldKey(slot),
+        kind: "slot",
+        slotId: slot.id,
+        notePath: this.getProvenancePathForChildren() ?? undefined,
+        placementPath: this.getPlacementFileForChildren()?.path,
+        provenancePath: this.getProvenancePathForChildren() ?? undefined,
       },
       range,
     );
@@ -1660,7 +1682,10 @@ export class IrReviewView extends ItemView {
     if (!badge) return;
     const slot = this.current;
     const heldCount = slot
-      ? (this.multiSelect?.pending.body(this.heldKey(slot)).length ?? 0)
+      ? (this.multiSelect?.pending
+          .list()
+          .filter((s) => selectionSourcePath(s) === this.heldKey(slot)).length ??
+        0)
       : 0;
     if (heldCount <= 0 || this.sessionComplete) {
       badge.empty();
@@ -1679,7 +1704,7 @@ export class IrReviewView extends ItemView {
       text: "Join (Alt+X)",
     });
     this.preventClickStealingFocus(joinBtn);
-    joinBtn.addEventListener("click", () => void this.handleExtract());
+    joinBtn.addEventListener("click", () => this.extractOrCommitBundle());
     const clearBtn = badge.createEl("button", {
       cls: "ir-review-held-badge-btn",
       type: "button",
@@ -2039,7 +2064,7 @@ export class IrReviewView extends ItemView {
       dockShowsExtract,
       dockShowsCloze,
       surface: activeSurface,
-      canExtract: activeSurface === "context" || this.canMakeChild(),
+      canExtract: activeSurface === "context" || this.canCommitBundle(),
       canCloze: this.canMakeClozeChild(),
       hasSnap: Boolean(snap),
       heldCount,
@@ -2075,7 +2100,13 @@ export class IrReviewView extends ItemView {
         type: "button",
         text: totalSpans > 1 ? `Extract (${totalSpans} spans)` : "Extract",
       });
-      bindTouchBtn(extBtn, () => void this.handleTouchExtract());
+      bindTouchBtn(extBtn, () => {
+        if ((this.multiSelect?.pending.size ?? 0) > 0) {
+          this.extractOrCommitBundle();
+        } else {
+          void this.handleTouchExtract();
+        }
+      });
     }
 
     if (policy.barShowsCloze) {
@@ -2170,7 +2201,9 @@ export class IrReviewView extends ItemView {
       const elementId = newElementId();
       const first = spans[0]!;
       const textOverride =
-        spans.length > 1 ? joinSelectionTexts(spans.map((s) => s.text)) : undefined;
+        spans.length > 1
+          ? joinSelectionTexts(spans.map((s) => s.text), this.spanSeparator())
+          : undefined;
       const extractText = textOverride ?? sourceRaw.slice(first.start, first.end);
       const parentSlotEl = this.elementsById.get(parentId) ?? slot.element;
       const { childSchedule, childPriority, parentAFactorAfter } =
@@ -2294,7 +2327,7 @@ export class IrReviewView extends ItemView {
       dockShowsExtract,
       dockShowsCloze,
       surface: inContextBody ? "context" : "main",
-      canExtract: this.canMakeChild(),
+      canExtract: this.canCommitBundle(),
       canCloze: inMainBody && this.canMakeClozeChild(),
       hasSnap: true,
       heldCount: 0,
@@ -2321,7 +2354,7 @@ export class IrReviewView extends ItemView {
         text: "Extract (Alt+X)",
       });
       this.preventClickStealingFocus(extBtn);
-      extBtn.addEventListener("click", () => void this.handleExtract());
+      extBtn.addEventListener("click", () => this.extractOrCommitBundle());
     }
     if (policy.barShowsCloze) {
       const clzBtn = pill.createEl("button", {
@@ -5987,10 +6020,10 @@ export class IrReviewView extends ItemView {
         !evt.ctrlKey &&
         !evt.metaKey &&
         (evt.code === "KeyX" || evt.code === "KeyZ") &&
-        this.canMakeChild()
+        this.canCommitBundle()
       ) {
         evt.preventDefault();
-        if (evt.code === "KeyX") void this.handleExtract();
+        if (evt.code === "KeyX") void this.extractOrCommitBundle();
         else void this.handleCloze();
       }
     });
@@ -6288,7 +6321,7 @@ export class IrReviewView extends ItemView {
     const slot = this.current;
     const reading = !!(slot && this.isReading(slot));
     const alwaysShow = Platform.isMobile && reading;
-    const canExtract = this.canMakeChild();
+    const canExtract = this.canCommitBundle();
     const canCloze = this.canMakeClozeChild();
     if (!alwaysShow && !canExtract && !canCloze) return;
 
@@ -6299,7 +6332,7 @@ export class IrReviewView extends ItemView {
       });
       if (!canExtract) extractBtn.disabled = true;
       this.preventClickStealingFocus(extractBtn);
-      extractBtn.addEventListener("click", () => void this.handleExtract());
+      extractBtn.addEventListener("click", () => this.extractOrCommitBundle());
     }
     if (alwaysShow || canCloze) {
       const clozeBtn = parent.createEl("button", {
@@ -6442,6 +6475,46 @@ export class IrReviewView extends ItemView {
     this.flash(SWITCH_TO_EDIT_COPY);
   }
 
+  /** Configured separator between text items of a multi-span extract. */
+  private spanSeparator(): string {
+    return resolveSpanSeparator(
+      this.settings.spanSeparatorMode,
+      this.settings.spanSeparatorCustom,
+    );
+  }
+
+  /** The card's live (not yet held) selection, for cart + live commits. */
+  reviewLiveHeld(): HeldSelection | null {
+    const slot = this.current;
+    if (!slot || this.pdfSourcePath(slot)) return null;
+    const sel = this.resolveSelection({ includeHeadingPrefix: true });
+    if (!sel.ok) return null;
+    return {
+      kind: "body",
+      sourcePath: this.heldKey(slot),
+      text: sel.text,
+      start: sel.start,
+      end: sel.end,
+    };
+  }
+
+  /** A non-empty bundle is committable even where a new child cannot be made. */
+  private canCommitBundle(): boolean {
+    return (this.multiSelect?.pending.size ?? 0) > 0 || this.canMakeChild();
+  }
+
+  /** Commit the bundle when it has items; otherwise do a single extract. */
+  private extractOrCommitBundle(opts?: { promote?: boolean }): void {
+    if ((this.multiSelect?.pending.size ?? 0) > 0 && this.commitBundleHost) {
+      void this.commitBundleHost(this.reviewLiveHeld(), opts).catch((e) => {
+        console.error("Incremental Reading: bundle commit failed", e);
+        new Notice("Incremental Reading: could not commit the bundle.");
+      });
+      return;
+    }
+    void this.handleExtract(opts);
+  }
+
   public async handleExtract(opts?: {
     silent?: boolean;
     promote?: boolean;
@@ -6449,6 +6522,156 @@ export class IrReviewView extends ItemView {
     capturedSelection?: CapturedReviewSelection;
   }): Promise<IrElement | undefined> {
     return this.runAction(() => this.handleExtractNow(opts));
+  }
+
+  /**
+   * Commit the selection bundle for the current card as one extract. Items
+   * may mix card-body text, whole images, and rasterized regions; the card
+   * body is the anchor and the first text span (or the card start) is the
+   * quote. Region bytes are already written by the host and arrive as embed
+   * markup.
+   */
+  public async commitBundle(
+    body: string,
+    slotId?: string,
+    promote?: boolean,
+  ): Promise<boolean> {
+    const slot = this.current;
+    if (!slot || !body.trim()) {
+      new Notice("Incremental Reading: nothing to commit for this card.");
+      return false;
+    }
+    if (slotId && slot.id !== slotId) {
+      new Notice(
+        "Incremental Reading: this bundle belongs to a card that is no longer under review. Press Previous to return to it, or Alt+Shift+C to clear.",
+      );
+      return false;
+    }
+    if (!(await this.flushEdits())) return false;
+    const sourcePath =
+      slot.file?.path ?? this.resolveProvenanceSourcePath(slot);
+    if (!sourcePath) {
+      new Notice(
+        "Incremental Reading: could not resolve a vault path for this extract.",
+      );
+      return false;
+    }
+    const bodyBeforeExtract = this.currentRaw;
+    const cartItems = this.multiSelect?.pending.list() ?? [];
+    // Anchor on the first item, whatever its kind, exactly like the note path.
+    const first = cartItems[0];
+    let selStart = 0;
+    let selEnd = 0;
+    if (first && first.kind === "body") {
+      if (bodyBeforeExtract.slice(first.start, first.end) !== first.text) {
+        // The card body changed since the span was held: re-locate it.
+        const hit = fuzzyLocateInBody(bodyBeforeExtract, first.text);
+        if (!hit) {
+          new Notice(
+            "Incremental Reading: could not locate the held text in this card any more. Clear the bundle and select again.",
+          );
+          return false;
+        }
+        selStart = hit.start;
+        selEnd = hit.end;
+      } else {
+        selStart = first.start;
+        selEnd = first.end;
+      }
+    } else if (first) {
+      const imgPath =
+        first.kind === "note-image"
+          ? first.imagePath
+          : first.kind === "region"
+            ? first.anchorImagePath
+            : undefined;
+      if (!imgPath) {
+        new Notice(
+          "Incremental Reading: could not anchor the bundle in this card.",
+        );
+        return false;
+      }
+      const r = findImageEmbedRange(bodyBeforeExtract, imgPath);
+      if (!r) {
+        // Refusing here lets the host roll the region attachments back.
+        new Notice(
+          "Incremental Reading: could not find the image this bundle starts with.",
+        );
+        return false;
+      }
+      selStart = r.start;
+      selEnd = r.end;
+    }
+    // Priority follows the text, so an image-only bundle is not treated as a
+    // 14-character extract.
+    const textLength = cartItems.reduce(
+      (n, i) =>
+        n + (i.kind === "body" || i.kind === "pdf" ? i.text.length : 0),
+      0,
+    );
+    try {
+      const now = Date.now();
+      const elementId = newElementId();
+      const { childSchedule, childPriority, parentAFactorAfter } =
+        this.prepareExtractScheduleAndPriority(
+          slot,
+          Math.max(1, textLength),
+          now,
+        );
+      const ev = buildExtractEvent({
+        sourcePath,
+        sourceText: bodyBeforeExtract,
+        selStart,
+        selEnd,
+        textOverride: body,
+        ...(bundleTextSpans(cartItems).length > 1
+          ? { spans: bundleTextSpans(cartItems) }
+          : {}),
+        parentId: slot.id,
+        priority: childPriority,
+        elementId,
+        eventId: newEventId(),
+        device: await this.ledger.getDeviceId(),
+        lamport: await this.allocLamport(now),
+        now,
+        schedule: childSchedule,
+        placement: buildPriorityPlacement(
+          this.elementsById.values(),
+          elementId,
+          childPriority,
+        ),
+      });
+      await this.ledger.appendEvent(ev);
+      const created = ev.payload.element as IrElement;
+      this.dirtyElementIds.add(created.id);
+      this.elementsById.set(created.id, created);
+      this.multiSelect?.clear();
+      this.flash(`Bundled · ${this.remainingInSession()} left`);
+      this.onChange?.();
+      // The extract is recorded; anything below is cosmetic and must not
+      // make the host roll the extract's attachments back.
+      try {
+        await this.decaySlotParentAFactor(slot, parentAFactorAfter);
+        if (
+          (promote ?? this.settings.extractCreatesStandaloneNote) &&
+          this.commitPromoteExtract
+        ) {
+          await this.commitPromoteExtract(created.id, created);
+        }
+        this.adoptElement(created);
+        await this.refreshDecorations?.();
+        await this.renderCard();
+      } catch (post) {
+        console.error("Incremental Reading: post-extract refresh failed", post);
+      }
+      return true;
+    } catch (e) {
+      console.error("Incremental Reading: bundle extract failed", e);
+      new Notice(
+        "Incremental Reading: could not record the extract in the ledger. See the developer console.",
+      );
+      return false;
+    }
   }
 
   private async handleExtractNow(opts?: {
@@ -6559,7 +6782,9 @@ export class IrReviewView extends ItemView {
     const spans = mergeWithLive(held, live);
     const sel = spans[0]!;
     const textOverride =
-      spans.length > 1 ? joinSelectionTexts(spans.map((s) => s.text)) : undefined;
+      spans.length > 1
+        ? joinSelectionTexts(spans.map((s) => s.text), this.spanSeparator())
+        : undefined;
     const sourcePath =
       slot.file?.path ?? this.resolveProvenanceSourcePath(slot);
     if (!sourcePath) {
@@ -6790,13 +7015,19 @@ export class IrReviewView extends ItemView {
     const selRes = this.resolveSelection();
     const hasSel = selRes.ok;
 
-    if (this.canMakeChild()) {
-      if (hasSel) {
+    // A pending bundle is committable even with no live selection, and it must
+    // not fall through to the text-only promote path (which would drop images).
+    const cartPending = (this.multiSelect?.pending.size ?? 0) > 0;
+    if (this.canMakeChild() || cartPending) {
+      if (hasSel || cartPending) {
         out.push({
           title: "Extract selection",
-          description: "Anchored extract from the selected span in this card.",
+          description:
+            cartPending && !hasSel
+              ? "Commit the pending bundle as one extract (Alt+X)."
+              : "Anchored extract from the selected span in this card.",
           icon: "scissors",
-          run: () => void this.handleExtract(),
+          run: () => this.extractOrCommitBundle(),
         });
         if (onExtractToNote && !this.settings.extractCreatesStandaloneNote) {
           out.push({
@@ -6804,7 +7035,7 @@ export class IrReviewView extends ItemView {
             description:
               "One-shot: create a standalone note without changing Settings (Alt+Shift+X).",
             icon: "file-plus",
-            run: () => void onExtractToNote(),
+            run: () => this.extractOrCommitBundle({ promote: true }),
           });
         }
       }
@@ -7215,7 +7446,18 @@ export class IrReviewView extends ItemView {
     }
   }
 
+  /** Block advance/grade while the bundle still holds items. */
+  private pendingBundleBlocksAdvance(): boolean {
+    const n = this.multiSelect?.pending.size ?? 0;
+    if (n === 0) return false;
+    new Notice(
+      `Incremental Reading: ${n} item${n === 1 ? "" : "s"} in the bundle. Alt+X commits; Alt+Shift+C clears.`,
+    );
+    return true;
+  }
+
   private async advance(): Promise<void> {
+    if (this.pendingBundleBlocksAdvance()) return;
     void this.persistBookmarks();
     this.index += 1;
     this.reportSessionState();
@@ -7467,6 +7709,7 @@ export class IrReviewView extends ItemView {
   }
 
   private async grade(g: Grade | SmGrade) {
+    if (this.pendingBundleBlocksAdvance()) return;
     await this.runAction(() => this.gradeNow(g));
   }
 
@@ -7883,6 +8126,7 @@ export class IrReviewView extends ItemView {
   }
 
   private async nextNow() {
+    if (this.pendingBundleBlocksAdvance()) return;
     const slot = this.current;
     if (!slot) return;
     if (!(await this.flushEdits())) return;
@@ -7964,6 +8208,7 @@ export class IrReviewView extends ItemView {
   }
 
   private async laterNow() {
+    if (this.pendingBundleBlocksAdvance()) return;
     const slot = this.current;
     if (!slot) return;
     if (!(await this.flushEdits())) return;
@@ -8008,6 +8253,7 @@ export class IrReviewView extends ItemView {
   }
 
   private async dismissNow() {
+    if (this.pendingBundleBlocksAdvance()) return;
     const slot = this.current;
     if (!slot) return;
     if (!(await this.flushEdits())) return;

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Selection bundles (text + images + regions)**: hold Ctrl/Cmd while selecting text, Ctrl/Cmd+click an image, or drag a PDF/note region to collect items, then `Alt+X` extracts them together.
+
 ## [0.18.0] - 2026-12-06
 
 ### Added

@@ -6,12 +6,13 @@
 
 Architectural invariants for **Incremental Reading for Obsidian**. For interface rules see [`UI-COMMITMENTS.md`](UI-COMMITMENTS.md); for security boundaries see [`SECURITY-THREAT-MODEL.md`](SECURITY-THREAT-MODEL.md).
 
-> [!IMPORTANT]
-> **Core invariants**
-> 1. Source notes and PDFs are never modified on disk to paint extract or cloze highlights.
-> 2. Flashcard items and standalone topics live as normal vault Markdown notes, while `<vault>/.ir/` is the source of truth for schedules, anchors, review history, and sidecar queues.
-> 3. New vaults default to **SuperMemo 20** (`sm20`); existing pre-`0.14` vaults stay on **FSRS-6** (`fsrs`) with a one-time switch prompt, and users can switch schedulers at any time without losing history.
-> 4. Postpones and **Mercy** move queue dates without recording fake reviews or altering card stability.
+ > [!IMPORTANT]
+ > **Core invariants**
+ > 1. Source notes and PDFs are never modified on disk to paint extract or cloze highlights.
+ > 2. Flashcard items and standalone topics live as normal vault Markdown notes, while `<vault>/.ir/` is the source of truth for schedules, anchors, review history, and concepts.
+ > 3. New vaults default to **SuperMemo 20** (`sm20`); existing pre-`0.14` vaults stay on **FSRS-6** (`fsrs`) with a one-time switch prompt.
+ > 4. Postpones and **Mercy** move queue dates without recording fake reviews or altering card stability.
+ > 5. Selection bundles (text spans, image embeds, PDF/note regions) commit as one extract in capture order.
 
 ---
 

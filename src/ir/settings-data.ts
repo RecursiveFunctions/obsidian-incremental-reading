@@ -6,9 +6,11 @@
 import { DEFAULT_MERCY_WEIGHTS, type MercyWeights } from "./mercy";
 import type { FinalDrillMode } from "./drill";
 import type { LeechHandlingPolicy } from "./leech";
+import type { SpanSeparatorMode } from "./separator";
 export type { MercyWeights } from "./mercy";
 export type { FinalDrillMode } from "./drill";
 export type { LeechHandlingPolicy } from "./leech";
+export type { SpanSeparatorMode } from "./separator";
 
 export interface IrSettings {
   schemaVersion: 2;
@@ -34,6 +36,13 @@ export interface IrSettings {
    * Default false keeps DESIGN §2: extracts stay anchored in the source.
    */
   extractCreatesStandaloneNote: boolean;
+  /**
+   * Separator between text items of a multi-span extract or bundle. Images
+   * and regions are always separated by a block break, whatever this is.
+   */
+  spanSeparatorMode: SpanSeparatorMode;
+  /** Custom separator when `spanSeparatorMode` is "custom". Escapes: \n, \t. */
+  spanSeparatorCustom: string;
   /** Review items between each reading element in a session. 0 disables. */
   reviewsPerReading: number;
   /** Days until a topic's first scheduled reread (SM first interval). */
@@ -254,6 +263,8 @@ export const DEFAULT_SETTINGS: IrSettings = {
   defaultPriority: 33,
   extractFolder: "",
   extractCreatesStandaloneNote: false,
+  spanSeparatorMode: "paragraph",
+  spanSeparatorCustom: "{...} ",
   reviewsPerReading: 3,
   topicFirstInterval: 1,
   topicAFactor: 2,

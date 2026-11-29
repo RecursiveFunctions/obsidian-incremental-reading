@@ -295,8 +295,9 @@ import {
   IR_OCCLUSION_EDITOR_VIEW_TYPE,
   IrOcclusionEditorView,
 } from "./src/occlusion-editor-view";
-import { cropPdfPage, joinSelectionTexts, pageLabel, pdfCropStem, pdfPageNumber } from "./src/ir/pdf-canvas";
+import { cropPdfPage, joinSelectionTexts, pageLabel, pdfCropStem, pdfPageNumber, pointerRectInPage } from "./src/ir/pdf-canvas";
 import {
+  PDF_RECT_MODE_CLASS,
   startPdfRectSelect,
   startRectSelectOnElement,
 } from "./src/ir/pdf-rect-select";
@@ -305,11 +306,19 @@ import {
   formatHeldSelectionConflictNotice,
   isMultiSelectModifier,
   mergeWithLive,
+  selectionSourcePath,
+  CART_MAX_BYTES,
+  CART_MAX_ITEMS,
   type BodyHeldSelection,
+  type CartTarget,
+  type HeldSelection,
   type PdfHeldSelection,
+  type RegionHeldSelection,
 } from "./src/ir/multi-select";
+import { buildBundleBody, bundleTextSpans } from "./src/ir/bundle";
 import {
   OCCLUSION_LANG,
+  normalizeDragRect,
   occlusionBodies,
   occlusionNoteStem,
   parseOcclusionJson,
@@ -318,7 +327,8 @@ import {
   type OcclusionRect,
 } from "./src/ir/occlusion";
 import { renderOcclusion } from "./src/ir/occlusion-render";
-import { findImageEmbedRange } from "./src/ir/image-embed";
+import { findImageEmbedRange, isRemoteImageLink } from "./src/ir/image-embed";
+import { resolveSpanSeparator } from "./src/ir/separator";
 import { fuzzyLocateInBody } from "./src/ir/fuzzy-text";
 import { cropImageBytes } from "./src/ir/image-crop";
 import type { NormalizedRect, PdfSelector } from "./src/ir/model";
@@ -618,6 +628,11 @@ export default class IncrementalReadingPlugin extends Plugin {
   );
   /** Cancels an in-progress PDF rectangle-select mode. */
   private pdfRectCancel: (() => void) | null = null;
+  private pdfRightDragCancel: (() => void) | null = null;
+  private cartCommitBusy = false;
+  private noteRectCancel: (() => void) | null = null;
+  private mouseupTimer: number | null = null;
+  private lastRectCancelAt = 0;
   /** Editor selections captured on Ctrl+mousedown so Ctrl+drag can add to them. */
   private editorCtrlSnapshot: EditorSelectionOrCaret[] | null = null;
 
@@ -698,8 +713,16 @@ export default class IncrementalReadingPlugin extends Plugin {
       // Esc drops held spans. Never preventDefault: Vim and Obsidian keep
       // their own Esc semantics (UI commitment #1).
       if (evt.key === "Escape" && this.multiSelect.size > 0) {
-        this.multiSelect.clear();
-        new Notice("Incremental Reading: held selections cleared.");
+        // A rectangle drag handles Escape in the capture phase first; when it
+        // just cancelled, do not also empty the bundle.
+        if (Date.now() - this.lastRectCancelAt > 120) {
+          this.multiSelect.clear();
+          this.pdfRectCancel?.();
+          this.pdfRectCancel = null;
+          this.pdfRightDragCancel?.();
+          this.pdfRightDragCancel = null;
+          new Notice("Incremental Reading: bundle cleared.");
+        }
       }
     });
 
@@ -1116,6 +1139,7 @@ export default class IncrementalReadingPlugin extends Plugin {
           startOutstandingDue: () => void this.startReview(),
           emptyVault,
           commitPdfExtract: (opts) => this.extractFromPdfInReview(opts),
+          commitBundle: (live, opts) => this.commitCart(live, opts),
           nothingDue,
           getUpcoming: () => this.computeReviewUpcoming(),
           openTreeFromIdlePane: () => void this.openTreeView(),
@@ -1353,6 +1377,21 @@ export default class IncrementalReadingPlugin extends Plugin {
       icon: "scissors",
       hotkeys: [{ modifiers: ["Alt"], key: "x" }],
       checkCallback: (checking) => {
+        if (this.multiSelect.pending.size > 0) {
+          if (!checking) {
+            void (async () => {
+              try {
+                await this.commitCart(await this.activeLiveHeld());
+              } catch (e) {
+                console.error("Incremental Reading: Alt+X commit failed", e);
+                new Notice(
+                  "Incremental Reading: could not read the selection to commit.",
+                );
+              }
+            })();
+          }
+          return true;
+        }
         const pdfSel = this.activePdfSelection();
         const heldPdf = this.heldPdfFile();
         if (pdfSel || heldPdf) {
@@ -1384,6 +1423,23 @@ export default class IncrementalReadingPlugin extends Plugin {
       icon: "file-plus",
       hotkeys: [{ modifiers: ["Alt", "Shift"], key: "x" }],
       checkCallback: (checking) => {
+        if (this.multiSelect.pending.size > 0) {
+          if (!checking) {
+            void (async () => {
+              try {
+                await this.commitCart(await this.activeLiveHeld(), {
+                  promote: true,
+                });
+              } catch (e) {
+                console.error("Incremental Reading: promote commit failed", e);
+                new Notice(
+                  "Incremental Reading: could not read the selection to commit.",
+                );
+              }
+            })();
+          }
+          return true;
+        }
         const pdfSel = this.activePdfSelection();
         if (pdfSel) {
           if (!checking) {
@@ -1431,13 +1487,12 @@ export default class IncrementalReadingPlugin extends Plugin {
     });
 
     this.irCommand({
-      id: "extract-pdf-region",
-      name: "Extract image region from PDF (drag a rectangle)",
+      id: "add-pdf-region-to-bundle",
+      name: "Add PDF region to bundle (drag a rectangle)",
       icon: "crop",
-      hotkeys: [{ modifiers: ["Alt", "Shift"], key: "i" }],
       checkCallback: (checking) => {
         if (!this.activePdfLeafContainer()) return false;
-        if (!checking) void this.startPdfRegionCapture("extract");
+        if (!checking) void this.startPdfRegionCapture("cart");
         return true;
       },
     });
@@ -1487,14 +1542,24 @@ export default class IncrementalReadingPlugin extends Plugin {
 
     this.irCommand({
       id: "clear-held-selections",
-      name: "Clear held (Ctrl) selections",
+      name: "Empty the selection bundle",
       icon: "eraser",
       hotkeys: [{ modifiers: ["Alt", "Shift"], key: "c" }],
       checkCallback: (checking) => {
         if (this.multiSelect.size === 0) return false;
         if (!checking) {
           this.multiSelect.clear();
-          new Notice("Incremental Reading: held selections cleared.");
+          const c = this.pdfRectCancel;
+          this.pdfRectCancel = null;
+          c?.();
+          const d = this.pdfRightDragCancel;
+          this.pdfRightDragCancel = null;
+          d?.();
+          const n = this.noteRectCancel;
+          this.noteRectCancel = null;
+          n?.();
+          document.getSelection()?.removeAllRanges();
+          new Notice("Incremental Reading: bundle cleared.");
         }
         return true;
       },
@@ -2196,6 +2261,14 @@ export default class IncrementalReadingPlugin extends Plugin {
     this.pdfHighlights?.detach();
     this.pdfRectCancel?.();
     this.pdfRectCancel = null;
+    this.pdfRightDragCancel?.();
+    this.pdfRightDragCancel = null;
+    this.noteRectCancel?.();
+    this.noteRectCancel = null;
+    if (this.mouseupTimer !== null) {
+      window.clearTimeout(this.mouseupTimer);
+      this.mouseupTimer = null;
+    }
     this.multiSelect.dispose();
     this.app.workspace.detachLeavesOfType(IR_OCCLUSION_EDITOR_VIEW_TYPE);
     this.irReviewSession = null;
@@ -2829,6 +2902,233 @@ export default class IncrementalReadingPlugin extends Plugin {
     new Notice(`Incremental Reading: ${SWITCH_TO_EDIT_COPY}`);
   }
 
+  /** Commit the bundle (text + images) as one extract. */
+  private async commitCart(
+    live?: HeldSelection | null,
+    opts?: { promote?: boolean; priorityOverride?: number },
+  ): Promise<void> {
+    if (this.cartCommitBusy) {
+      new Notice("Incremental Reading: the bundle is already being committed.");
+      return;
+    }
+    const held = this.multiSelect.pending.list();
+    if (held.length === 0) return;
+    this.cartCommitBusy = true;
+    try {
+      await this.commitCartInner(held, live, opts);
+    } finally {
+      this.cartCommitBusy = false;
+    }
+  }
+
+  private async commitCartInner(
+    held: ReadonlyArray<HeldSelection>,
+    live?: HeldSelection | null,
+    opts?: { promote?: boolean; priorityOverride?: number },
+  ): Promise<void> {
+    const target = this.multiSelect.pending.getTarget();
+    if (!target) {
+      new Notice(
+        "Incremental Reading: the bundle has no source to commit to.",
+      );
+      return;
+    }
+    const items =
+      live && selectionSourcePath(live) === selectionSourcePath(held[0]!)
+        ? mergeWithLive(held, live)
+        : held;
+    if (live && selectionSourcePath(live) !== selectionSourcePath(held[0]!)) {
+      new Notice(
+        `Incremental Reading: the live selection belongs to another file and was left out. Commit this bundle first (Alt+X).`,
+      );
+    }
+    const sourcePath =
+      target.kind === "slot"
+        ? (target.notePath ?? target.provenancePath ?? "")
+        : target.key;
+    const file = this.app.vault.getAbstractFileByPath(sourcePath);
+    if (!(file instanceof TFile)) {
+      new Notice("Incremental Reading: the bundle's source is gone.");
+      return;
+    }
+    let ok = false;
+    const written: TFile[] = [];
+    try {
+      const regionPaths = new Map<RegionHeldSelection, string>();
+      for (const item of items) {
+        if (item.kind !== "region") continue;
+        const path = await this.getAvailableAttachmentPathSafe(
+          item.nameHint,
+          file.path,
+        );
+        const created = await this.app.vault.createBinary(path, item.png);
+        regionPaths.set(item, created.path);
+        written.push(created);
+      }
+      const body = buildBundleBody(
+        items,
+        (r) => {
+          const p = regionPaths.get(r);
+          // Never emit a broken embed: a region without an attachment aborts
+          // the commit and rolls back, rather than orphaning the file.
+          if (!p) throw new Error("region attachment missing");
+          return `![[${p}]]`;
+        },
+        this.spanSeparator(),
+      );
+      if (
+        target.kind === "pdf" ||
+        (target.kind === "slot" && file.extension === "pdf")
+      ) {
+        const first = items[0]!;
+        // Every held PDF span contributes its segments, exactly like the plain
+        // PDF extract path, so later pages still paint and relocate.
+        const pdfSegments = items.flatMap((i) =>
+          i.kind === "pdf" ? i.segments : [],
+        );
+        const pdfFirst = pdfSegments[0];
+        const pdf: PdfSelector = pdfFirst
+          ? {
+              page: pdfFirst.page,
+              selection: pdfFirst.selection,
+              ...(pdfSegments.length > 1 ? { segments: pdfSegments } : {}),
+            }
+          : {
+              page: first.kind === "region" ? (first.page ?? 1) : 1,
+              selection: [0, 0, 0, 0],
+              ...(first.kind === "region" && first.rect
+                ? { rect: first.rect }
+                : {}),
+            };
+        ok = Boolean(
+          await this.commitPdfExtract(file, body, pdf, {
+            ...(opts?.promote !== undefined ? { promote: opts.promote } : {}),
+            ...(opts?.priorityOverride !== undefined
+              ? { priorityOverride: opts.priorityOverride }
+              : {}),
+          }),
+        );
+      } else if (target.kind === "slot") {
+        let rv: IrReviewView | null = null;
+        for (const leaf of this.app.workspace.getLeavesOfType(IR_REVIEW_VIEW_TYPE)) {
+          const v = leaf.view;
+          if (
+            v instanceof IrReviewView &&
+            v.getCurrentElementId() === target.slotId
+          ) {
+            rv = v;
+            break;
+          }
+        }
+        if (!rv) {
+          new Notice(
+            "Incremental Reading: the card this bundle came from is no longer under review. Commit or clear the bundle (Alt+X / Alt+Shift+C).",
+          );
+        } else {
+          ok = await rv.commitBundle(body, target.slotId, opts?.promote);
+        }
+      } else {
+        const mv = this.app.workspace.getActiveViewOfType(MarkdownView);
+        if (mv?.file?.path === file.path && mv.getMode() === "source") {
+          await this.flushEditorToVault(mv.editor, file);
+        }
+        const anchor = await this.bundleBodyAnchor(file, items);
+        if (anchor) {
+          ok = await this.extractMappedBodyRange(
+            file,
+            {
+              start: anchor.start,
+              end: anchor.end,
+              text: anchor.text,
+              textOverride: body,
+              spans: bundleTextSpans(items),
+            },
+            {
+              spanCount: Math.max(1, bundleTextSpans(items).length),
+              ...(opts?.promote !== undefined ? { promote: opts.promote } : {}),
+              ...(opts?.priorityOverride !== undefined
+                ? { priorityOverride: opts.priorityOverride }
+                : {}),
+            },
+          );
+        } else {
+          new Notice(
+            "Incremental Reading: could not anchor the bundle in the source.",
+          );
+        }
+      }
+    } catch (e) {
+      console.error("Incremental Reading: bundle commit failed", e);
+      new Notice("Incremental Reading: could not commit the bundle.");
+    } finally {
+      if (ok) {
+        this.multiSelect.clear();
+        document.getSelection()?.removeAllRanges();
+      } else {
+        for (const f of written) {
+          await this.rollbackAttachment(f);
+        }
+      }
+    }
+  }
+
+  /** Recover an attachment written for a bundle that failed to commit. */
+  private async rollbackAttachment(file: TFile): Promise<void> {
+    const adapter = this.app.vault.adapter;
+    try {
+      if (await adapter.trashSystem(file.path)) return;
+    } catch {
+      // System trash may be disabled; fall back to the vault's .trash folder.
+    }
+    try {
+      await adapter.trashLocal(file.path);
+      return;
+    } catch {
+      // Ignore and try the last resort below.
+    }
+    try {
+      await this.app.vault.delete(file);
+    } catch {
+      // Nothing else to try; tell the user instead of failing silently.
+      new Notice(
+        `Incremental Reading: could not discard the attachment "${file.name}" written for the failed bundle.`,
+      );
+    }
+  }
+
+  /** First item's source position, used as the bundle's anchor. */
+  private async bundleBodyAnchor(
+    file: TFile,
+    items: ReadonlyArray<HeldSelection>,
+  ): Promise<{ start: number; end: number; text: string } | null> {
+    const first = items[0];
+    if (!first) return null;
+    const body = stripFrontmatter(await this.app.vault.cachedRead(file));
+    if (first.kind === "body") {
+      if (body.slice(first.start, first.end) === first.text) {
+        return { start: first.start, end: first.end, text: first.text };
+      }
+      // The note changed since the span was held: re-locate the text.
+      const hit = fuzzyLocateInBody(body, first.text);
+      if (hit) {
+        return { start: hit.start, end: hit.end, text: first.text };
+      }
+      new Notice(
+        `Incremental Reading: the source of this bundle changed since it was captured; the extract in "${file.basename}" may be mis-anchored.`,
+      );
+      return { start: first.start, end: first.end, text: first.text };
+    }
+    const path =
+      first.kind === "note-image"
+        ? first.imagePath
+        : first.kind === "region"
+          ? first.anchorImagePath
+          : undefined;
+    if (!path) return null;
+    const range = findImageEmbedRange(body, path);
+    return range ? { start: range.start, end: range.end, text: range.markup } : null;
+  }
+
   private async extractFromMarkdownView(
     mv: MarkdownView,
     opts?: { promote?: boolean; priorityOverride?: number },
@@ -2901,7 +3201,7 @@ export default class IncrementalReadingPlugin extends Plugin {
       return;
     }
     const first = spans[0]!;
-    await this.extractMappedBodyRange(
+    if (await this.extractMappedBodyRange(
       file,
       {
         start: first.start,
@@ -2909,13 +3209,14 @@ export default class IncrementalReadingPlugin extends Plugin {
         text: first.text,
         textOverride:
           spans.length > 1
-            ? joinSelectionTexts(spans.map((s) => s.text))
+            ? joinSelectionTexts(spans.map((s) => s.text), this.spanSeparator())
             : undefined,
         spans: spans.map((s) => ({ start: s.start, end: s.end })),
       },
       opts,
-    );
-    this.multiSelect.clear();
+    )) {
+      this.multiSelect.clear();
+    }
   }
 
   private async extractMappedBodyRange(
@@ -2928,16 +3229,16 @@ export default class IncrementalReadingPlugin extends Plugin {
       spans?: ReadonlyArray<{ start: number; end: number }>;
     },
     opts?: { promote?: boolean; priorityOverride?: number; spanCount?: number },
-  ): Promise<void> {
-    if (!(await this.ensureIrSource(source))) return;
+  ): Promise<boolean> {
+    if (!(await this.ensureIrSource(source))) return false;
     if (!this.ledger) {
       new Notice("Incremental Reading: ledger is not ready.");
-      return;
+      return false;
     }
     const selection = mapped.text.trim();
     if (!selection) {
       new Notice("Incremental Reading: nothing selected.");
-      return;
+      return false;
     }
     const bodyBeforeExtract = stripFrontmatter(
       await this.app.vault.cachedRead(source),
@@ -2990,8 +3291,12 @@ export default class IncrementalReadingPlugin extends Plugin {
       const promote =
         opts?.promote ?? this.settings.extractCreatesStandaloneNote;
       if (promote) {
-        await this.applyIrPromote(created.id, created);
-        return;
+        try {
+          await this.applyIrPromote(created.id, created);
+        } catch (pe) {
+          console.error("Incremental Reading: promote after extract failed", pe);
+        }
+        return true;
       }
       const spanCount = opts?.spanCount ?? 1;
       new Notice(
@@ -2999,11 +3304,13 @@ export default class IncrementalReadingPlugin extends Plugin {
           ? `Extracted ${spanCount} spans as one extract (anchored in "${source.basename}").`
           : `Extracted (anchored in "${source.basename}", not a separate note).`,
       );
+      return true;
     } catch (e) {
       console.error("Incremental Reading: anchored extract failed", e);
       new Notice(
         "Incremental Reading: could not record the extract in the ledger. See the developer console.",
       );
+      return false;
     }
   }
 
@@ -3094,7 +3401,10 @@ export default class IncrementalReadingPlugin extends Plugin {
     });
     const joinedOverride =
       ranges.length > 1
-        ? joinSelectionTexts(trimmedRanges.map((r) => r.text))
+        ? joinSelectionTexts(
+            trimmedRanges.map((r) => r.text),
+            this.spanSeparator(),
+          )
         : undefined;
     // Shrink the range past surrounding whitespace so the wrap and the
     // ancestor-propagation text stay aligned and don't include stray spaces.
@@ -3138,7 +3448,7 @@ export default class IncrementalReadingPlugin extends Plugin {
       trimmedRanges.map((r) => ({ from: r.from, to: r.to })),
     );
     if (spans.length > 0) spans[0] = { start: extractStart, end: extractEnd };
-    await this.extractMappedBodyRange(
+    if (await this.extractMappedBodyRange(
       source,
       {
         start: extractStart,
@@ -3148,7 +3458,9 @@ export default class IncrementalReadingPlugin extends Plugin {
         spans,
       },
       { ...opts, spanCount: ranges.length },
-    );
+    )) {
+      this.multiSelect.clear();
+    }
   }
 
   private prepareSourceExtractScheduleAndPriority(
@@ -3290,12 +3602,14 @@ export default class IncrementalReadingPlugin extends Plugin {
     };
     const created = await this.commitPdfExtract(
       file,
-      joinSelectionTexts(spans.map((s) => s.text)),
+      joinSelectionTexts(spans.map((s) => s.text), this.spanSeparator()),
       pdf,
       opts,
     );
     if (created) {
       this.multiSelect.clear();
+      this.pdfRectCancel?.();
+      this.pdfRectCancel = null;
       document.getSelection()?.removeAllRanges();
     }
     return created;
@@ -3370,11 +3684,12 @@ export default class IncrementalReadingPlugin extends Plugin {
       const created = ev.payload.element as IrElement;
       const promote =
         opts?.promote ?? this.settings.extractCreatesStandaloneNote;
-      if (promote) {
-        await this.applyIrPromote(created.id, created);
-        await this.refreshExtractDecorations();
-        this.lastPdfSelection = null;
-        return created;
+      // The extract is recorded; promotion is cosmetic and must not make the
+      // caller roll the extract's attachments back.
+      try {
+        if (promote) await this.applyIrPromote(created.id, created);
+      } catch (pe) {
+        console.error("Incremental Reading: promote after PDF extract failed", pe);
       }
       this.getActiveReviewView()?.adoptElement(created);
       await this.refreshExtractDecorations();
@@ -8345,6 +8660,11 @@ export default class IncrementalReadingPlugin extends Plugin {
       Range
     > | null,
   ): Promise<void> {
+    const opts = { priorityOverride: priority } as const;
+    if (this.multiSelect.pending.size > 0) {
+      await this.commitCart(await this.activeLiveHeld(), opts);
+      return;
+    }
     const target = staged ?? (await this.stagePriorityExtractTarget());
     if (!target) {
       new Notice("Incremental Reading: nothing selected to extract.");
@@ -8376,16 +8696,289 @@ export default class IncrementalReadingPlugin extends Plugin {
     }
     if (n <= 0) return;
     new Notice(
-      `Incremental Reading: ${n} selection${n === 1 ? "" : "s"} held. Alt+X extracts them together; Esc clears.`,
+      `Incremental Reading: ${n} item${n === 1 ? "" : "s"} in the bundle. Alt+X commits; Alt+Shift+C clears.`,
       3000,
     );
+  }
+
+  /** Configured separator between text items of a multi-span extract. */
+  private spanSeparator(): string {
+    return resolveSpanSeparator(
+      this.settings.spanSeparatorMode,
+      this.settings.spanSeparatorCustom,
+    );
+  }
+
+  /**
+   * The live (not yet held) selection of the focused surface, so Alt+X can
+   * commit cart + live exactly like the pre-bundle extract paths did.
+   */
+  private async activeLiveHeld(): Promise<HeldSelection | null> {
+    const pdf = this.activePdfSelection();
+    if (pdf) {
+      return {
+        kind: "pdf",
+        pdfPath: pdf.file.path,
+        text: pdf.text,
+        segments:
+          pdf.segments && pdf.segments.length > 0
+            ? pdf.segments
+            : [{ page: pdf.page, selection: pdf.selection }],
+      };
+    }
+    const rv = this.getFocusedReviewView();
+    if (rv) return rv.reviewLiveHeld();
+    const mv = this.app.workspace.getActiveViewOfType(MarkdownView);
+    if (!mv?.file) return null;
+    if (mv.getMode() === "preview") {
+      const range = this.previewSelectionRange(mv);
+      const root = this.previewRoot(mv);
+      if (!range || !root) return null;
+      const raw = stripFrontmatter(await this.app.vault.cachedRead(mv.file));
+      const mapped =
+        mapRenderedSelectionToRaw(raw, root, range, {
+          includeHeadingPrefix: true,
+        }) ?? fuzzyLocateInBody(raw, range.toString());
+      if (!mapped) return null;
+      return {
+        kind: "body",
+        sourcePath: mv.file.path,
+        text: mapped.text,
+        start: mapped.start,
+        end: mapped.end,
+      };
+    }
+    const ed = mv.editor;
+    const sel = ed.getSelection();
+    if (!sel.trim()) return null;
+    const offsets = bodyOffsetsFromFullOffsets(
+      ed.getValue(),
+      ed.posToOffset(ed.getCursor("from")),
+      ed.posToOffset(ed.getCursor("to")),
+    );
+    if (!offsets) return null;
+    return {
+      kind: "body",
+      sourcePath: mv.file.path,
+      text: sel,
+      start: offsets.start,
+      end: offsets.end,
+    };
+  }
+
+  private cartTargetForSource(source: TFile, el: HTMLElement): CartTarget {
+    const rv = this.getActiveReviewView();
+    const slotId = rv?.getCurrentElementId();
+    if (rv && slotId && rv.containerEl.contains(el)) {
+      return {
+        key: `slot:${slotId}`,
+        kind: "slot",
+        slotId,
+        notePath: source.path,
+        placementPath: source.path,
+        provenancePath: rv.getProvenancePathForChildren() ?? undefined,
+      };
+    }
+    return { key: source.path, kind: "note", notePath: source.path };
+  }
+
+  /** Add one item to the bundle and report duplicate/source rejections. */
+  private addHeldToCart(
+    sel: HeldSelection,
+    target: CartTarget,
+    range: Range | null = null,
+  ): boolean {
+    const res = this.multiSelect.holdWithTarget(sel, target, range);
+    if (!res.ok) {
+      if (res.reason === "source-mismatch" && res.heldSourcePath) {
+        new Notice(formatHeldSelectionConflictNotice(res.heldSourcePath));
+      } else if (res.reason === "duplicate") {
+        new Notice("Incremental Reading: that item is already in the bundle.");
+      } else if (res.reason === "full") {
+        const mb = Math.round(CART_MAX_BYTES / (1024 * 1024));
+        new Notice(
+          `Incremental Reading: the bundle is full (${CART_MAX_ITEMS} items or ${mb} MB of regions). Commit it with Alt+X first.`,
+        );
+      }
+      return false;
+    }
+    return true;
+  }
+
+  /** Link path for an image embed in Reading view or Live Preview. */
+  private imageEmbedLink(el: HTMLElement): string | null {
+    const img = el instanceof HTMLImageElement ? el : el.querySelector("img");
+    const embed = el.closest<HTMLElement>(".internal-embed[src]");
+    const fromEmbed = embed?.getAttribute("src")?.split("#")[0]?.split("|")[0];
+    if (fromEmbed) return fromEmbed;
+    const live =
+      el.closest<HTMLElement>(".image-embed") ??
+      (el.classList.contains("image-embed") ? el : null);
+    let link =
+      img?.getAttribute("data-src") ??
+      live?.getAttribute("data-src") ??
+      img?.getAttribute("src") ??
+      live?.getAttribute("src");
+    if (!link) return null;
+    link = link.split("#")[0]?.split("|")[0];
+    if (/^app:\/\//i.test(link)) {
+      try {
+        // Keep the whole vault path so a same-named image elsewhere cannot
+        // be resolved instead.
+        link = decodeURIComponent(new URL(link).pathname).replace(/^\/+/, "");
+      } catch {
+        return null;
+      }
+    }
+    return link || null;
+  }
+
+  /**
+   * Ctrl/Cmd+right-drag on a PDF page rasterizes the region straight into
+   * the bundle. Runs at the document level because the browser context menu
+   * fires on the same right-press that starts the drag.
+   */
+  private startPdfRightDrag(
+    file: TFile,
+    container: HTMLElement,
+    startX: number,
+    startY: number,
+  ): void {
+    // Cancel a stale command-driven rect mode first: it would otherwise keep
+    // `ir-pdf-rect-mode` on the container (user-select:none, no text) and let
+    // its armed state suppress every later right-click.
+    const staleRect = this.pdfRectCancel;
+    this.pdfRectCancel = null;
+    staleRect?.();
+    this.pdfRightDragCancel?.();
+    const doc = container.ownerDocument || document;
+    const el = doc.elementFromPoint(startX, startY) as HTMLElement | null;
+    const page = el?.closest<HTMLElement>(".page[data-page-number]") ?? null;
+    if (!page) return;
+    const overlay = page.createDiv({ cls: "ir-pdf-rect-overlay" });
+    const box = overlay.createDiv({ cls: "ir-pdf-rect-box" });
+    page.classList.add(PDF_RECT_MODE_CLASS);
+    const paint = (x: number, y: number) => {
+      const r = pointerRectInPage(page, startX, startY, x, y);
+      box.style.left = `${Math.min(r.ax, r.bx) * 100}%`;
+      box.style.top = `${Math.min(r.ay, r.by) * 100}%`;
+      box.style.width = `${Math.abs(r.bx - r.ax) * 100}%`;
+      box.style.height = `${Math.abs(r.by - r.ay) * 100}%`;
+    };
+    paint(startX, startY);
+    let done = false;
+    const cleanup = () => {
+      if (done) return;
+      done = true;
+      doc.removeEventListener("mousemove", onMove, true);
+      doc.removeEventListener("mouseup", onUp, true);
+      doc.removeEventListener("keydown", onKey, true);
+      overlay.remove();
+      page.classList.remove(PDF_RECT_MODE_CLASS);
+      if (this.pdfRightDragCancel === cleanup) this.pdfRightDragCancel = null;
+    };
+    const onMove = (e: MouseEvent) => {
+      e.preventDefault();
+      paint(e.clientX, e.clientY);
+    };
+    const onUp = (e: MouseEvent) => {
+      // Only the initiating button ends this drag; a stray left release must
+      // not commit a region drawn from the original right-press point.
+      if (e.button !== 2) return;
+      const r = pointerRectInPage(page, startX, startY, e.clientX, e.clientY);
+      const rect = normalizeDragRect(r.ax, r.ay, r.bx, r.by);
+      const p = page;
+      cleanup();
+      if (rect) {
+        void this.finishPdfRegionCapture(file, p, rect, "cart").catch((err) => {
+          console.error("Incremental Reading: PDF region crop failed", err);
+          new Notice("Incremental Reading: could not crop that PDF region.");
+        });
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        this.lastRectCancelAt = Date.now();
+        cleanup();
+      }
+    };
+    doc.addEventListener("mousemove", onMove, true);
+    doc.addEventListener("mouseup", onUp, true);
+    doc.addEventListener("keydown", onKey, true);
+    this.pdfRightDragCancel = cleanup;
+  }
+
+  /**
+   * The image element a pointer/right-click is on, or a *collapsed* Live
+   * Preview embed on its line. A descendant embed is only used when it has no
+   * box, so a click on a paragraph never resolves an unrelated image.
+   */
+  private resolveImageTarget(target: HTMLElement | null): HTMLElement | null {
+    if (target instanceof HTMLImageElement) return target;
+    const embed = target?.closest<HTMLElement>(".image-embed") ?? null;
+    if (embed) return embed;
+    const nested = target?.querySelector<HTMLElement>(".image-embed") ?? null;
+    return nested && nested.getBoundingClientRect().width < 1 ? nested : null;
+  }
+
+  /** Ctrl/Cmd+click on an image embed adds the whole image to the bundle. */
+  private tryAddImageAtPointer(evt: MouseEvent, el: HTMLElement): boolean {
+    const link = this.imageEmbedLink(el);
+    if (!link) return false;
+    if (isRemoteImageLink(link)) {
+      evt.preventDefault();
+      evt.stopPropagation();
+      new Notice(
+        "Incremental Reading: remote images are not added to bundles. Save the image in the vault first.",
+      );
+      return true;
+    }
+    const rv = this.getActiveReviewView();
+    let source: TFile | null = null;
+    let fromPath = "";
+    if (rv && rv.containerEl.contains(el)) {
+      source = rv.getPlacementFileForChildren();
+      fromPath = rv.getProvenancePathForChildren() ?? source?.path ?? "";
+    } else {
+      const mv = this.app.workspace.getActiveViewOfType(MarkdownView);
+      if (!mv?.file || !mv.containerEl.contains(el)) return false;
+      const t = getIrType(this.app, mv.file);
+      if (t !== "topic" && t !== "extract") return false;
+      source = mv.file;
+      fromPath = mv.file.path;
+    }
+    if (!source) return false;
+    const image = this.app.metadataCache.getFirstLinkpathDest(link, fromPath);
+    if (!image || !isImageFile(image)) return false;
+    evt.preventDefault();
+    evt.stopPropagation();
+    void this.addImageToCart(
+      source,
+      image,
+      this.cartTargetForSource(source, el),
+    );
+    return true;
   }
 
   /** Ctrl+mousedown in the editor: remember existing selections so the drag adds to them. */
   private onDocumentMouseDown(evt: MouseEvent): void {
     this.editorCtrlSnapshot = null;
-    if (!isMultiSelectModifier(evt)) return;
     const target = evt.target as HTMLElement | null;
+    const imageMod = Platform.isMacOS ? evt.metaKey : evt.ctrlKey;
+    const imgEl = this.resolveImageTarget(target);
+    if (evt.button === 0 && imageMod && imgEl) {
+      if (this.tryAddImageAtPointer(evt, imgEl)) return;
+    }
+    if (evt.button === 2 && isMultiSelectModifier(evt)) {
+      const pdf = this.activePdfLeafContainer();
+      if (pdf && target?.closest(".page[data-page-number]")) {
+        evt.preventDefault();
+        evt.stopPropagation();
+        this.startPdfRightDrag(pdf.file, pdf.container, evt.clientX, evt.clientY);
+        return;
+      }
+    }
+    if (!isMultiSelectModifier(evt)) return;
     if (!target?.closest(".cm-editor")) return;
     const mv = this.app.workspace.getActiveViewOfType(MarkdownView);
     if (!mv || mv.getMode() !== "source") return;
@@ -8406,10 +8999,34 @@ export default class IncrementalReadingPlugin extends Plugin {
     const snapshot = this.editorCtrlSnapshot;
     this.editorCtrlSnapshot = null;
     // Let the browser / CodeMirror finish updating the selection first.
-    window.setTimeout(() => {
-      if (target?.closest(".cm-editor")) {
-        const mv = this.app.workspace.getActiveViewOfType(MarkdownView);
-        if (!mv || !snapshot) return;
+    this.mouseupTimer = window.setTimeout(() => {
+      // A review-card body belongs to its own view, even in edit mode.
+      const rvOwner = this.getActiveReviewView();
+      if (rvOwner && target && rvOwner.containerEl.contains(target)) {
+        if (rvOwner.holdCurrentSelection()) return;
+        // The card refused the hold (editing / not reading); if the target is
+        // its Live Preview editor, fall through so the span is still held
+        // against the card's own note instead of being dropped silently.
+        if (!target?.closest(".cm-editor")) {
+          new Notice(
+            "Incremental Reading: this card cannot hold a selection right now.",
+          );
+          return;
+        }
+      }
+      const cmEl = target?.closest<HTMLElement>(".cm-editor") ?? null;
+      if (cmEl) {
+        // Resolve the editor that actually contains the target; never guess
+        // from the active leaf, which may be a different note.
+        let mv: MarkdownView | null = null;
+        for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
+          const v = leaf.view;
+          if (v instanceof MarkdownView && v.containerEl.contains(cmEl)) {
+            mv = v;
+            break;
+          }
+        }
+        if (!mv) return;
         const ed = mv.editor;
         const cur = ed
           .listSelections()
@@ -8419,15 +9036,64 @@ export default class IncrementalReadingPlugin extends Plugin {
           [ed.posToOffset(r.anchor), ed.posToOffset(r.head ?? r.anchor)]
             .sort((a, b) => a - b)
             .join("-");
-        const merged: EditorSelectionOrCaret[] = [...snapshot];
+        const merged: EditorSelectionOrCaret[] = snapshot ? [...snapshot] : [];
         for (const c of cur) {
           if (!merged.some((m) => key(m) === key(c))) merged.push(c);
         }
-        ed.setSelections(merged, merged.length - 1);
-        new Notice(
-          `Incremental Reading: ${merged.length} spans selected. Alt+X extracts them together.`,
-          3000,
-        );
+        if (merged.length > 0) {
+          try {
+            ed.setSelections(merged, merged.length - 1);
+          } catch {
+            // Obsidian can throw while re-setting the same selection; the
+            // native selection is already correct, so keep the cart path.
+          }
+        }
+        // Live Preview / source mode: also put the spans in the bundle so
+        // Alt+X can mix them with whole images and regions.
+        const file = mv.file;
+        let added = 0;
+        if (file && getIrType(this.app, file)) {
+          const full = ed.getValue();
+          const already = new Set(
+            this.multiSelect.pending
+              .body(file.path)
+              .map((s) => `${s.start}-${s.end}`),
+          );
+          for (const r of merged) {
+            const a = ed.posToOffset(r.anchor);
+            const b = ed.posToOffset(r.head ?? r.anchor);
+            const start = Math.min(a, b);
+            const end = Math.max(a, b);
+            if (end <= start) continue;
+            const offsets = bodyOffsetsFromFullOffsets(full, start, end);
+            if (!offsets) continue;
+            if (already.has(`${offsets.start}-${offsets.end}`)) continue;
+            already.add(`${offsets.start}-${offsets.end}`);
+            const text = full.slice(start, end);
+            if (!text.trim()) continue;
+            if (
+              this.addHeldToCart(
+                {
+                  kind: "body",
+                  sourcePath: file.path,
+                  text,
+                  start: offsets.start,
+                  end: offsets.end,
+                },
+                { key: file.path, kind: "note", notePath: file.path },
+                null,
+              )
+            ) {
+              added += 1;
+            }
+          }
+        }
+        if (added > 0) {
+          new Notice(
+            `Incremental Reading: ${added} span${added === 1 ? "" : "s"} added to the bundle.`,
+            3000,
+          );
+        }
         return;
       }
       const pdf = findPdfTextSelection(this.app);
@@ -8443,15 +9109,11 @@ export default class IncrementalReadingPlugin extends Plugin {
         };
         const sel = document.getSelection();
         const range = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
-        const res = this.multiSelect.holdWithResult(held, range);
-        if (!res.ok && res.reason === "source-mismatch" && res.heldSourcePath) {
-          new Notice(formatHeldSelectionConflictNotice(res.heldSourcePath));
-        }
-        return;
-      }
-      const rv = this.getActiveReviewView();
-      if (rv && target && rv.containerEl.contains(target)) {
-        rv.holdCurrentSelection();
+        this.addHeldToCart(
+          held,
+          { key: pdf.file.path, kind: "pdf", pdfPath: pdf.file.path },
+          range,
+        );
         return;
       }
       const mv = this.app.workspace.getActiveViewOfType(MarkdownView);
@@ -8471,17 +9133,17 @@ export default class IncrementalReadingPlugin extends Plugin {
             );
             return;
           }
-          const held: BodyHeldSelection = {
-            kind: "body",
-            sourcePath: file.path,
-            text: mapped.text,
-            start: mapped.start,
-            end: mapped.end,
-          };
-          const res = this.multiSelect.holdWithResult(held, range);
-          if (!res.ok && res.reason === "source-mismatch" && res.heldSourcePath) {
-            new Notice(formatHeldSelectionConflictNotice(res.heldSourcePath));
-          }
+          this.addHeldToCart(
+            {
+              kind: "body",
+              sourcePath: file.path,
+              text: mapped.text,
+              start: mapped.start,
+              end: mapped.end,
+            },
+            { key: file.path, kind: "note", notePath: file.path },
+            range,
+          );
         })();
       }
     }, 0);
@@ -8497,8 +9159,8 @@ export default class IncrementalReadingPlugin extends Plugin {
     return { container, file };
   }
 
-  /** Alt+Shift+I / Alt+Shift+O: drag a rectangle on a PDF page. */
-  private async startPdfRegionCapture(mode: "extract" | "occlusion"): Promise<void> {
+  /** Add-to-bundle / occlusion: drag a rectangle on a PDF page. */
+  private async startPdfRegionCapture(mode: "cart" | "occlusion"): Promise<void> {
     const ctx = this.activePdfLeafContainer();
     if (!ctx) {
       new Notice("Incremental Reading: open a PDF first.");
@@ -8506,13 +9168,14 @@ export default class IncrementalReadingPlugin extends Plugin {
     }
     this.pdfRectCancel?.();
     new Notice(
-      mode === "extract"
-        ? "Drag a rectangle on the page to extract it as an image. Esc cancels."
+      mode === "cart"
+        ? "Drag a rectangle on the page to add it to the bundle. Esc cancels."
         : "Drag a rectangle around the figure to occlude. Esc cancels.",
       4000,
     );
     this.pdfRectCancel = startPdfRectSelect(ctx.container, {
       onCancel: () => {
+        this.lastRectCancelAt = Date.now();
         this.pdfRectCancel = null;
       },
       onDone: (page, rect) => {
@@ -8526,7 +9189,7 @@ export default class IncrementalReadingPlugin extends Plugin {
     file: TFile,
     page: HTMLElement,
     rect: NormalizedRect,
-    mode: "extract" | "occlusion",
+    mode: "cart" | "occlusion",
   ): Promise<void> {
     const png = await cropPdfPage(page, rect);
     if (!png) {
@@ -8536,18 +9199,26 @@ export default class IncrementalReadingPlugin extends Plugin {
       return;
     }
     const pageN = pdfPageNumber(page);
+    if (mode === "cart") {
+      this.addHeldToCart(
+        {
+          kind: "region",
+          sourcePath: file.path,
+          png,
+          nameHint: `${pdfCropStem(file.path, pageN)}.png`,
+          page: pageN,
+          rect,
+        },
+        { key: file.path, kind: "pdf", pdfPath: file.path },
+      );
+      return;
+    }
     const attachmentPath = await this.getAvailableAttachmentPathSafe(
       `${pdfCropStem(file.path, pageN)}.png`,
       file.path,
     );
     const image = await this.app.vault.createBinary(attachmentPath, png);
     const pdf: PdfSelector = { page: pageN, selection: [0, 0, 0, 0], rect };
-    if (mode === "extract") {
-      await this.commitPdfExtract(file, `![[${image.path}]]`, pdf, {
-        noticeLabel: `Extracted image from "${file.basename}" (p. ${pageN}) → ${image.path}`,
-      });
-      return;
-    }
     // Occlusion cards are item notes, and items need a markdown parent
     // (same rule as cloze: extract first, then cloze the extract). Promote
     // the crop extract to a note and file the cards under it.
@@ -8792,20 +9463,42 @@ export default class IncrementalReadingPlugin extends Plugin {
   /** Right-click on an image inside an IR note / the review card → IR menu. */
   private onDocumentContextMenu(evt: MouseEvent): void {
     const target = evt.target as HTMLElement | null;
-    if (!(target instanceof HTMLImageElement)) return;
-    const embed = target.closest<HTMLElement>(".internal-embed[src]");
-    const link = embed?.getAttribute("src")?.split("#")[0]?.split("|")[0];
+    const pdf = this.activePdfLeafContainer();
+    if (
+      pdf &&
+      (isMultiSelectModifier(evt) || this.pdfRectCancel || this.pdfRightDragCancel) &&
+      target?.closest(".page[data-page-number]")
+    ) {
+      evt.preventDefault();
+      evt.stopPropagation();
+      return;
+    }
+    const el = this.resolveImageTarget(target);
+    if (!el) return;
+    const link = this.imageEmbedLink(el);
     if (!link) return;
+    if (isRemoteImageLink(link)) {
+      // Only the add gesture (modifier+click) takes the menu away; a plain
+      // right-click must keep the browser's own image menu.
+      if (isMultiSelectModifier(evt)) {
+        evt.preventDefault();
+        evt.stopPropagation();
+        new Notice(
+          "Incremental Reading: remote images are not added to bundles. Save the image in the vault first.",
+        );
+      }
+      return;
+    }
 
     const rv = this.getActiveReviewView();
     let source: TFile | null = null;
     let fromPath = "";
-    if (rv && rv.containerEl.contains(target)) {
+    if (rv && rv.containerEl.contains(el)) {
       source = rv.getPlacementFileForChildren();
       fromPath = rv.getProvenancePathForChildren() ?? source?.path ?? "";
     } else {
       const mv = this.app.workspace.getActiveViewOfType(MarkdownView);
-      if (!mv?.file || !mv.containerEl.contains(target)) return;
+      if (!mv?.file || !mv.containerEl.contains(el)) return;
       const t = getIrType(this.app, mv.file);
       if (t !== "topic" && t !== "extract") return;
       source = mv.file;
@@ -8819,17 +9512,18 @@ export default class IncrementalReadingPlugin extends Plugin {
     evt.stopPropagation();
     const parent = source;
     const menu = new Menu();
+    const cartTarget = this.cartTargetForSource(parent, el);
     menu.addItem((item) =>
       item
-        .setTitle("Extract image (IR)")
+        .setTitle("Add image to bundle")
         .setIcon("image")
-        .onClick(() => void this.extractImageFromNote(parent, image)),
+        .onClick(() => void this.addImageToCart(parent, image, cartTarget)),
     );
     menu.addItem((item) =>
       item
-        .setTitle("Extract image region (IR, drag a rectangle)")
+        .setTitle("Add image region to bundle (drag a rectangle)")
         .setIcon("crop")
-        .onClick(() => this.extractImageRegionFromNote(parent, image, target)),
+        .onClick(() => void this.addImageRegionToCart(parent, image, el, cartTarget)),
     );
     menu.addItem((item) =>
       item
@@ -8840,74 +9534,88 @@ export default class IncrementalReadingPlugin extends Plugin {
     menu.showAtMouseEvent(evt);
   }
 
-  /**
-   * Drag a rectangle on an embedded image; the crop becomes a PNG
-   * attachment and an extract anchored on the image's embed markup (so the
-   * source shows where it came from) whose text embeds the crop.
-   */
-  private extractImageRegionFromNote(
+  private async addImageToCart(
     source: TFile,
     image: TFile,
-    imgEl: HTMLElement,
-  ): void {
-    new Notice("Drag a rectangle on the image. Esc cancels.", 4000);
-    startRectSelectOnElement(imgEl, {
-      onDone: (rect) => {
-        void (async () => {
-          const bytes = await this.app.vault.readBinary(image);
-          const png = await cropImageBytes(bytes, image.extension, rect);
-          if (!png) {
-            new Notice("Incremental Reading: could not crop that image.");
-            return;
-          }
-          const path = await this.getAvailableAttachmentPathSafe(
-            `${image.basename} crop.png`,
-            source.path,
-          );
-          const crop = await this.app.vault.createBinary(path, png);
-          const body = stripFrontmatter(await this.app.vault.cachedRead(source));
-          const range =
-            findImageEmbedRange(body, image.path) ??
-            findImageEmbedRange(body, image.name);
-          if (!range) {
-            new Notice(
-              `Incremental Reading: saved ${crop.path}, but could not find the embed for "${image.name}" in "${source.basename}" to anchor on.`,
-            );
-            return;
-          }
-          await this.extractMappedBodyRange(source, {
-            start: range.start,
-            end: range.end,
-            text: range.markup,
-            textOverride: `![[${crop.path}]]`,
-          });
-          await this.refreshExtractDecorations();
-        })();
-      },
-    });
-  }
-
-  /**
-   * Extract an embedded image as its own element, anchored byte-exactly on
-   * the `![[...]]` / `![](...)` markup in the note body so decorations and
-   * relocation work like any text extract.
-   */
-  private async extractImageFromNote(source: TFile, image: TFile): Promise<void> {
+    target: CartTarget,
+  ): Promise<void> {
     const body = stripFrontmatter(await this.app.vault.cachedRead(source));
     const range =
-      findImageEmbedRange(body, image.path) ?? findImageEmbedRange(body, image.name);
+      findImageEmbedRange(body, image.path) ??
+      findImageEmbedRange(body, image.name);
     if (!range) {
       new Notice(
         `Incremental Reading: could not find the embed for "${image.name}" in "${source.basename}".`,
       );
       return;
     }
-    await this.extractMappedBodyRange(source, {
-      start: range.start,
-      end: range.end,
-      text: range.markup,
+    this.addHeldToCart(
+      {
+        kind: "note-image",
+        sourcePath: target.key,
+        markup: range.markup,
+        imagePath: image.path,
+      },
+      target,
+    );
+  }
+
+  private addImageRegionToCart(
+    source: TFile,
+    image: TFile,
+    imgEl: HTMLElement,
+    target: CartTarget,
+  ): void {
+    if (imgEl.getBoundingClientRect().width < 1) {
+      new Notice(
+        "Incremental Reading: reveal the image before cropping a region.",
+      );
+      return;
+    }
+    new Notice("Drag a rectangle on the image. Esc cancels.", 4000);
+    this.noteRectCancel?.();
+    this.noteRectCancel = startRectSelectOnElement(imgEl, {
+      onDone: (rect) => {
+        void (async () => {
+          try {
+            await this.addNoteRegionToCart(source, image, rect, target);
+          } catch (e) {
+            console.error("Incremental Reading: region crop failed", e);
+            new Notice("Incremental Reading: could not crop that image.");
+          }
+        })();
+      },
     });
-    await this.refreshExtractDecorations();
+  }
+
+  private async addNoteRegionToCart(
+    source: TFile,
+    image: TFile,
+    rect: NormalizedRect,
+    target: CartTarget,
+  ): Promise<void> {
+    const bytes = await this.app.vault.readBinary(image);
+    const png = await cropImageBytes(bytes, image.extension, rect);
+    if (!png) {
+      new Notice("Incremental Reading: could not crop that image.");
+      return;
+    }
+    const body = stripFrontmatter(await this.app.vault.cachedRead(source));
+    const range =
+      findImageEmbedRange(body, image.path) ??
+      findImageEmbedRange(body, image.name);
+    this.addHeldToCart(
+      {
+        kind: "region",
+        sourcePath: target.key,
+        png,
+        nameHint: `${image.basename} crop.png`,
+        rect,
+        anchorImagePath: image.path,
+        anchorMarkup: range?.markup,
+      },
+      target,
+    );
   }
 
   /**
