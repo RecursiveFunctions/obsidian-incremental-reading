@@ -139,6 +139,39 @@ export function pdfMarksBySourcePath(
 }
 
 /**
+ * The characters of item `idx` that `marks` cover, or null when the item is
+ * not covered at all.
+ *
+ * A pdf.js selection tuple is `[beginIndex, startOffset, endIndex, endOffset]`
+ * and inclusive on both indices, so a span covering several items covers
+ * *every character* of the middle ones and only a slice of the first and
+ * last. Returning that slice is what lets the painter highlight the selected
+ * text instead of the whole line: `paintOverlayRects` builds a DOM Range from
+ * it. `end: Infinity` means "to the end of the item".
+ *
+ * Tuples whose indices are reversed (bullet glyphs emitted out of order,
+ * #119) are normalized, and the offsets follow the same order as the indices.
+ */
+export function pdfItemCoveredRange(
+  idx: number,
+  marks: readonly PdfExtractMark[],
+): { start: number; end: number } | null {
+  for (const m of marks) {
+    const [beginIndex, startOffset, endIndex, endOffset] = m.selection;
+    if (!Number.isInteger(beginIndex)) continue;
+    const lo = Math.min(beginIndex, endIndex);
+    const hi = Math.max(beginIndex, endIndex);
+    if (idx < lo || idx > hi) continue;
+    const firstOffset = Math.max(0, Math.min(startOffset, endOffset));
+    const lastOffset = Math.max(firstOffset, Math.max(startOffset, endOffset));
+    const start = idx === lo ? firstOffset : 0;
+    const end = idx === hi ? lastOffset : Infinity;
+    return { start, end };
+  }
+  return null;
+}
+
+/**
  * Which CSS classes a text-layer item (pdf.js `data-idx`) should get.
  * Selection tuples are inclusive on both indices.
  */

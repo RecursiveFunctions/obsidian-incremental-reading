@@ -10,6 +10,7 @@ import {
   type HeldSelection,
   type HoldAttemptResult,
 } from "./multi-select";
+import { fractionInBox } from "./pdf-box";
 
 export const HELD_HIGHLIGHT_NAME = "ir-held-selection";
 const HELD_LAYER_CLASS = "ir-pdf-held-layer";
@@ -27,8 +28,10 @@ function paintHeldPdfOverlays(ranges: ReadonlyArray<Range>): void {
     const el = anc instanceof HTMLElement ? anc : anc.parentElement;
     const page = el?.closest<HTMLElement>(".page[data-page-number]");
     if (!page) continue;
-    const pageBox = page.getBoundingClientRect();
-    if (pageBox.width === 0 || pageBox.height === 0) continue;
+    // The layer fills the page's content box (pdf.js gives `.page` a 4px
+    // border with content-box sizing), so percentages must be fractioned
+    // against the layer itself, not the page's border box, or every band
+    // sits about one border-width right and below the text it covers.
     let layer = page.querySelector<HTMLElement>(`:scope > .${HELD_LAYER_CLASS}`);
     if (!layer) {
       layer = document.createElement("div");
@@ -37,14 +40,17 @@ function paintHeldPdfOverlays(ranges: ReadonlyArray<Range>): void {
       if (textLayer) page.insertBefore(layer, textLayer);
       else page.appendChild(layer);
     }
+    const pageBox = layer.getBoundingClientRect();
+    if (pageBox.width === 0 || pageBox.height === 0) continue;
     for (const b of Array.from(r.getClientRects())) {
       if (b.width === 0 || b.height === 0) continue;
+      const f = fractionInBox(b, pageBox);
       const d = document.createElement("div");
       d.className = "ir-pdf-held-rect";
-      d.style.left = `${((b.left - pageBox.left) / pageBox.width) * 100}%`;
-      d.style.top = `${((b.top - pageBox.top) / pageBox.height) * 100}%`;
-      d.style.width = `${(b.width / pageBox.width) * 100}%`;
-      d.style.height = `${(b.height / pageBox.height) * 100}%`;
+      d.style.left = `${f.left * 100}%`;
+      d.style.top = `${f.top * 100}%`;
+      d.style.width = `${f.width * 100}%`;
+      d.style.height = `${f.height * 100}%`;
       layer.appendChild(d);
     }
   }

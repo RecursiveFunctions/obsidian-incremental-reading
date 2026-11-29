@@ -2,12 +2,53 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   mergeContiguousPdfSegments,
+  pdfItemCoveredRange,
   pdfMarksBySourcePath,
   pdfTextItemPaint,
   selectLeafPdfTextSpans,
 } from "../src/ir/pdf-marks";
 import type { IrElement } from "../src/ir/model";
 import type { ElementId } from "../src/ir/ids";
+
+test("pdfItemCoveredRange: chars covered inside each item, not the whole item", () => {
+  const marks = [
+    {
+      elementId: "el_a",
+      page: 1,
+      // item 5 from offset 10 through item 7 to offset 20
+      selection: [5, 10, 7, 20] as [number, number, number, number],
+    },
+  ];
+  assert.deepEqual(pdfItemCoveredRange(4, marks), null);
+  assert.deepEqual(pdfItemCoveredRange(5, marks), { start: 10, end: Infinity });
+  assert.deepEqual(pdfItemCoveredRange(6, marks), { start: 0, end: Infinity });
+  assert.deepEqual(pdfItemCoveredRange(7, marks), { start: 0, end: 20 });
+  assert.deepEqual(pdfItemCoveredRange(8, marks), null);
+});
+
+test("pdfItemCoveredRange clamps a selection inside a single item", () => {
+  const marks = [
+    {
+      elementId: "el_a",
+      page: 1,
+      selection: [3, 4, 3, 12] as [number, number, number, number],
+    },
+  ];
+  assert.deepEqual(pdfItemCoveredRange(3, marks), { start: 4, end: 12 });
+});
+
+test("pdfItemCoveredRange survives reversed index tuples from out-of-order bullet streams (#119)", () => {
+  const marks = [
+    {
+      elementId: "el_bullets",
+      page: 1,
+      selection: [12, 0, 4, 18] as [number, number, number, number],
+    },
+  ];
+  assert.deepEqual(pdfItemCoveredRange(4, marks), { start: 0, end: Infinity });
+  assert.deepEqual(pdfItemCoveredRange(8, marks), { start: 0, end: Infinity });
+  assert.deepEqual(pdfItemCoveredRange(12, marks), { start: 0, end: 18 });
+});
 
 test("pdfTextItemPaint: inclusive index range, focus only the current card", () => {
   const marks = [

@@ -5,6 +5,7 @@
  */
 
 import type { NormalizedRect } from "./model";
+import { pageContentBox } from "./pdf-box";
 
 export function pdfPageNumber(page: HTMLElement): number {
   const n = Number(page.getAttribute("data-page-number"));
@@ -40,7 +41,16 @@ export async function cropPdfPage(
   return blob.arrayBuffer();
 }
 
-/** Normalized rect of a pointer drag inside `page`'s box. */
+/**
+ * Normalized rect of a pointer drag inside `page`'s box.
+ *
+ * The reference is the page's content box (its canvas / text layer), which
+ * is what the pointer actually moves over. pdf.js gives `.page` a transparent
+ * border with `box-sizing: content-box`, so the border box is wider on every
+ * side: fractioning against it offsets the crop from what the user dragged.
+ * `cropPdfPage` samples the canvas backing store with these fractions, and
+ * the canvas layout box and its backing store cover the same rectangle.
+ */
 export function pointerRectInPage(
   page: HTMLElement,
   x1: number,
@@ -48,14 +58,14 @@ export function pointerRectInPage(
   x2: number,
   y2: number,
 ): { ax: number; ay: number; bx: number; by: number } {
-  const box = page.getBoundingClientRect();
+  const box = pageContentBox(page);
   const w = Math.max(1, box.width);
   const h = Math.max(1, box.height);
   return {
-    ax: (x1 - box.left) / w,
-    ay: (y1 - box.top) / h,
-    bx: (x2 - box.left) / w,
-    by: (y2 - box.top) / h,
+    ax: (x1 - box.x) / w,
+    ay: (y1 - box.y) / h,
+    bx: (x2 - box.x) / w,
+    by: (y2 - box.y) / h,
   };
 }
 

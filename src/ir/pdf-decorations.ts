@@ -2,8 +2,10 @@
  * Paint ledger-backed PDF extracts onto the core pdf.js text layer.
  *
  * Same contract as markdown decorations (DESIGN §Q3): never mutate the
- * source file. Classes match the markdown marks (`ir-extract-source`,
- * `ir-extract-highlight`) so styles.css can share the highlight color.
+ * source file. The overlay layer is the only highlight: it is measured
+ * from live text-layer rects, so it stays character-precise and needs no
+ * `!important` background on the spans themselves (an earlier version
+ * classed the whole span, which tinted entire lines).
  *
  * pdf.js builds text layers lazily per page, so this re-paints on
  * `textlayerrendered` / DOM mutation (see `subscribePdfTextLayer`).
@@ -11,6 +13,7 @@
 
 import type { App } from "obsidian";
 import {
+  pdfItemCoveredRange,
   pdfTextItemPaint,
   selectLeafPdfTextSpans,
   type PdfExtractMark,
@@ -21,17 +24,11 @@ import {
   pdfFileFromView,
   subscribePdfTextLayer,
 } from "./pdf-view";
+import { fractionInBox } from "./pdf-box";
 
-const SOURCE_CLASS = "ir-extract-source";
-const FOCUS_CLASS = "ir-extract-highlight";
 export const PDF_MARK_LAYER_CLASS = "ir-pdf-mark-layer";
 
 function clearPaint(container: HTMLElement): void {
-  container
-    .querySelectorAll(`.${SOURCE_CLASS}, .${FOCUS_CLASS}`)
-    .forEach((el) => {
-      el.classList.remove(SOURCE_CLASS, FOCUS_CLASS);
-    });
   container
     .querySelectorAll(`.${PDF_MARK_LAYER_CLASS}`)
     .forEach((el) => el.remove());
@@ -45,26 +42,34 @@ function clearPaint(container: HTMLElement): void {
  */
 export function paintOverlayRects(
   pageEl: HTMLElement,
-  rects: ReadonlyArray<{ el: HTMLElement; focus: boolean }>,
+  rects: ReadonlyArray<{ rect: DOMRect; focus: boolean }>,
 ): void {
   pageEl.querySelectorAll(`:scope > .${PDF_MARK_LAYER_CLASS}`).forEach((el) => el.remove());
   if (rects.length === 0) return;
-  const pageBox = pageEl.getBoundingClientRect();
+  // The layer is inserted as `.page`'s child with `inset:0`, so it fills the
+  // page's content box, not its border box (pdf.js gives `.page` a 4px
+  // border with content-box sizing). The text layer occupies that same box
+  // and is already in the DOM, so it is the reference the percentages
+  // resolve against.
+  const textLayer = pageEl.querySelector(":scope > .textLayer");
+  const pageBox = textLayer
+    ? textLayer.getBoundingClientRect()
+    : pageEl.getBoundingClientRect();
   if (pageBox.width === 0 || pageBox.height === 0) return;
   const layer = document.createElement("div");
   layer.className = PDF_MARK_LAYER_CLASS;
   for (const r of rects) {
-    const b = r.el.getBoundingClientRect();
+    const b = r.rect;
     if (b.width === 0 || b.height === 0) continue;
+    const f = fractionInBox(b, pageBox);
     const d = document.createElement("div");
     d.className = r.focus ? "ir-pdf-mark ir-pdf-mark--focus" : "ir-pdf-mark";
-    d.style.left = `${((b.left - pageBox.left) / pageBox.width) * 100}%`;
-    d.style.top = `${((b.top - pageBox.top) / pageBox.height) * 100}%`;
-    d.style.width = `${(b.width / pageBox.width) * 100}%`;
-    d.style.height = `${(b.height / pageBox.height) * 100}%`;
+    d.style.left = `${f.left * 100}%`;
+    d.style.top = `${f.top * 100}%`;
+    d.style.width = `${f.width * 100}%`;
+    d.style.height = `${f.height * 100}%`;
     layer.appendChild(d);
   }
-  const textLayer = pageEl.querySelector(":scope > .textLayer");
   if (textLayer) pageEl.insertBefore(layer, textLayer);
   else pageEl.appendChild(layer);
 }
@@ -80,22 +85,59 @@ export function textLayerItems(pageEl: HTMLElement): HTMLElement[] {
     : [];
 }
 
+/**
+ * The highlighted rects for one text-layer item: the selected characters
+ * only, falling back to the whole item's box when the text node can't be
+ * ranged (wrapped `.markedContent`, no text node, a zero-length selection
+ * that still counts as "the whole line", per the `[0,0,0,0]` guard).
+ */
+function itemHighlightRects(
+  el: HTMLElement,
+  covered: { start: number; end: number },
+): DOMRect[] {
+  const node = el.firstChild;
+  if (
+    node &&
+    node.nodeType === Node.TEXT_NODE &&
+    covered.end > covered.start
+  ) {
+    const range = document.createRange();
+    range.setStart(node, covered.start);
+    const end = Number.isFinite(covered.end)
+      ? Math.min(covered.end, node.nodeValue?.length ?? 0)
+      : (node.nodeValue?.length ?? 0);
+    if (end > covered.start) {
+      range.setEnd(node, end);
+      const rects = Array.from(range.getClientRects()).filter(
+        (r) => r.width > 0 && r.height > 0,
+      );
+      if (rects.length > 0) return rects;
+    }
+  }
+  const box = el.getBoundingClientRect();
+  return box.width > 0 && box.height > 0 ? [box] : [];
+}
+
 function paintPage(
   pageEl: HTMLElement,
   marks: PdfExtractMark[],
   emphasizeId: string | null,
 ): void {
   const items = textLayerItems(pageEl);
-  const rects: Array<{ el: HTMLElement; focus: boolean }> = [];
+  const rects: Array<{ rect: DOMRect; focus: boolean }> = [];
   items.forEach((el, i) => {
     const rawIdx = el.dataset.idx;
     const fromAttr =
       rawIdx !== undefined && rawIdx !== "" ? Number(rawIdx) : Number.NaN;
     const idx = Number.isInteger(fromAttr) ? fromAttr : i;
     const paint = pdfTextItemPaint(idx, marks, emphasizeId);
-    if (paint.source) el.classList.add(SOURCE_CLASS);
-    if (paint.focus) el.classList.add(FOCUS_CLASS);
-    if (paint.source) rects.push({ el, focus: paint.focus });
+    if (paint.source) {
+      const covered = pdfItemCoveredRange(idx, marks);
+      const boxes = covered
+        ? itemHighlightRects(el, covered)
+        : [el.getBoundingClientRect()].filter((b) => b.width > 0 && b.height > 0);
+      for (const b of boxes) rects.push({ rect: b, focus: paint.focus });
+    }
   });
   paintOverlayRects(pageEl, rects);
 }
