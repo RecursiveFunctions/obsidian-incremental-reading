@@ -152,6 +152,33 @@ test("pdfMarksBySourcePath groups unpromoted PDF extracts by sourcePath", () => 
   );
 });
 
+test("pdfMarksBySourcePath skips detached extracts", () => {
+  // A detached anchor is one whose source was deleted. Every other anchor
+  // consumer treats that as "do not act"; the PDF painter must agree, or a
+  // stale text-layer tuple repaints on whatever file later takes the path.
+  const live = extract({
+    id: "el_live",
+    anchor: {
+      sourcePath: "Papers/x.pdf",
+      quote: { exact: "hello", prefix: "", suffix: "" },
+      pdf: { page: 2, selection: [1, 0, 1, 5] },
+    },
+  });
+  const detached = extract({
+    id: "el_detached",
+    anchorState: "detached",
+    anchor: {
+      sourcePath: "Papers/x.pdf",
+      quote: { exact: "hello", prefix: "", suffix: "" },
+      pdf: { page: 2, selection: [1, 0, 1, 5] },
+    },
+  });
+
+  const marks = (pdfMarksBySourcePath([live, detached]).get("Papers/x.pdf") ??
+    []).map((m) => m.elementId);
+  assert.deepEqual(marks, ["el_live"]);
+});
+
 test("pdfTextItemPaint normalizes reversed [beginIndex, endIndex] tuples from out-of-order bullet streams (#119)", () => {
   const marks = [
     {
