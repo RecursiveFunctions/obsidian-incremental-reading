@@ -151,22 +151,22 @@ function paintPage(
       const covered = pdfItemCoveredRanges(idx, marks, emphasizeId);
       const boxes =
         covered.length > 0
-          ? covered.flatMap((c) => itemHighlightRects(el, c))
-          : [el.getBoundingClientRect()].filter(
-              (b) => b.width > 0 && b.height > 0,
-            );
-      const focusOnly = covered.length === 0;
-      for (const b of boxes) {
-        rects.push({ rect: b, focus: focusOnly ? paint.focus : false });
-      }
+          ? covered.flatMap((c) =>
+              itemHighlightRects(el, c).map((rect) => ({
+                rect,
+                focus: c.focus,
+              })),
+            )
+          : [el.getBoundingClientRect()]
+              .filter((b) => b.width > 0 && b.height > 0)
+              .map((rect) => ({ rect, focus: paint.focus }));
       // The highlighted range keeps its own emphasis rather than tinting the
-      // whole item.
-      const focusRects = covered
-        .filter((c) => c.focus)
-        .flatMap((c) => itemHighlightRects(el, c));
-      for (const b of focusRects) {
-        const i = rects.findIndex((r) => r.rect === b);
-        if (i >= 0) rects[i]!.focus = true;
+      // whole item, so focus rides along with the rect it belongs to.
+      // Re-deriving the rects and matching them by object identity never
+      // matched: `itemHighlightRects` returns fresh rects per call, so the
+      // emphasized span silently lost its focus.
+      for (const b of boxes) {
+        rects.push(b);
       }
     }
   });
