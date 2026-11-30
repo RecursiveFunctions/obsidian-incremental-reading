@@ -152,6 +152,45 @@ test("pdfMarksBySourcePath groups PDF extracts by sourcePath, promoted or not", 
   );
 });
 
+test("pdfMarksBySourcePath skips detached extracts, promoted or not", () => {
+  // The source is gone. Every other anchor consumer treats `detached` as
+  // "do not act"; the PDF painter must agree, or it paints a stale rect on
+  // whatever file later occupies the deleted source's path.
+  const live = extract({
+    id: "el_live",
+    anchor: {
+      sourcePath: "Papers/x.pdf",
+      quote: { exact: "hello", prefix: "", suffix: "" },
+      pdf: { page: 2, selection: [1, 0, 1, 5] },
+    },
+  });
+  const detached = extract({
+    id: "el_detached",
+    anchorState: "detached",
+    anchor: {
+      sourcePath: "Papers/x.pdf",
+      quote: { exact: "hello", prefix: "", suffix: "" },
+      pdf: { page: 2, selection: [1, 0, 1, 5] },
+    },
+  });
+  const promotedDetached = extract({
+    id: "el_promoted_detached",
+    notePath: "Extracts/hello.md",
+    anchorState: "detached",
+    anchor: {
+      sourcePath: "Papers/x.pdf",
+      quote: { exact: "hello", prefix: "", suffix: "" },
+      pdf: { page: 2, selection: [1, 0, 1, 5] },
+    },
+  });
+
+  const map = pdfMarksBySourcePath([live, detached, promotedDetached]);
+  assert.deepEqual(
+    (map.get("Papers/x.pdf") ?? []).map((m) => m.elementId),
+    ["el_live"],
+  );
+});
+
 test("pdfMarksBySourcePath skips detached extracts", () => {
   // A detached anchor is one whose source was deleted. Every other anchor
   // consumer treats that as "do not act"; the PDF painter must agree, or a
