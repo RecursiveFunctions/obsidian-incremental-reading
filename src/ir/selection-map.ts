@@ -474,6 +474,38 @@ export function mapRenderedSelectionToRaw(
     const located =
       fuzzyLocateInBody(raw, slice, nth) ?? locateTextInBody(raw, slice);
     if (located) return located;
+    // Multi-line selections across formatted list items: the whole-slice
+    // needle carries every item's markdown, so one inline bold/link/code
+    // breaks exact, fuzzy (the normalizer keeps the `-` list markers that
+    // rendered text never shows), and line-bridging (the first/last raw
+    // lines are not literal substrings). Locate the first and last lines
+    // individually instead — a single item's text normalizes cleanly
+    // against raw because markers and indent sit before it, outside the
+    // line — occurrence-counted from the rendered side, and adopt the
+    // span between the two hits.
+    if (slice.includes("\n")) {
+      const lines = slice.split("\n").map((l) => l.trim()).filter((l) => l.length > 0);
+      if (lines.length >= 2) {
+        const firstLine = lines[0]!;
+        const lastLine = lines[lines.length - 1]!;
+        const head =
+          fuzzyLocateInBody(raw, firstLine, normalizedOccurrencesBefore(rendered, rOff.start, firstLine)) ??
+          locateTextInBody(raw, firstLine);
+        const tail =
+          fuzzyLocateInBody(
+            raw,
+            lastLine,
+            normalizedOccurrencesBefore(rendered, Math.max(rOff.start, rOff.end - lastLine.length), lastLine),
+          ) ?? locateTextInBody(raw, lastLine);
+        if (head && tail && tail.end > head.start) {
+          return {
+            start: head.start,
+            end: tail.end,
+            text: raw.slice(head.start, tail.end),
+          };
+        }
+      }
+    }
     // Last resort: every strategy above searches for the selected slice as
     // a whole, so a short, repeated, or symbol-heavy slice fails all three
     // even when the surrounding visible text is plenty unique. Map each

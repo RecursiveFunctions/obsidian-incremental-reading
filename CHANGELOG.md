@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Extract now works across bulleted lists with formatting**: Selecting two or more list items failed with "could not map that selection to the note text" whenever any item contained bold, inline code, or a link. The plugin now maps each end of your selection by its line instead of demanding the whole highlight match the source, so multi-item selections in bulleted, numbered, and task lists extract cleanly.
 - **Extract from Reading mode handles tiny or repeated selections**: Selecting something very short (a single character or symbol) or a phrase that also appears elsewhere in the note no longer fails with "could not map that selection to the note text". The plugin now finds your selection by the unique text around it — the "select a little more or less" the old message asked you to do is now done for you. When mapping still fails, the exact selected text is logged to the developer console (Ctrl+Shift+I) so reports can pinpoint the case.
 
 ## [0.17.1] — 2026-11-27

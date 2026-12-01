@@ -345,3 +345,130 @@ test("mapRenderedSelectionToRaw: repeated multi-char selection still resolves by
     (globalThis as Record<string, unknown>).Node = prevNode;
   }
 });
+
+// --- multi-line selections across formatted list items (the reading-mode
+// "could not map that selection" repro: any inline bold/link/code inside a
+// bulleted list made multi-bullet selections unmappable) ---
+
+function listProbeDom(): {
+  raw: string;
+  root: any;
+  nodes: Record<string, any>;
+} {
+  const text = (s: string): any => ({ nodeType: 3, childNodes: [], textContent: s, length: s.length });
+  const el = (tag: string, kids: any[], classes: string[] = []): any => ({
+    nodeType: 1, tagName: tag, classList: { contains: (c: string) => classes.includes(c) }, childNodes: kids,
+  });
+  const raw = "Refs:\n\n- see [data.tf](#datatf) for info\n- run **deploy** now\n- use `sync tool` daily\n\nTail.";
+  const a1 = text("see "), a2 = text("data.tf"), a3 = text(" for info");
+  const b1 = text("run "), b2 = text("deploy"), b3 = text(" now");
+  const c1 = text("use "), c2 = text("sync tool"), c3 = text(" daily");
+  const root = el("DIV", [
+    el("DIV", [el("P", [text("Refs:")])], ["el-p"]),
+    el("DIV", [el("UL", [
+      el("LI", [a1, el("A", [a2]), a3]),
+      el("LI", [b1, el("STRONG", [b2]), b3]),
+      el("LI", [c1, el("CODE", [c2]), c3]),
+    ])], ["el-ul"]),
+    el("DIV", [el("P", [text("Tail.")])], ["el-p"]),
+  ], ["markdown-preview-view"]);
+  return { raw, root, nodes: { a1, a2, a3, b1, b2, b3, c1, c2, c3 } };
+}
+
+test("mapRenderedSelectionToRaw: multi-bullet selection across inline formatting", () => {
+  const prevNode = (globalThis as Record<string, unknown>).Node;
+  (globalThis as Record<string, unknown>).Node = { TEXT_NODE: 3, ELEMENT_NODE: 1 };
+  try {
+    const { raw, root, nodes } = listProbeDom();
+    const { a1, a2, a3, b1, b2, b3, c1, c2, c3 } = nodes;
+    void a2; void b1; void c1; void c2; void a3;
+
+    // Two adjacent formatted bullets (bold + link): used to return null.
+    const two = mapRenderedSelectionToRaw(raw, root, {
+      startContainer: a1, startOffset: 0, endContainer: b3, endOffset: b3.length,
+    } as unknown as Range, { includeHeadingPrefix: true });
+    assert.ok(two, "two formatted bullets should map");
+    assert.equal(two!.text, "see [data.tf](#datatf) for info\n- run **deploy** now");
+    assert.equal(two!.start, raw.indexOf("see"));
+
+    // All three bullets including the inline code span.
+    const all = mapRenderedSelectionToRaw(raw, root, {
+      startContainer: a1, startOffset: 0, endContainer: c3, endOffset: c3.length,
+    } as unknown as Range, { includeHeadingPrefix: true });
+    assert.ok(all);
+    assert.equal(
+      all!.text,
+      "see [data.tf](#datatf) for info\n- run **deploy** now\n- use `sync tool` daily",
+    );
+
+    // Selection starting mid-line inside bold.
+    const mid = mapRenderedSelectionToRaw(raw, root, {
+      startContainer: b2, startOffset: 0, endContainer: c3, endOffset: c3.length,
+    } as unknown as Range);
+    assert.ok(mid, "mid-line start inside bold should still map to the span");
+    assert.ok(mid!.text.includes("deploy"));
+    assert.ok(mid!.text.includes("sync tool"));
+    assert.ok(raw.slice(mid!.start, mid!.end).startsWith(mid!.text));
+  } finally {
+    (globalThis as Record<string, unknown>).Node = prevNode;
+  }
+});
+
+test("mapRenderedSelectionToRaw: multi-line list selection picks the right repeated item", () => {
+  const prevNode = (globalThis as Record<string, unknown>).Node;
+  (globalThis as Record<string, unknown>).Node = { TEXT_NODE: 3, ELEMENT_NODE: 1 };
+  try {
+    const text = (s: string): any => ({ nodeType: 3, childNodes: [], textContent: s, length: s.length });
+    const el = (tag: string, kids: any[], classes: string[] = []): any => ({
+      nodeType: 1, tagName: tag, classList: { contains: (c: string) => classes.includes(c) }, childNodes: kids,
+    });
+    const raw = "Scores:\n\n- Yes\n- No\n- Yes\n- Maybe\n\nEnd.";
+    const y1 = text("Yes"), tn = text("No"), y2 = text("Yes"), tm = text("Maybe");
+    const root = el("DIV", [
+      el("DIV", [el("P", [text("Scores:")])], ["el-p"]),
+      el("DIV", [el("UL", [el("LI", [y1]), el("LI", [tn]), el("LI", [y2]), el("LI", [tm])])], ["el-ul"]),
+      el("DIV", [el("P", [text("End.")])], ["el-p"]),
+    ], ["markdown-preview-view"]);
+    // "No" + the SECOND "Yes": occurrence counting must not snap to the first.
+    const got = mapRenderedSelectionToRaw(raw, root, {
+      startContainer: tn, startOffset: 0, endContainer: y2, endOffset: 3,
+    } as unknown as Range, { includeHeadingPrefix: true });
+    assert.ok(got);
+    assert.equal(got!.start, raw.indexOf("No"));
+    assert.equal(got!.end, raw.lastIndexOf("Yes") + 3);
+    assert.equal(got!.text, "No\n- Yes");
+  } finally {
+    (globalThis as Record<string, unknown>).Node = prevNode;
+  }
+});
+
+test("mapRenderedSelectionToRaw: formatted numbered list spans map too", () => {
+  const prevNode = (globalThis as Record<string, unknown>).Node;
+  (globalThis as Record<string, unknown>).Node = { TEXT_NODE: 3, ELEMENT_NODE: 1 };
+  try {
+    const text = (s: string): any => ({ nodeType: 3, childNodes: [], textContent: s, length: s.length });
+    const el = (tag: string, kids: any[], classes: string[] = []): any => ({
+      nodeType: 1, tagName: tag, classList: { contains: (c: string) => classes.includes(c) }, childNodes: kids,
+    });
+    const raw = "Steps:\n\n1. **step** one\n2. step two\n\nEnd.";
+    const s1 = text("step "), s1b = text("one"), s2 = text("step two");
+    const root = el("DIV", [
+      el("DIV", [el("P", [text("Steps:")])], ["el-p"]),
+      el("DIV", [el("OL", [
+        el("LI", [el("STRONG", [s1]), s1b]),
+        el("LI", [s2]),
+      ])], ["el-ol"]),
+      el("DIV", [el("P", [text("End.")])], ["el-p"]),
+    ], ["markdown-preview-view"]);
+    const got = mapRenderedSelectionToRaw(raw, root, {
+      startContainer: s1, startOffset: 0, endContainer: s2, endOffset: s2.length,
+    } as unknown as Range, { includeHeadingPrefix: true });
+    assert.ok(got, "two-item formatted ordered list should map");
+    assert.ok(got!.text.includes("one"));
+    assert.ok(got!.text.includes("step two"));
+    assert.ok(got!.start <= raw.indexOf("**step"));
+    assert.ok(got!.end >= raw.indexOf("step two") + "step two".length);
+  } finally {
+    (globalThis as Record<string, unknown>).Node = prevNode;
+  }
+});
