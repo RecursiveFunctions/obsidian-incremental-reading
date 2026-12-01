@@ -5,6 +5,7 @@
 import {
   fuzzyLocateInBody,
   normalizedOccurrencesBefore,
+  normalizeNeedle,
 } from "./fuzzy-text";
 
 /** Shown when a preview selection cannot be mapped onto source markdown. */
@@ -470,7 +471,34 @@ export function mapRenderedSelectionToRaw(
     // the body and ignores `nth`. Keep `locateTextInBody` as fallback for
     // tiny (<2 char) or symbol-heavy needles that normalization drops.
     const nth = normalizedOccurrencesBefore(rendered, rOff.start, slice);
-    return fuzzyLocateInBody(raw, slice, nth) ?? locateTextInBody(raw, slice);
+    const located =
+      fuzzyLocateInBody(raw, slice, nth) ?? locateTextInBody(raw, slice);
+    if (located) return located;
+    // Last resort: every strategy above searches for the selected slice as
+    // a whole, so a short, repeated, or symbol-heavy slice fails all three
+    // even when the surrounding visible text is plenty unique. Map each
+    // caret with `mapRenderedCaretToRaw` — it locates a wider unique window
+    // around the caret and aligns it back to raw — and adopt the span the
+    // two carets enclose. That is "select a little more or less" done for
+    // the user. The normalized-equality guard rejects spans where the two
+    // carets landed on different occurrences and would invent a span that
+    // does not match what is on screen.
+    const caretStart = mapRenderedCaretToRaw(raw, rendered, rOff.start);
+    const caretEnd = mapRenderedCaretToRaw(raw, rendered, rOff.end);
+    if (
+      caretStart !== null &&
+      caretEnd !== null &&
+      caretEnd > caretStart &&
+      normalizeNeedle(raw.slice(caretStart, caretEnd)) ===
+        normalizeNeedle(slice)
+    ) {
+      return {
+        start: caretStart,
+        end: caretEnd,
+        text: raw.slice(caretStart, caretEnd),
+      };
+    }
+    return null;
   })();
   if (!hit) return null;
 

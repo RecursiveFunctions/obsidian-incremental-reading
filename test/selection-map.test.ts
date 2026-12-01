@@ -218,3 +218,130 @@ test("mapRenderedSelectionToRaw: handles heading collapse indicator SVG, repeate
     (globalThis as Record<string, unknown>).Node = prevNode;
   }
 });
+
+// --- caret-window fallback: short/repeated selections the whole-slice
+// strategies cannot locate (used to end in the "select a little more or
+// less" Notice) ---
+
+test("mapRenderedSelectionToRaw: repeated one-char selection maps via caret windows", () => {
+  const prevNode = (globalThis as Record<string, unknown>).Node;
+  (globalThis as Record<string, unknown>).Node = { TEXT_NODE: 3, ELEMENT_NODE: 1 };
+  try {
+    interface FakeNode {
+      nodeType: number;
+      childNodes: FakeNode[];
+      textContent?: string;
+      length?: number;
+      tagName?: string;
+      classList?: { contains: (c: string) => boolean };
+    }
+    const text = (s: string): FakeNode => ({ nodeType: 3, childNodes: [], textContent: s, length: s.length });
+    const el = (tag: string, kids: FakeNode[]): FakeNode => ({
+      nodeType: 1,
+      tagName: tag,
+      classList: { contains: () => false },
+      childNodes: kids,
+    });
+
+    const raw = "alpha bravo charlie q delta echo golf q india juliet";
+    const t = text(raw);
+    const root = el("DIV", [el("P", [t])]);
+    // Select only the SECOND "q": exact match is non-unique, fuzzy refuses
+    // needles under 2 normalized chars, line-bridging has no lines.
+    const secondQ = raw.lastIndexOf("q");
+    const range = {
+      startContainer: t,
+      startOffset: secondQ,
+      endContainer: t,
+      endOffset: secondQ + 1,
+    } as unknown as Range;
+
+    const got = mapRenderedSelectionToRaw(raw, root as unknown as HTMLElement, range);
+    assert.ok(got, "caret-window fallback should map the repeated one-char selection");
+    assert.equal(got!.start, secondQ);
+    assert.equal(got!.end, secondQ + 1);
+    assert.equal(got!.text, "q");
+  } finally {
+    (globalThis as Record<string, unknown>).Node = prevNode;
+  }
+});
+
+test("mapRenderedSelectionToRaw: caret fallback never invents a span when rendered text diverges from raw", () => {
+  const prevNode = (globalThis as Record<string, unknown>).Node;
+  (globalThis as Record<string, unknown>).Node = { TEXT_NODE: 3, ELEMENT_NODE: 1 };
+  try {
+    interface FakeNode {
+      nodeType: number;
+      childNodes: FakeNode[];
+      textContent?: string;
+      length?: number;
+      tagName?: string;
+      classList?: { contains: (c: string) => boolean };
+    }
+    const text = (s: string): FakeNode => ({ nodeType: 3, childNodes: [], textContent: s, length: s.length });
+    const el = (tag: string, kids: FakeNode[]): FakeNode => ({
+      nodeType: 1,
+      tagName: tag,
+      classList: { contains: () => false },
+      childNodes: kids,
+    });
+
+    const raw = "visible %%hidden secret note%% tail";
+    const rendered = "visible tail";
+    const t = text(rendered);
+    const root = el("DIV", [el("P", [t])]);
+    const range = {
+      startContainer: t,
+      startOffset: 0,
+      endContainer: t,
+      endOffset: rendered.length,
+    } as unknown as Range;
+
+    // The hidden comment text sits between the words in raw and no
+    // strategy (including the caret windows) can locate it; mapping must
+    // return null rather than a fabricated span.
+    const got = mapRenderedSelectionToRaw(raw, root as unknown as HTMLElement, range);
+    assert.equal(got, null);
+  } finally {
+    (globalThis as Record<string, unknown>).Node = prevNode;
+  }
+});
+
+test("mapRenderedSelectionToRaw: repeated multi-char selection still resolves by occurrence order", () => {
+  const prevNode = (globalThis as Record<string, unknown>).Node;
+  (globalThis as Record<string, unknown>).Node = { TEXT_NODE: 3, ELEMENT_NODE: 1 };
+  try {
+    interface FakeNode {
+      nodeType: number;
+      childNodes: FakeNode[];
+      textContent?: string;
+      length?: number;
+      tagName?: string;
+      classList?: { contains: (c: string) => boolean };
+    }
+    const text = (s: string): FakeNode => ({ nodeType: 3, childNodes: [], textContent: s, length: s.length });
+    const el = (tag: string, kids: FakeNode[]): FakeNode => ({
+      nodeType: 1,
+      tagName: tag,
+      classList: { contains: () => false },
+      childNodes: kids,
+    });
+
+    const raw = "the value alpha then the value beta";
+    const t = text(raw);
+    const root = el("DIV", [el("P", [t])]);
+    const range = {
+      startContainer: t,
+      startOffset: 0,
+      endContainer: t,
+      endOffset: "the value".length,
+    } as unknown as Range;
+
+    const got = mapRenderedSelectionToRaw(raw, root as unknown as HTMLElement, range);
+    assert.ok(got);
+    assert.equal(got!.start, 0);
+    assert.equal(got!.text, "the value");
+  } finally {
+    (globalThis as Record<string, unknown>).Node = prevNode;
+  }
+});
