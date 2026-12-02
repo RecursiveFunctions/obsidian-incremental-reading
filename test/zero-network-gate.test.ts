@@ -57,3 +57,12 @@ test("gate reports the token and a context excerpt", () => {
   assert.match(r.out, /fetch\(/);
   assert.match(r.out, /evil\.example/);
 });
+
+test("gate allows the pinned report-a-bug issues URL only", () => {
+  const allowed = runGate(
+    'const u = "https://github.com/RecursiveFunctions/obsidian-incremental-reading/issues/new?template=bug_report.yml";',
+  );
+  assert.equal(allowed.code, 0);
+  const other = runGate('const u = "https://github.com/RecursiveFunctions/other-repo";');
+  assert.equal(other.code, 1);
+});

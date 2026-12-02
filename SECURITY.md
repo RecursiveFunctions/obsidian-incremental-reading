@@ -41,6 +41,13 @@ Consequences of the property:
 - No telemetry, no analytics, no license server, no update pings.
 - File and clipboard import commands process local files or pasted text
   only; the plugin never fetches a URL.
+- One reviewed exception: the settings page's **Report a bug** button
+  embeds this repo's GitHub issues URL (pinned and allowlisted in
+  `scripts/check-zero-network.mjs`) and opens it in your browser only
+  when you click it. The diagnostic report reaches GitHub solely through
+  your clipboard and your own paste; the plugin sends nothing.
+- The bug-report activity log is an in-memory ring cleared on restart.
+  Debug logging never writes to disk or to your vault.
 - Your notes and review history live in your vault and nowhere else. The
   authoritative scheduling and review ledger is stored under `.ir/`; note
   frontmatter is retained as a migration fallback and compatibility copy.

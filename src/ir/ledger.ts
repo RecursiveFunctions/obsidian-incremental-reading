@@ -23,6 +23,7 @@ import {
   type SerializedFoldIntermediate,
 } from "./log";
 import { newDeviceId, type DeviceId, type ElementId } from "./ids";
+import { diagnostics } from "./diagnostics";
 import {
   SAFE_ELEMENT_ID_RE,
   SAFE_LEDGER_ID_RE,
@@ -653,6 +654,14 @@ export class IrLedger {
         shardPath,
         pending.map((event) => JSON.stringify(event) + "\n").join(""),
       );
+      if (diagnostics.enabled) {
+        for (const event of pending) {
+          diagnostics.debug(
+            "ledger",
+            `append ${event.kind} target=${event.target}`,
+          );
+        }
+      }
       return { landedIds: pending.map((event) => event.id), alreadyPresentIds };
     });
 

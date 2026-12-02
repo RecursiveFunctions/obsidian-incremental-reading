@@ -31,7 +31,22 @@ const BANNED = [
   "https://",
 ];
 
-const src = readFileSync(target, "utf8");
+// Allowlisted literals, stripped from the bundle text before counting.
+// Reason: the settings page's "Report a bug" button embeds this GitHub
+// issues URL to open in the user's browser after the user clicks it. The
+// plugin itself never contacts the network — no request is made from
+// plugin code, the report reaches GitHub only via the user's clipboard
+// and paste. The full URL literal is pinned here, so any *other* remote
+// URL still trips the http(s):// wire above.
+const ALLOWED_LITERALS = [
+  "https://github.com/RecursiveFunctions/obsidian-incremental-reading",
+];
+
+const src0 = readFileSync(target, "utf8");
+let src = src0;
+for (const allowed of ALLOWED_LITERALS) {
+  src = src.split(allowed).join("");
+}
 const hits = [];
 for (const token of BANNED) {
   let idx = src.indexOf(token);
