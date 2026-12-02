@@ -99,7 +99,7 @@ function extract(p: Omit<Partial<IrElement>, "id"> & { id: string }): IrElement 
   };
 }
 
-test("pdfMarksBySourcePath groups unpromoted PDF extracts by sourcePath", () => {
+test("pdfMarksBySourcePath groups PDF extracts by sourcePath, promoted or not", () => {
   const a = extract({
     id: "el_a",
     anchor: {
@@ -145,10 +145,10 @@ test("pdfMarksBySourcePath groups unpromoted PDF extracts by sourcePath", () => 
   const map = pdfMarksBySourcePath([a, b, md, promoted, pageOnly]);
   assert.equal(map.size, 1);
   const marks = map.get("Papers/x.pdf") ?? [];
-  assert.equal(marks.length, 2);
+  assert.equal(marks.length, 3);
   assert.deepEqual(
     marks.map((m) => m.elementId).sort(),
-    ["el_a", "el_b"],
+    ["el_a", "el_b", "el_p"],
   );
 });
 
