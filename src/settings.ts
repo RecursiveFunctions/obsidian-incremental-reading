@@ -4,9 +4,17 @@
  * here rather than inventing their own storage.
  */
 
-import { App, Notice, PluginSettingTab, Setting } from "obsidian";
+import { App, Platform, Notice, PluginSettingTab, Setting } from "obsidian";
 import type IncrementalReadingPlugin from "../main";
 import { PRIORITY_MAX, PRIORITY_MIN } from "./ir/model";
+import {
+  buildBugReport,
+  copyToClipboard,
+  diagnostics,
+  extractObsidianVersion,
+  formatLogLines,
+  ISSUE_REPORT_URL,
+} from "./ir/diagnostics";
 import { cloneDefaultSettings } from "./ir/settings-data";
 import { normalizeLeechPolicy } from "./ir/leech";
 import { getSm20MatrixStats } from "./ir/sm20-matrix";
@@ -411,16 +419,22 @@ export class IrSettingTab extends PluginSettingTab {
       .setName("Image occlusion default mode")
       .setDesc(
         "Hide all, guess one: every mask stays covered and one is tested. " +
-          "Hide one: only the tested mask is covered; the rest show as context.",
+          "Hide one: only the tested mask is covered; the rest show as context. " +
+          "Click to reveal: creates one card covering all masks so you can reveal them in any order.",
       )
       .addDropdown((dd) =>
         dd
           .addOption("hide-all", "Hide all, guess one")
           .addOption("hide-one", "Hide one, show rest")
+          .addOption("click-reveal", "Click to reveal (single card)")
           .setValue(this.plugin.settings.occlusionDefaultMode)
           .onChange(async (value) => {
             this.plugin.settings.occlusionDefaultMode =
-              value === "hide-one" ? "hide-one" : "hide-all";
+              value === "hide-one"
+                ? "hide-one"
+                : value === "click-reveal"
+                  ? "click-reveal"
+                  : "hide-all";
             await this.plugin.saveSettings();
           }),
       );
@@ -765,6 +779,67 @@ export class IrSettingTab extends PluginSettingTab {
           }),
       );
 
+    containerEl.createEl("h3", { text: "Diagnostics" });
+
+    new Setting(containerEl)
+      .setName("Debug logging")
+      .setDesc(
+        "Records extra detail about what the plugin does into memory " +
+          "(last 500 events, cleared on restart). Errors are always " +
+          "recorded, even with this off. Nothing is written to your vault.",
+      )
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.debugLogging)
+          .onChange(async (value) => {
+            this.plugin.settings.debugLogging = value;
+            await this.plugin.saveSettings();
+            this.display();
+          }),
+      );
+
+    new Setting(containerEl)
+      .setName("Report a bug")
+      .setDesc(
+        "Copies a diagnostic report (versions, settings, and the recent " +
+          "activity log — paths and ids, never note text) to your " +
+          "clipboard and opens the GitHub issues page. Paste it into the " +
+          "form and submit.",
+      )
+      .addButton((b) =>
+        b
+          .setButtonText("Copy report & open GitHub")
+          .onClick(() => void this.reportBug()),
+      );
+
+    const logCount = diagnostics.count();
+    new Setting(containerEl)
+      .setName("Recent activity log")
+      .setDesc(
+        logCount > 0
+          ? `${logCount} ${logCount === 1 ? "entry" : "entries"} captured since Obsidian started.`
+          : "No entries captured yet this session.",
+      )
+      .addButton((b) =>
+        b
+          .setButtonText("Copy log")
+          .setDisabled(logCount === 0)
+          .onClick(async () => {
+            if (await copyToClipboard(formatLogLines(diagnostics.snapshot()).join("\n"))) {
+              new Notice("Incremental Reading: activity log copied.");
+            }
+          }),
+      )
+      .addButton((b) =>
+        b
+          .setButtonText("Clear")
+          .setDisabled(logCount === 0)
+          .onClick(() => {
+            diagnostics.clear();
+            this.display();
+          }),
+      );
+
     containerEl.createEl("h3", { text: "Danger zone" });
 
     new Setting(containerEl)
@@ -799,6 +874,41 @@ export class IrSettingTab extends PluginSettingTab {
           .setWarning()
           .onClick(() => void this.plugin.runNuke()),
       );
+  }
+
+  private async reportBug(): Promise<void> {
+    const report = buildBugReport(
+      {
+        pluginVersion: this.plugin.manifest.version,
+        obsidianVersion: extractObsidianVersion(
+          (this.app as unknown as { plugins?: unknown }).plugins,
+          navigator.userAgent,
+        ),
+        platform: Platform.isMobile
+          ? Platform.isMobileApp
+            ? "mobile app"
+            : "mobile browser"
+          : Platform.isDesktopApp
+            ? "desktop app"
+            : "desktop browser",
+        userAgent: navigator.userAgent,
+        vaultName: this.app.vault.getName(),
+        capturedAt: new Date().toISOString(),
+        settingsJson: JSON.stringify(this.plugin.settings, null, 2),
+      },
+      diagnostics.snapshot(),
+    );
+    // Clipboard first: if opening the browser eats the clipboard on some
+    // platforms, at least the copy happened before navigation.
+    if (!(await copyToClipboard(report))) {
+      new Notice("Incremental Reading: could not copy the report to the clipboard.", 6000);
+      return;
+    }
+    window.open(ISSUE_REPORT_URL);
+    new Notice(
+      "Incremental Reading: report copied to clipboard — paste it into the GitHub form that just opened.",
+      8000,
+    );
   }
 
   private renderRepSortCurvePreview(host: HTMLElement, activeStrength: number): void {

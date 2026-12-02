@@ -145,6 +145,12 @@ export function resolveSettings(saved: Partial<IrSettings> | null | undefined): 
   result.mobileReviewButtons = saved.mobileReviewButtons === "compact" ? "compact" : "comfortable";
   result.neuralUseLexicalLinks = saved.neuralUseLexicalLinks !== false;
   result.neuralDueOnly = saved.neuralDueOnly === true;
+  result.occlusionDefaultMode =
+    saved.occlusionDefaultMode === "hide-one" ||
+    saved.occlusionDefaultMode === "click-reveal"
+      ? saved.occlusionDefaultMode
+      : "hide-all";
+  result.debugLogging = saved.debugLogging === true;
   return result;
 }
 

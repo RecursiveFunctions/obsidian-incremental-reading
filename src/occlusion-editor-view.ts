@@ -18,6 +18,7 @@ import {
   finalizeDraftPolygon,
   nextRectNumber,
   normalizeDragRect,
+  polygonCentroid,
   resolvePolygonVertexTap,
   undoDraftPolygonVertex,
   type OcclusionMode,
@@ -159,6 +160,15 @@ export class IrOcclusionEditorView extends ItemView {
       return;
     }
     if (typing) return;
+    if (evt.key === "r" || evt.key === "R") {
+      evt.preventDefault();
+      if (this.drawTool !== "rect") {
+        this.drawTool = "rect";
+        this.draftPoly = [];
+        this.render();
+      }
+      return;
+    }
     if (evt.key === "p" || evt.key === "P") {
       evt.preventDefault();
       this.drawTool = this.drawTool === "rect" ? "poly" : "rect";
@@ -183,7 +193,12 @@ export class IrOcclusionEditorView extends ItemView {
     }
     if (evt.key === "m" || evt.key === "M") {
       evt.preventDefault();
-      this.mode = this.mode === "hide-all" ? "hide-one" : "hide-all";
+      this.mode =
+        this.mode === "hide-all"
+          ? "hide-one"
+          : this.mode === "hide-one"
+            ? "click-reveal"
+            : "hide-all";
       this.render();
       return;
     }
@@ -293,7 +308,7 @@ export class IrOcclusionEditorView extends ItemView {
     const toolWrap = toolbar.createDiv({ cls: "ir-occlusion-toolbar-group" });
     toolWrap.createSpan({ text: "Shape" });
     const toolSel = toolWrap.createEl("select", { cls: "dropdown" });
-    toolSel.createEl("option", { value: "rect", text: "Rectangle" });
+    toolSel.createEl("option", { value: "rect", text: "Rectangle (R)" });
     toolSel.createEl("option", { value: "poly", text: "Polygon (P)" });
     toolSel.value = this.drawTool;
     toolSel.addEventListener("change", () => {
@@ -307,9 +322,15 @@ export class IrOcclusionEditorView extends ItemView {
     const modeSel = modeWrap.createEl("select", { cls: "dropdown" });
     modeSel.createEl("option", { value: "hide-all", text: "Hide all, guess one" });
     modeSel.createEl("option", { value: "hide-one", text: "Hide one, show rest" });
+    modeSel.createEl("option", { value: "click-reveal", text: "Click to reveal (single card)" });
     modeSel.value = this.mode;
     modeSel.addEventListener("change", () => {
-      this.mode = modeSel.value === "hide-one" ? "hide-one" : "hide-all";
+      this.mode =
+        modeSel.value === "hide-one"
+          ? "hide-one"
+          : modeSel.value === "click-reveal"
+            ? "click-reveal"
+            : "hide-all";
       this.render();
     });
 
@@ -371,9 +392,15 @@ export class IrOcclusionEditorView extends ItemView {
     });
     const cancelBtn = btns.createEl("button", { text: "Cancel" });
     cancelBtn.addEventListener("click", () => this.leaf.detach());
+    const createText =
+      this.mode === "click-reveal"
+        ? total === 0
+          ? "Create 1 item"
+          : `Create 1 item (${total} mask${total === 1 ? "" : "s"})`
+        : `Create ${total} item${total === 1 ? "" : "s"}`;
     const createBtn = btns.createEl("button", {
       cls: "mod-cta",
-      text: `Create ${total} item${total === 1 ? "" : "s"}`,
+      text: createText,
     });
     createBtn.disabled = total === 0;
     createBtn.addEventListener("click", () => void this.create());
@@ -465,6 +492,19 @@ export class IrOcclusionEditorView extends ItemView {
         };
         polyEl.addEventListener("mousedown", selectPoly);
         polyEl.addEventListener("touchstart", selectPoly, { passive: false });
+        const [cx, cy] = polygonCentroid(p.points);
+        const tagText = svg.createSvg("text", {
+          attr: {
+            x: (cx * 100).toFixed(2),
+            y: (cy * 100).toFixed(2),
+            "text-anchor": "middle",
+            "dominant-baseline": "central",
+            "font-size": "3.2",
+            fill: "var(--text-on-accent)",
+          },
+        });
+        tagText.textContent = p.label ? `${p.n} · ${p.label}` : String(p.n);
+        tagText.style.pointerEvents = "none";
       });
 
       if (this.draftPoly.length > 0) {

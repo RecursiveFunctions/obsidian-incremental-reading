@@ -7,10 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Click-to-reveal single-card image occlusion & browser capture inbox**: Image occlusion adds a **Click to reveal (single card)** mode alongside *Hide all* and *Hide one* — draw as many rectangles (`R`) or polygons (`P`) as you want and save them as one card where you can click, tap, or press `1`–`9` to uncover masks in any order before pressing `Space` to reveal the rest and grade. The plugin also now imports pending clips from `<vault>/.ir/inbox` and `obsidian://ir-capture` links from the companion **IR Capture** browser extension (multi-tab priority spreading, in-page extracts/clozes, and video timestamps).
+- **Report a bug button & optional debug logging**: A new **Diagnostics** section in settings (and the **Report a bug** command) copies a ready-made report (versions, settings, and recent activity — paths and ids only, never note text) to your clipboard and opens the GitHub form. Errors are kept in memory for the session, and an optional **Debug logging** switch records extra detail when tracking down tricky bugs.
+
 ### Fixed
 
-- **Extract now works across bulleted lists with formatting**: Selecting two or more list items failed with "could not map that selection to the note text" whenever any item contained bold, inline code, or a link. The plugin now maps each end of your selection by its line instead of demanding the whole highlight match the source, so multi-item selections in bulleted, numbered, and task lists extract cleanly.
-- **Extract from Reading mode handles tiny or repeated selections**: Selecting something very short (a single character or symbol) or a phrase that also appears elsewhere in the note no longer fails with "could not map that selection to the note text". The plugin now finds your selection by the unique text around it — the "select a little more or less" the old message asked you to do is now done for you. When mapping still fails, the exact selected text is logged to the developer console (Ctrl+Shift+I) so reports can pinpoint the case.
+- **Sharp, accurate PDF source highlights**: PDF highlights and region crops now line up with the text instead of sitting slightly down and to the right, highlight only the characters you selected rather than the whole line, paint every overlapping extract on the same line, keep their highlight when promoted to a standalone note, and stop painting stale marks if a source PDF was deleted.
+- **Extract across formatted lists & short or repeated phrases**: Selecting multiple bulleted, numbered, or task list items with bold, code, or links now extracts cleanly by matching line boundaries, and short or repeated selections in Reading mode use surrounding context automatically instead of asking you to re-select.
 
 ## [0.17.1] — 2026-11-27
 

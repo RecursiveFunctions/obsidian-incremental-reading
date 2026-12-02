@@ -7,11 +7,15 @@ import {
   normalizeDragRect,
   occlusionBodies,
   occlusionNoteStem,
+  occlusionShapeNumbers,
   parseOcclusionBlock,
   parseOcclusionJson,
+  polygonCentroid,
+  polygonMaskPlan,
   serializeOcclusionBlock,
   type OcclusionSpec,
 } from "../src/ir/occlusion";
+import { QuizSessionStore } from "../src/ir/interactive-items";
 
 const spec: OcclusionSpec = {
   image: "attachments/heart.png",
@@ -81,4 +85,85 @@ test("nextRectNumber and occlusionNoteStem", () => {
   assert.equal(nextRectNumber([]), 1);
   assert.equal(nextRectNumber(spec.rects), 3);
   assert.equal(occlusionNoteStem("img/Heart Anatomy.png", 2), "Occlusion Heart Anatomy 2");
+});
+
+test("click-reveal mode creates a single card and reveals shapes individually before full reveal", () => {
+  const clickSpec: OcclusionSpec = {
+    image: "attachments/heart.png",
+    mode: "click-reveal",
+    active: 1,
+    rects: [
+      { n: 1, x: 0.1, y: 0.2, w: 0.3, h: 0.1, label: "aorta" },
+      { n: 3, x: 0.5, y: 0.5, w: 0.2, h: 0.2 },
+    ],
+    polygons: [
+      {
+        n: 2,
+        points: [
+          [0.2, 0.2],
+          [0.4, 0.2],
+          [0.3, 0.5],
+        ],
+        label: "valve",
+      },
+    ],
+  };
+
+  const bodies = occlusionBodies({
+    image: clickSpec.image,
+    mode: "click-reveal",
+    rects: clickSpec.rects,
+    polygons: clickSpec.polygons,
+  });
+  assert.equal(bodies.length, 1);
+  assert.equal(bodies[0]!.n, 1);
+  const parsed = parseOcclusionBlock(bodies[0]!.body)!;
+  assert.equal(parsed.mode, "click-reveal");
+  assert.equal(parsed.rects.length, 2);
+  assert.equal(parsed.polygons?.length, 1);
+  assert.deepEqual(occlusionShapeNumbers(parsed), [1, 2, 3]);
+
+  // Initially all shapes are masked and active
+  assert.deepEqual(
+    maskPlan(parsed, false).map((m) => [m.rect.n, m.masked, m.active]),
+    [
+      [1, true, true],
+      [3, true, true],
+    ],
+  );
+  assert.deepEqual(
+    polygonMaskPlan(parsed, false).map((m) => [m.polygon.n, m.masked, m.active]),
+    [[2, true, true]],
+  );
+
+  // Reveal shape 2 (polygon) and shape 3 (rect) in arbitrary order via QuizSessionStore
+  const store = new QuizSessionStore();
+  store.toggleOcclusionShape("card1", 3);
+  store.toggleOcclusionShape("card1", 2);
+  const revealedSet = store.getOcclusionRevealed("card1");
+  assert.deepEqual(
+    maskPlan(parsed, false, revealedSet).map((m) => [m.rect.n, m.masked]),
+    [
+      [1, true],
+      [3, false],
+    ],
+  );
+  assert.deepEqual(
+    polygonMaskPlan(parsed, false, revealedSet).map((m) => [m.polygon.n, m.masked]),
+    [[2, false]],
+  );
+
+  // Full reveal (Show answer / Space) uncovers all remaining shapes
+  assert.deepEqual(
+    maskPlan(parsed, true, revealedSet).map((m) => m.masked),
+    [false, false],
+  );
+  assert.deepEqual(
+    polygonMaskPlan(parsed, true, revealedSet).map((m) => m.masked),
+    [false],
+  );
+
+  const [cx, cy] = polygonCentroid(parsed.polygons![0]!.points);
+  assert.ok(Math.abs(cx - 0.3) < 1e-9);
+  assert.ok(Math.abs(cy - 0.3) < 1e-9);
 });

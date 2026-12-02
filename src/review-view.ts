@@ -1013,7 +1013,8 @@ export class IrReviewView extends ItemView {
         return;
       }
 
-      // Before reveal on an MCQ card, keys 1..9 toggle the corresponding choice button.
+      // Before reveal on an MCQ or click-to-reveal occlusion card, keys 1..9
+      // toggle the corresponding choice button or occlusion mask.
       if (
         !this.revealed &&
         !typing &&
@@ -1021,11 +1022,27 @@ export class IrReviewView extends ItemView {
         !this.isReading(slot) &&
         /^[1-9]$/.test(evt.key)
       ) {
+        const idx = Number(evt.key) - 1;
         const mcqBtns = this.contentEl.querySelectorAll<HTMLButtonElement>(".ir-quiz-mcq button");
-        const targetBtn = mcqBtns[Number(evt.key) - 1];
+        const targetBtn = mcqBtns[idx];
         if (targetBtn) {
           evt.preventDefault();
           targetBtn.click();
+          return;
+        }
+        const occTargets = Array.from(
+          this.contentEl.querySelectorAll<HTMLElement | SVGElement>(
+            '.ir-occlusion[data-ir-occlusion-mode="click-reveal"] [data-ir-occlusion-n]',
+          ),
+        ).sort(
+          (a, b) =>
+            Number(a.getAttribute("data-ir-occlusion-n") ?? 0) -
+            Number(b.getAttribute("data-ir-occlusion-n") ?? 0),
+        );
+        const targetMask = occTargets[idx];
+        if (targetMask) {
+          evt.preventDefault();
+          targetMask.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
           return;
         }
       }

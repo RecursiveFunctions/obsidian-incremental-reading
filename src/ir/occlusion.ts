@@ -11,7 +11,7 @@ import { isSafeVaultRelativePath } from "./source-paths";
 const MAX_OCCLUSION_SHAPES = 200;
 const MAX_POLYGON_VERTICES = 500;
 
-export type OcclusionMode = "hide-all" | "hide-one";
+export type OcclusionMode = "hide-all" | "hide-one" | "click-reveal";
 
 export interface OcclusionRect extends NormalizedRect {
   /** 1-based, stable across the sibling cards built from one editor session. */
@@ -85,7 +85,12 @@ export function parseOcclusionJson(json: string): OcclusionSpec | null {
   if (typeof o.image !== "string" || !o.image.trim()) return null;
   const cleanImage = o.image.trim();
   if (!isSafeVaultRelativePath(cleanImage)) return null;
-  const mode: OcclusionMode = o.mode === "hide-one" ? "hide-one" : "hide-all";
+  const mode: OcclusionMode =
+    o.mode === "hide-one"
+      ? "hide-one"
+      : o.mode === "click-reveal"
+        ? "click-reveal"
+        : "hide-all";
   const rects: OcclusionRect[] = [];
   if (Array.isArray(o.rects)) {
     for (const r of o.rects.slice(0, MAX_OCCLUSION_SHAPES)) {
@@ -194,7 +199,8 @@ export function serializeOcclusionBlock(spec: OcclusionSpec): string {
 }
 
 /**
- * Bodies for one item note per rect/polygon.
+ * Bodies for one item note per rect/polygon (or a single card covering all
+ * shapes when `mode === "click-reveal"`).
  */
 export function occlusionBodies(
   base: Omit<OcclusionSpec, "active">,
@@ -203,6 +209,17 @@ export function occlusionBodies(
     ...base.rects.map((r) => ({ n: r.n, label: r.label })),
     ...(base.polygons ?? []).map((p) => ({ n: p.n, label: p.label })),
   ];
+  if (targets.length === 0) return [];
+  if (base.mode === "click-reveal") {
+    const first = targets[0]!;
+    return [
+      {
+        n: first.n,
+        label: first.label,
+        body: serializeOcclusionBlock({ ...base, active: first.n }),
+      },
+    ];
+  }
   return targets.map((t) => ({
     n: t.n,
     label: t.label,
@@ -213,7 +230,14 @@ export function occlusionBodies(
 export function maskPlan(
   spec: OcclusionSpec,
   revealed: boolean,
+  revealedNs?: ReadonlySet<number>,
 ): Array<{ rect: OcclusionRect; masked: boolean; active: boolean }> {
+  if (spec.mode === "click-reveal") {
+    return spec.rects.map((rect) => {
+      const isOpen = revealed || (revealedNs?.has(rect.n) ?? false);
+      return { rect, masked: !isOpen, active: true };
+    });
+  }
   return spec.rects.map((rect) => {
     const active = rect.n === spec.active;
     const masked = active ? !revealed : spec.mode === "hide-all";
@@ -224,12 +248,41 @@ export function maskPlan(
 export function polygonMaskPlan(
   spec: OcclusionSpec,
   revealed: boolean,
+  revealedNs?: ReadonlySet<number>,
 ): Array<{ polygon: OcclusionPolygon; masked: boolean; active: boolean }> {
+  if (spec.mode === "click-reveal") {
+    return (spec.polygons ?? []).map((polygon) => {
+      const isOpen = revealed || (revealedNs?.has(polygon.n) ?? false);
+      return { polygon, masked: !isOpen, active: true };
+    });
+  }
   return (spec.polygons ?? []).map((polygon) => {
     const active = polygon.n === spec.active;
     const masked = active ? !revealed : spec.mode === "hide-all";
     return { polygon, masked, active };
   });
+}
+
+/** Ordered shape `n` values across rectangles and polygons (ascending by `n`). */
+export function occlusionShapeNumbers(spec: OcclusionSpec): number[] {
+  return [
+    ...spec.rects.map((r) => r.n),
+    ...(spec.polygons ?? []).map((p) => p.n),
+  ].sort((a, b) => a - b);
+}
+
+/** Arithmetic mean of polygon vertices in normalized `0..1` coordinates. */
+export function polygonCentroid(
+  points: ReadonlyArray<readonly [number, number]>,
+): [number, number] {
+  if (points.length === 0) return [0.5, 0.5];
+  let sx = 0;
+  let sy = 0;
+  for (const [x, y] of points) {
+    sx += x;
+    sy += y;
+  }
+  return [sx / points.length, sy / points.length];
 }
 
 export function occlusionNoteStem(imagePath: string, n: number): string {

@@ -21,6 +21,22 @@ import {
   resolveShowDivergencePicker,
   shouldShowSm20SchedulerOffer,
 } from "./src/ir/settings-resolve";
+import {
+  buildBugReport,
+  copyToClipboard,
+  diagnostics,
+  extractObsidianVersion,
+  installConsoleErrorTap,
+  ISSUE_REPORT_URL,
+} from "./src/ir/diagnostics";
+import {
+  captureRefToReferenceMetadata,
+  formatCapturedClozeBody,
+  parseInboxEnvelope,
+  sanitizeCaptureStem,
+  type CaptureReference,
+  type IrInboxEnvelopeV1,
+} from "./src/ir/inbox-capture";
 import { isSpaceAfterReveal } from "./src/ir/review-keys";
 import { buildTextQuoteAnchor } from "./src/ir/cloze-marks";
 import { IR_TREE_VIEW_TYPE, IrTreeView } from "./src/tree-view";
@@ -40,6 +56,7 @@ import {
   applyInheritedFrontmatter,
   createCloze,
   createClozeFromText,
+  createExtract,
   createIrItemChildNote,
   getIrType,
   getPriority,
@@ -248,6 +265,7 @@ import { promptSourceGone, type SourceGoneChoice } from "./src/source-gone-modal
 import {
   buildDuplicateIndex,
   findDuplicateTopicOrExtract,
+  normalizeUrlForDedupe,
   planBulkImport,
   type BulkImportPlan,
   type DuplicateIndex,
@@ -307,6 +325,7 @@ import {
 import { isPdfPath, formatPdfLinktext } from "./src/ir/pdf-fragment";
 import { buildPdfTopicEvent } from "./src/ir/pdf-topic";
 import {
+  buildMediaExtractEvent,
   buildMediaTopicEvent,
   isMediaExtension,
   isMediaPath,
@@ -586,6 +605,7 @@ export default class IncrementalReadingPlugin extends Plugin {
 
   async onload() {
     await this.loadSettings();
+    this.installDiagnostics();
     if (!this.settings.notices.collectionRedesign) {
       new Notice("Collection now separates global Priority from source structure.", 8_000);
       this.settings.notices.collectionRedesign = true;
@@ -635,6 +655,9 @@ export default class IncrementalReadingPlugin extends Plugin {
     this.registerMarkdownCodeBlockProcessor(ORDER_LANG, (src, el, ctx) =>
       this.renderOrderBlock(src, el, ctx.sourcePath),
     );
+    this.registerObsidianProtocolHandler("ir-capture", (params) => {
+      void this.handleObsidianIrCaptureProtocol(params);
+    });
     this.registerDomEvent(
       document,
       "mousedown",
@@ -737,6 +760,7 @@ export default class IncrementalReadingPlugin extends Plugin {
           void this.saveSettings();
         }
         void this.reconcileMissingSources().then(() => this.offerPendingRelinks());
+        void this.consumeInboxDirectory({ silentIfEmpty: true });
       });
     });
 
@@ -1413,6 +1437,24 @@ export default class IncrementalReadingPlugin extends Plugin {
         if (!target) return false;
         if (!checking) void this.occlusionFromImageFile(target.image, target.parent);
         return true;
+      },
+    });
+
+    this.irCommand({
+      id: "import-inbox-captures",
+      name: "Import pending browser captures (.ir/inbox)",
+      icon: "inbox",
+      callback: () => {
+        void this.consumeInboxDirectory({ silentIfEmpty: false });
+      },
+    });
+
+    this.irCommand({
+      id: "report-bug",
+      name: "Report a bug (copy diagnostics & open GitHub)",
+      icon: "bug",
+      callback: () => {
+        void this.reportBugFromCommand();
       },
     });
 
@@ -8428,10 +8470,62 @@ export default class IncrementalReadingPlugin extends Plugin {
     // in a plain note the mask itself is the toggle.
     const reviewBody = el.closest<HTMLElement>(".ir-review-main-body");
     if (reviewBody) {
+      const reviewRevealed = reviewBody.classList.contains("ir-review-revealed");
+      if (spec.mode === "click-reveal") {
+        const activeReviewId = this.getActiveReviewView()?.getCurrentElementId() ?? "";
+        const sessionKey = `${activeReviewId || sourcePath}::occlusion::${src}`;
+        const paintReviewClickReveal = () => {
+          const revealedNs = this.quizStore.getOcclusionRevealed(sessionKey);
+          renderOcclusion(el, spec, url, {
+            revealed: reviewRevealed,
+            interactive: !reviewRevealed,
+            revealedNs,
+            onToggleShape: (n) => {
+              if (reviewRevealed) return;
+              this.quizStore.toggleOcclusionShape(sessionKey, n);
+              paintReviewClickReveal();
+            },
+          });
+          const totalShapes = spec.rects.length + (spec.polygons?.length ?? 0);
+          const openCount = reviewRevealed ? totalShapes : revealedNs.size;
+          el.createDiv({
+            cls: "ir-quiz-hint ir-occlusion-status",
+            text: reviewRevealed
+              ? `All ${totalShapes} mask${totalShapes === 1 ? "" : "s"} revealed`
+              : `${openCount} / ${totalShapes} revealed · Click mask or press 1–${Math.min(9, totalShapes)} · Space shows all`,
+          });
+        };
+        paintReviewClickReveal();
+        return;
+      }
       renderOcclusion(el, spec, url, {
-        revealed: reviewBody.classList.contains("ir-review-revealed"),
+        revealed: reviewRevealed,
         interactive: false,
       });
+      return;
+    }
+    if (spec.mode === "click-reveal") {
+      const revealedNs = new Set<number>();
+      let revealedAll = false;
+      const paintNoteClickReveal = () => {
+        renderOcclusion(el, spec, url, {
+          revealed: revealedAll,
+          interactive: true,
+          revealedNs,
+          onToggleShape: (n) => {
+            if (revealedAll) {
+              revealedAll = false;
+              revealedNs.clear();
+            } else if (revealedNs.has(n)) {
+              revealedNs.delete(n);
+            } else {
+              revealedNs.add(n);
+            }
+            paintNoteClickReveal();
+          },
+        });
+      };
+      paintNoteClickReveal();
       return;
     }
     let revealed = false;
@@ -9002,7 +9096,324 @@ export default class IncrementalReadingPlugin extends Plugin {
   }
 
   async saveSettings() {
+    diagnostics.enabled = this.settings.debugLogging;
     await this.saveData(this.settings);
+  }
+
+  /**
+   * Diagnostics wiring: mirror the debugLogging setting into the ring, tap
+   * console.error so every existing catch site lands in the report, and
+   * capture uncaught errors/rejections. Everything is in-memory and bounded;
+   * nothing is written to disk.
+   */
+  private installDiagnostics(): void {
+    diagnostics.enabled = this.settings.debugLogging;
+    this.register(installConsoleErrorTap(diagnostics));
+    this.registerDomEvent(window, "error", (event: ErrorEvent) => {
+      diagnostics.error(
+        "window",
+        event.error
+          ? `${event.error.message ?? "error"}\n${event.error.stack ?? ""}`
+          : `${event.message} @ ${event.filename}:${event.lineno}:${event.colno}`,
+      );
+    });
+    this.registerDomEvent(window, "unhandledrejection", (event: PromiseRejectionEvent) => {
+      const reason = event.reason;
+      diagnostics.error(
+        "window",
+        `unhandled rejection: ${
+          reason instanceof Error ? reason.stack ?? reason.message : String(reason)
+        }`,
+      );
+    });
+    diagnostics.info("startup", `Incremental Reading v${this.manifest.version} loaded`);
+  }
+
+  private async reportBugFromCommand(): Promise<void> {
+    const report = buildBugReport(
+      {
+        pluginVersion: this.manifest.version,
+        obsidianVersion: extractObsidianVersion(
+          (this.app as unknown as { plugins?: unknown }).plugins,
+          navigator.userAgent,
+        ),
+        platform: Platform.isMobile
+          ? Platform.isMobileApp
+            ? "mobile app"
+            : "mobile browser"
+          : Platform.isDesktopApp
+            ? "desktop app"
+            : "desktop browser",
+        userAgent: navigator.userAgent,
+        vaultName: this.app.vault.getName(),
+        capturedAt: new Date().toISOString(),
+        settingsJson: JSON.stringify(this.settings, null, 2),
+      },
+      diagnostics.snapshot(),
+    );
+    if (!(await copyToClipboard(report))) {
+      new Notice("Incremental Reading: could not copy the report to the clipboard.", 6000);
+      return;
+    }
+    window.open(ISSUE_REPORT_URL);
+    new Notice(
+      "Incremental Reading: report copied to clipboard — paste it into the GitHub form that just opened.",
+      8000,
+    );
+  }
+
+  private async handleObsidianIrCaptureProtocol(
+    params: Record<string, string>,
+  ): Promise<void> {
+    const rawPayload = params.payload;
+    if (!rawPayload) {
+      await this.consumeInboxDirectory({ silentIfEmpty: false });
+      return;
+    }
+    let decoded = rawPayload;
+    try {
+      decoded = decodeURIComponent(rawPayload);
+    } catch {
+      // If Obsidian already decoded the query param, parse rawPayload directly.
+    }
+    const envelope = parseInboxEnvelope(decoded) ?? parseInboxEnvelope(rawPayload);
+    if (!envelope) {
+      new Notice("Incremental Reading: invalid ir-capture payload.");
+      return;
+    }
+    const count = await this.ingestInboxEnvelope(envelope);
+    if (count > 0) {
+      new Notice(
+        `Incremental Reading: imported ${count} captured item${count === 1 ? "" : "s"}.`,
+      );
+    }
+  }
+
+  private async consumeInboxDirectory(opts?: { silentIfEmpty?: boolean }): Promise<number> {
+    const adapter = this.app.vault?.adapter;
+    if (!adapter || typeof adapter.exists !== "function" || typeof adapter.list !== "function") {
+      return 0;
+    }
+    const inboxDir = ".ir/inbox";
+    try {
+      if (!(await adapter.exists(inboxDir))) {
+        if (!opts?.silentIfEmpty) {
+          new Notice("Incremental Reading: no pending captures in .ir/inbox.");
+        }
+        return 0;
+      }
+      const listed = await adapter.list(inboxDir);
+      const jsonFiles = listed.files
+        .filter((f) => f.endsWith(".json"))
+        .sort();
+      if (jsonFiles.length === 0) {
+        if (!opts?.silentIfEmpty) {
+          new Notice("Incremental Reading: no pending captures in .ir/inbox.");
+        }
+        return 0;
+      }
+      let totalImported = 0;
+      for (const filePath of jsonFiles) {
+        try {
+          const raw = await adapter.read(filePath);
+          const env = parseInboxEnvelope(raw);
+          if (env) {
+            totalImported += await this.ingestInboxEnvelope(env);
+          }
+          await adapter.remove(filePath);
+        } catch (err) {
+          console.error("Incremental Reading: failed to process inbox capture file", filePath, err);
+        }
+      }
+      if (totalImported > 0 || !opts?.silentIfEmpty) {
+        new Notice(
+          `Incremental Reading: imported ${totalImported} captured item${totalImported === 1 ? "" : "s"} from .ir/inbox.`,
+        );
+      }
+      return totalImported;
+    } catch (err) {
+      console.error("Incremental Reading: inbox scan failed", err);
+      return 0;
+    }
+  }
+
+  private async ensureCapturedTopicFile(opts: {
+    url: string;
+    title: string;
+    markdown: string;
+    priority: number;
+    concept?: string;
+    targetFolder?: string;
+    reference: CaptureReference;
+    mediaUrl?: string;
+    dupIndex: DuplicateIndex;
+  }): Promise<TFile | null> {
+    const existing = findDuplicateTopicOrExtract(opts.dupIndex, { url: opts.url });
+    if (existing?.notePath) {
+      const af = this.app.vault.getAbstractFileByPath(existing.notePath);
+      if (af instanceof TFile) return af;
+    }
+    const folder = (opts.targetFolder ?? this.settings.extractFolder)
+      .trim()
+      .replace(/^\/+|\/+$/g, "");
+    if (folder && !this.app.vault.getAbstractFileByPath(folder)) {
+      await this.app.vault.createFolder(folder);
+    }
+    const stem = sanitizeCaptureStem(opts.title);
+    const path = uniqueMarkdownNotePath(this.app, folder, stem);
+    const file = await this.app.vault.create(path, opts.markdown.trim() + "\n");
+    const refMeta = captureRefToReferenceMetadata(opts.reference);
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      fm.url = opts.url;
+      if (opts.mediaUrl) fm["ir-media"] = opts.mediaUrl;
+      if (opts.concept) fm.ir_concept = opts.concept;
+      fm.ir_ref = refMeta;
+    });
+    if (opts.mediaUrl) {
+      await this.markMediaDescriptorNoteAsTopic(
+        file,
+        {
+          mediaPathOrUrl: opts.mediaUrl,
+          startSec: 0,
+          resumeSec: 0,
+        },
+        { priority: opts.priority },
+      );
+    } else {
+      await markAsTopic(this.app, file, this.settings, opts.priority);
+      await this.recordElement(file);
+    }
+    const norm = normalizeUrlForDedupe(opts.url);
+    if (norm) {
+      opts.dupIndex.byUrl.set(norm, {
+        reason: "url",
+        elementId: elementIdForPath(file.path),
+        notePath: file.path,
+        title: file.basename,
+        url: opts.url,
+      });
+    }
+    return file;
+  }
+
+  private async ingestInboxEnvelope(envelope: IrInboxEnvelopeV1): Promise<number> {
+    const dupIndex = await this.buildVaultDuplicateIndex();
+    const conceptRegistry = this.ledger ? await this.ledger.readConcepts() : undefined;
+    let imported = 0;
+
+    for (const item of envelope.items) {
+      try {
+        if (item.kind === "topic") {
+          const existing = findDuplicateTopicOrExtract(dupIndex, { url: item.url });
+          if (existing?.notePath && this.app.vault.getAbstractFileByPath(existing.notePath)) {
+            continue;
+          }
+          const created = await this.ensureCapturedTopicFile({
+            url: item.url,
+            title: item.title,
+            markdown: item.markdown,
+            priority: item.priority,
+            concept: item.concept,
+            targetFolder: item.targetFolder,
+            reference: item.reference,
+            dupIndex,
+          });
+          if (created) imported += 1;
+          continue;
+        }
+
+        if (item.kind === "extract" || item.kind === "cloze") {
+          const parentFile = await this.ensureCapturedTopicFile({
+            url: item.parentUrl,
+            title: item.parentTitle,
+            markdown: `[${item.parentTitle}](${item.parentUrl})\n\n${item.selectionMarkdown}`,
+            priority: item.priority ?? this.settings.defaultPriority,
+            concept: item.concept,
+            reference: item.reference,
+            dupIndex,
+          });
+          if (!parentFile) continue;
+          const noteSettings = {
+            ...this.settings,
+            defaultPriority: item.priority ?? this.settings.defaultPriority,
+            conceptRegistry,
+          };
+          if (item.kind === "extract") {
+            const res = await createExtract(
+              this.app,
+              parentFile,
+              item.selectionMarkdown,
+              noteSettings,
+            );
+            if (res.file) {
+              await this.recordElement(res.file);
+              imported += 1;
+            }
+          } else {
+            const clozeBody = formatCapturedClozeBody(
+              item.selectionMarkdown,
+              item.clozeHint,
+            );
+            const res = await createIrItemChildNote(
+              this.app,
+              parentFile,
+              clozeBody,
+              sanitizeCaptureStem(`${item.parentTitle} cloze`),
+              noteSettings,
+            );
+            if (res.file) {
+              await this.recordElement(res.file);
+              imported += 1;
+            }
+          }
+          continue;
+        }
+
+        if (item.kind === "media-clip") {
+          const parentFile = await this.ensureCapturedTopicFile({
+            url: item.url,
+            title: item.title,
+            markdown: `[${item.title}](${item.url})`,
+            priority: item.priority ?? this.settings.defaultPriority,
+            concept: item.concept,
+            reference: item.reference,
+            mediaUrl: item.url,
+            dupIndex,
+          });
+          if (!parentFile || !this.ledger) continue;
+          const parentId =
+            (await this.resolveElementIdForFile(parentFile)) ??
+            elementIdForPath(parentFile.path);
+          const now = Date.now();
+          const ev = buildMediaExtractEvent({
+            sourcePath: parentFile.path,
+            mediaPathOrUrl: item.url,
+            startSec: item.startSec,
+            stopSec: item.stopSec,
+            note: item.transcript,
+            parentId,
+            priority: item.priority ?? this.settings.defaultPriority,
+            elementId: newElementId(),
+            eventId: newEventId(),
+            device: await this.ledger.getDeviceId(),
+            lamport: await this.allocLamport(now),
+            now,
+            schedule: topicStateToSchedule(newTopicState(this.settings, new Date(now))),
+          });
+          await this.appendCreatedWithPlacement(ev);
+          await this.ledger.reconcile();
+          imported += 1;
+        }
+      } catch (err) {
+        console.error("Incremental Reading: failed to ingest inbox item", item.kind, err);
+      }
+    }
+
+    if (imported > 0) {
+      void this.refreshStatusBar();
+      this.getTreeView()?.refresh();
+    }
+    return imported;
   }
 
   /** Apply unified Workspace FAB + legacy mobile chrome visibility immediately. */

@@ -84,9 +84,10 @@ export interface IrSettings {
   /**
    * Default mask mode for new image-occlusion cards. "hide-all" masks every
    * rect and tests one (Anki's hide-all-guess-one); "hide-one" masks only
-   * the tested rect so the others stay visible as context.
+   * the tested rect so the others stay visible as context; "click-reveal"
+   * creates a single card where shapes can be revealed one at a time.
    */
-  occlusionDefaultMode: "hide-all" | "hide-one";
+  occlusionDefaultMode: "hide-all" | "hide-one" | "click-reveal";
   /**
    * FSRS target recall probability at review time (request_retention).
    * Exposed in the stats panel's scheduler section.
@@ -130,6 +131,12 @@ export interface IrSettings {
   };
   /** Automatically adapt Algorithm Arena weights from live recall prediction accuracy (`LSRM`). */
   sm20AutoAdaptArena: boolean;
+  /**
+   * Opt-in verbose tracing into the in-memory diagnostics ring (the ring
+   * behind the Report bug button). Off by default; errors are always
+   * captured whether or not this is on. Nothing is written to disk.
+   */
+  debugLogging: boolean;
 }
 
 export interface SortingPolicySettings {
@@ -280,6 +287,7 @@ export const DEFAULT_SETTINGS: IrSettings = {
     fsrs: 10,
   },
   sm20AutoAdaptArena: true,
+  debugLogging: false,
 };
 
 /** Fresh copy so restoring defaults cannot mutate the constant. */

@@ -50,7 +50,7 @@ const REVIEW_KEYS: Array<[string, string]> = [
   ["1 / 2 / 3 / 4", "Again / Hard / Good / Easy (4-point scale) once revealed."],
   ["0 / 1 / 2 / 3 / 4 / 5", "Null / Bad / Fail / Pass / Good / Bright (SM-20 6-point scale)."],
   ["Enter", "Reading: next card. Typed cloze: check answer, then confirm grade."],
-  ["1 – 9 (pre-reveal)", "Toggle option 1–9 on multiple-choice (ir-mcq) items."],
+  ["1 – 9 (pre-reveal)", "Toggle option 1–9 on multiple-choice (ir-mcq) or click-to-reveal occlusion masks."],
   ["Ctrl+Enter", "Reading: next card, even while editing the body."],
   ["I", "Toggle Element Info drawer (telemetry, curve, concept & reference)."],
   ["[", "Back to the previous card in this pass."],

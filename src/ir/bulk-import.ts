@@ -198,6 +198,9 @@ export interface DuplicateSourceElement {
     sourcePath?: string;
     url?: unknown;
   };
+  reference?: {
+    link?: unknown;
+  };
   url?: string;
 }
 
@@ -243,7 +246,9 @@ export function buildDuplicateIndex(input: {
           ? el.anchor.url
           : typeof el.url === "string"
             ? el.url
-            : undefined;
+            : typeof el.reference?.link === "string"
+              ? el.reference.link
+              : undefined;
       if (anchorUrl) {
         const norm = normalizeUrlForDedupe(anchorUrl);
         if (norm && !byUrl.has(norm)) {
@@ -274,8 +279,12 @@ export function buildDuplicateIndex(input: {
     for (const note of input.notes) {
       const fm = note.frontmatter;
       if (fm) {
-        for (const field of ["url", "source"] as const) {
-          const rawUrl = fm[field];
+        const irRef =
+          fm.ir_ref && typeof fm.ir_ref === "object"
+            ? (fm.ir_ref as Record<string, unknown>)
+            : undefined;
+        const candidateUrls = [fm.url, fm.source, irRef?.link];
+        for (const rawUrl of candidateUrls) {
           if (typeof rawUrl !== "string") continue;
           const norm = normalizeUrlForDedupe(rawUrl);
           if (norm && !byUrl.has(norm)) {

@@ -434,6 +434,7 @@ export function formatTypedClozeHtml(
 export class QuizSessionStore {
   private readonly mcqSelections = new Map<string, Set<number>>();
   private readonly orderSequences = new Map<string, string[]>();
+  private readonly occlusionReveals = new Map<string, Set<number>>();
 
   getMcqSelection(key: string): ReadonlySet<number> {
     return this.mcqSelections.get(key) ?? new Set<number>();
@@ -447,6 +448,21 @@ export class QuizSessionStore {
     }
     if (set.has(optionIndex)) set.delete(optionIndex);
     else set.add(optionIndex);
+    return set;
+  }
+
+  getOcclusionRevealed(key: string): ReadonlySet<number> {
+    return this.occlusionReveals.get(key) ?? new Set<number>();
+  }
+
+  toggleOcclusionShape(key: string, shapeN: number): ReadonlySet<number> {
+    let set = this.occlusionReveals.get(key);
+    if (!set) {
+      set = new Set<number>();
+      this.occlusionReveals.set(key, set);
+    }
+    if (set.has(shapeN)) set.delete(shapeN);
+    else set.add(shapeN);
     return set;
   }
 
@@ -471,6 +487,7 @@ export class QuizSessionStore {
   resetKey(key: string): void {
     this.mcqSelections.delete(key);
     this.orderSequences.delete(key);
+    this.occlusionReveals.delete(key);
   }
 }
 
