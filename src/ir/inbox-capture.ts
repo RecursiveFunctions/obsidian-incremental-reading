@@ -424,12 +424,25 @@ export interface InboxFsPort {
   remove(path: string): Promise<void>;
 }
 
+export interface ConsumeInboxOptions {
+  /** Optional set of already-processed envelope IDs for idempotency across retries. */
+  processedEnvelopeIds?: Set<string>;
+}
+
+export interface ConsumeInboxSummary {
+  scannedFiles: number;
+  importedItems: number;
+  skippedFiles: number;
+  failedFiles: number;
+}
+
 export async function consumeInboxFilesWithPort(
   fs: InboxFsPort,
   ingest: (envelope: IrInboxEnvelopeV1) => Promise<number>,
-): Promise<{ scannedFiles: number; importedItems: number }> {
+  opts?: ConsumeInboxOptions,
+): Promise<ConsumeInboxSummary> {
   if (!(await fs.exists(INBOX_DIR_PATH))) {
-    return { scannedFiles: 0, importedItems: 0 };
+    return { scannedFiles: 0, importedItems: 0, skippedFiles: 0, failedFiles: 0 };
   }
   const listed = await fs.list(INBOX_DIR_PATH);
   const jsonFiles = listed.files
@@ -437,22 +450,48 @@ export async function consumeInboxFilesWithPort(
     .sort()
     .slice(0, MAX_INBOX_FILES_PER_SCAN);
   if (jsonFiles.length === 0) {
-    return { scannedFiles: 0, importedItems: 0 };
+    return { scannedFiles: 0, importedItems: 0, skippedFiles: 0, failedFiles: 0 };
   }
   let importedItems = 0;
+  let skippedFiles = 0;
+  let failedFiles = 0;
+  const seenIds = opts?.processedEnvelopeIds;
+
   for (const filePath of jsonFiles) {
-    if (typeof fs.stat === "function") {
-      const st = await fs.stat(filePath);
-      if (st && st.size > MAX_ENVELOPE_JSON_CHARS) {
+    try {
+      if (typeof fs.stat === "function") {
+        const st = await fs.stat(filePath);
+        if (st && st.size > MAX_ENVELOPE_JSON_CHARS) {
+          skippedFiles += 1;
+          continue;
+        }
+      }
+      const raw = await fs.read(filePath);
+      const env = parseInboxEnvelope(raw);
+      if (!env) {
+        // Do NOT remove unparseable files: a browser or sync client may still
+        // be mid-write (torn write), and deleting it would lose user data.
+        skippedFiles += 1;
         continue;
       }
-    }
-    const raw = await fs.read(filePath);
-    const env = parseInboxEnvelope(raw);
-    if (env) {
+      if (seenIds?.has(env.id)) {
+        await fs.remove(filePath);
+        skippedFiles += 1;
+        continue;
+      }
       importedItems += await ingest(env);
+      seenIds?.add(env.id);
+      await fs.remove(filePath);
+    } catch {
+      // Bulkhead per file: keep the file on disk for retry and continue scanning
+      // the remaining files in the batch.
+      failedFiles += 1;
     }
-    await fs.remove(filePath);
   }
-  return { scannedFiles: jsonFiles.length, importedItems };
+  return {
+    scannedFiles: jsonFiles.length,
+    importedItems,
+    skippedFiles,
+    failedFiles,
+  };
 }

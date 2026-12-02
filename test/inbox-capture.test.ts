@@ -256,7 +256,99 @@ test("decodeCaptureProtocolPayload and consumeInboxFilesWithPort isolate URI and
   );
   assert.equal(res.scannedFiles, 2);
   assert.equal(res.importedItems, 1);
+  assert.equal(res.skippedFiles, 1);
+  assert.equal(res.failedFiles, 0);
   assert.deepEqual(removed, [".ir/inbox/cap_1.json"]);
+});
+
+test("fault injection: consumeInboxFilesWithPort preserves torn writes, isolates per-file errors, and deduplicates envelope IDs", async () => {
+  const validEnv1 = JSON.stringify({
+    schemaVersion: 1,
+    id: "cap_valid_1",
+    createdAt: 1,
+    items: [
+      {
+        kind: "topic",
+        url: "https://example.com/1",
+        title: "One",
+        markdown: "Body 1",
+        priority: 20,
+        reference: { link: "https://example.com/1" },
+      },
+    ],
+  });
+  const validEnv2 = JSON.stringify({
+    schemaVersion: 1,
+    id: "cap_valid_2",
+    createdAt: 2,
+    items: [
+      {
+        kind: "topic",
+        url: "https://example.com/2",
+        title: "Two",
+        markdown: "Body 2",
+        priority: 30,
+        reference: { link: "https://example.com/2" },
+      },
+    ],
+  });
+
+  const filesOnDisk = new Map<string, string>([
+    [".ir/inbox/cap_01_torn.json", '{"schemaVersion":1,"id":"torn"'], // torn mid-write JSON
+    [".ir/inbox/cap_02_ioerr.json", "THROW_READ"], // simulated disk read error
+    [".ir/inbox/cap_03_ok1.json", validEnv1], // valid #1
+    [".ir/inbox/cap_04_ingest_err.json", validEnv2], // valid JSON, but ingest throws on pass 1
+  ]);
+  const processedIds = new Set<string>();
+  let failEnv2Ingest = true;
+
+  const port = {
+    async exists() {
+      return true;
+    },
+    async list() {
+      return { files: [...filesOnDisk.keys()], folders: [] };
+    },
+    async read(p: string) {
+      const v = filesOnDisk.get(p);
+      if (!v || v === "THROW_READ") throw new Error("EIO: simulated read fault");
+      return v;
+    },
+    async remove(p: string) {
+      filesOnDisk.delete(p);
+    },
+  };
+
+  // Pass 1: torn file is skipped (NOT deleted), ioerr & ingest_err fail safely (NOT deleted), ok1 imports and is removed
+  const pass1 = await consumeInboxFilesWithPort(
+    port,
+    async (env) => {
+      if (env.id === "cap_valid_2" && failEnv2Ingest) {
+        throw new Error("Simulated transient ledger lock error");
+      }
+      return env.items.length;
+    },
+    { processedEnvelopeIds: processedIds },
+  );
+  assert.equal(pass1.scannedFiles, 4);
+  assert.equal(pass1.importedItems, 1);
+  assert.equal(pass1.skippedFiles, 1);
+  assert.equal(pass1.failedFiles, 2);
+  assert.equal(filesOnDisk.has(".ir/inbox/cap_01_torn.json"), true, "torn file must not be deleted");
+  assert.equal(filesOnDisk.has(".ir/inbox/cap_04_ingest_err.json"), true, "failed ingest file must remain for retry");
+  assert.equal(filesOnDisk.has(".ir/inbox/cap_03_ok1.json"), false, "succeeded file is removed");
+
+  // Pass 2: transient error clears, and cap_valid_1 is re-dropped by sync peer (deduplicated via processedIds)
+  failEnv2Ingest = false;
+  filesOnDisk.set(".ir/inbox/cap_03_dup.json", validEnv1);
+  const pass2 = await consumeInboxFilesWithPort(
+    port,
+    async (env) => env.items.length,
+    { processedEnvelopeIds: processedIds },
+  );
+  assert.equal(pass2.importedItems, 1, "only cap_valid_2 imports; cap_valid_1 duplicate is skipped");
+  assert.equal(filesOnDisk.has(".ir/inbox/cap_04_ingest_err.json"), false);
+  assert.equal(filesOnDisk.has(".ir/inbox/cap_03_dup.json"), false);
 });
 
 test("semantic interoperability: pipe-delimited ir_ref, string priorities, epoch seconds/ISO-8601, and MM:SS timestamps", () => {

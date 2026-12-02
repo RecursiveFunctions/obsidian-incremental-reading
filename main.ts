@@ -9199,15 +9199,21 @@ export default class IncrementalReadingPlugin extends Plugin {
     }
   }
 
+  private inboxScanInFlight = false;
+  private readonly processedInboxEnvelopeIds = new Set<string>();
+
   private async consumeInboxDirectory(opts?: { silentIfEmpty?: boolean }): Promise<number> {
+    if (this.inboxScanInFlight) return 0;
     const adapter = this.app.vault?.adapter as unknown as InboxFsPort | undefined;
     if (!adapter || typeof adapter.exists !== "function" || typeof adapter.list !== "function") {
       return 0;
     }
+    this.inboxScanInFlight = true;
     try {
       const { scannedFiles, importedItems } = await consumeInboxFilesWithPort(
         adapter,
         (env) => this.ingestInboxEnvelope(env),
+        { processedEnvelopeIds: this.processedInboxEnvelopeIds },
       );
       if (scannedFiles === 0) {
         if (!opts?.silentIfEmpty) {
@@ -9224,6 +9230,8 @@ export default class IncrementalReadingPlugin extends Plugin {
     } catch (err) {
       console.error("Incremental Reading: inbox scan failed", err);
       return 0;
+    } finally {
+      this.inboxScanInFlight = false;
     }
   }
 
