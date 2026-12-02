@@ -24,8 +24,12 @@ on:
         required: false
         type: string
 
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   edit-discord:
@@ -64,7 +68,11 @@ jobs:
             console.error(`Tag section ## [${tag}] not found in CHANGELOG.md`);
             process.exit(1);
           }
-          const notes = match[1].trim().slice(0, 2000);
+          const notes = match[1].trim();
+          if (notes.length > 2000) {
+            console.error(`Tag section ## [${tag}] is ${notes.length} chars (max 2000)`);
+            process.exit(1);
+          }
           const baseWebhook = process.env.DISCORD_WEBHOOK.split("?")[0].replace(/\/+$/, "");
           const payload = {
             embeds: [{
@@ -90,16 +98,22 @@ jobs:
   publish:
     if: github.event_name != 'workflow_dispatch' || inputs.discord_message_id == ''
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
       - name: Resolve release tag
         id: meta
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            T="${{ github.event.inputs.tag }}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            T="$INPUT_TAG"
           else
-            T="${GITHUB_REF_NAME}"
+            T="$REF_NAME"
           fi
           # Plain X.Y.Z or X.Y.Z with optional -prerelease / +build (semver).
           if [[ ! "$T" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)*$ ]]; then
@@ -139,8 +153,11 @@ jobs:
       - name: Build plugin bundle
         run: npm run build
 
-      - name: Verify release files exist
+      - name: Verify release files and record SHA-256 provenance
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: |
+          set -euo pipefail
           test -f main.js
           test -f manifest.json
           test -f styles.css
@@ -148,12 +165,18 @@ jobs:
           MANIFEST_VER=$(node -p 'require("./manifest.json").version')
           PACKAGE_VER=$(node -p 'require("./package.json").version')
           VERSIONS_MIN=$(node -p 'require("./versions.json")[require("./manifest.json").version]')
-          if [ "$MANIFEST_VER" != "${{ steps.meta.outputs.tag }}" ]; then
-            echo "manifest.json version ($MANIFEST_VER) != tag (${{ steps.meta.outputs.tag }})" >&2
+          if [ "$MANIFEST_VER" != "$RELEASE_TAG" ]; then
+            echo "manifest.json version ($MANIFEST_VER) != tag ($RELEASE_TAG)" >&2
             exit 1
           fi
           test "$PACKAGE_VER" = "$MANIFEST_VER"
           test "$VERSIONS_MIN" = "$(node -p 'require("./manifest.json").minAppVersion')"
+          {
+            echo "### Release Asset SHA-256 Checksums ($RELEASE_TAG)"
+            echo '```text'
+            sha256sum main.js manifest.json styles.css
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Publish GitHub Release (BRAT / Obsidian)
         uses: softprops/action-gh-release@v2
@@ -170,8 +193,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Post changelog to Discord
-        if: env.DISCORD_WEBHOOK != ''
+      - name: Post changelog to Discord (non-blocking post-release notification)
+        continue-on-error: true
         env:
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_CHANGELOG_WEBHOOK }}
           TAG: ${{ steps.meta.outputs.tag }}
@@ -179,6 +202,10 @@ jobs:
         run: |
           node - <<'EOF'
           const fs = require("fs");
+          if (!process.env.DISCORD_WEBHOOK) {
+            console.log("DISCORD_CHANGELOG_WEBHOOK not configured; skipping Discord post.");
+            process.exit(0);
+          }
           const tag = process.env.TAG;
           const md = fs.readFileSync("CHANGELOG.md", "utf8");
           const esc = tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

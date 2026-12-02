@@ -9,7 +9,7 @@
     "test": "node --import tsx --test test/*.test.ts",
     "test:layout": "node scripts/verify-mobile-edit-layout.mjs",
     "test:ci": "npm test && npm run test:layout && npm run build",
-    "version": "node version-bump.mjs && git add manifest.json versions.json",
+    "version": "node version-bump.mjs && git add manifest.json versions.json CHANGELOG.md",
     "postversion": "git push origin HEAD --follow-tags",
     "ship:patch": "npm run test:ci && npm version patch -m '%s'",
     "ship:minor": "npm run test:ci && npm version minor -m '%s'",
