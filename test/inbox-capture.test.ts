@@ -5,6 +5,7 @@ import {
   formatCapturedClozeBody,
   normalizeCaptureUrl,
   parseInboxEnvelope,
+  sanitizeCapturedMarkdown,
   sanitizeCaptureStem,
 } from "../src/ir/inbox-capture";
 import {
@@ -143,4 +144,50 @@ test("buildDuplicateIndex indexes ir_ref.link in frontmatter and element referen
     url: "http://example.com/fm-article",
   });
   assert.equal(hit2?.notePath, "Reading/FmRef.md");
+});
+
+test("sanitizeCapturedMarkdown strips active HTML, remote image beacons, and prototype concept names", () => {
+  const dirty = [
+    "# Heading",
+    "<script>require('child_process').exec('id')</script>",
+    "<iframe src=\"https://evil.example/frame\"></iframe>",
+    "<svg onload=\"alert(1)\"><circle r=\"5\"/></svg>",
+    "Safe text with `inline <script> code` and:",
+    "![beacon](https://tracker.example/pixel.png)",
+    "<img src=\"https://tracker.example/2.png\" alt=\"Diagram alt\" />",
+  ].join("\n\n");
+
+  const clean = sanitizeCapturedMarkdown(dirty);
+  assert.ok(!clean.includes("<script>"), "strips raw <script>");
+  assert.ok(!clean.includes("<iframe"), "strips <iframe>");
+  assert.ok(!clean.includes("<svg"), "strips <svg>");
+  assert.ok(!clean.includes("tracker.example"), "strips remote Markdown & HTML image beacons");
+  assert.ok(clean.includes("Diagram alt"), "preserves image alt text");
+  assert.ok(clean.includes("`inline <script> code`"), "preserves inline code spans");
+
+  const env = parseInboxEnvelope(
+    JSON.stringify({
+      schemaVersion: 1,
+      id: "cap_sec",
+      createdAt: 1,
+      items: [
+        {
+          kind: "topic",
+          url: "https://example.com/sec",
+          title: "Sec",
+          markdown: dirty,
+          priority: 20,
+          concept: "__proto__",
+          reference: { link: "https://example.com/sec" },
+        },
+      ],
+    }),
+  );
+  assert.ok(env);
+  const item = env.items[0]!;
+  assert.equal(item.kind, "topic");
+  if (item.kind === "topic") {
+    assert.equal(item.concept, undefined);
+    assert.ok(!item.markdown.includes("tracker.example"));
+  }
 });

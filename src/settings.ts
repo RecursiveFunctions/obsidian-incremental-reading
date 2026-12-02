@@ -904,7 +904,7 @@ export class IrSettingTab extends PluginSettingTab {
       new Notice("Incremental Reading: could not copy the report to the clipboard.", 6000);
       return;
     }
-    window.open(ISSUE_REPORT_URL);
+    window.open(ISSUE_REPORT_URL, "_blank", "noopener,noreferrer");
     new Notice(
       "Incremental Reading: report copied to clipboard — paste it into the GitHub form that just opened.",
       8000,

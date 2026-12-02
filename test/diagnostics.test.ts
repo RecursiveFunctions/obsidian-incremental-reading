@@ -108,6 +108,14 @@ test("console.error tap records entries and passes through, restoring cleanly", 
   assert.equal(ring.count(), 1); // no longer tapping
 });
 
-test("truncateMessage leaves short strings alone", () => {
+test("truncateMessage leaves short strings alone and redacts credential tokens", () => {
   assert.equal(truncateMessage("short"), "short");
+  const leaked = truncateMessage(
+    "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secret ghp_1234567890abcdef https://x.test/cb?api_key=supersecret&ok=1",
+  );
+  assert.ok(!leaked.includes("eyJhbGciOiJIUzI1NiJ9"));
+  assert.ok(!leaked.includes("ghp_1234567890abcdef"));
+  assert.ok(!leaked.includes("supersecret"));
+  assert.ok(leaked.includes("Bearer [REDACTED]"));
+  assert.ok(leaked.includes("api_key=[REDACTED]&ok=1"));
 });

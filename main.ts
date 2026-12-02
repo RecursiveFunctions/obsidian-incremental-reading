@@ -32,11 +32,13 @@ import {
 import {
   captureRefToReferenceMetadata,
   formatCapturedClozeBody,
+  MAX_ENVELOPE_JSON_CHARS,
   parseInboxEnvelope,
   sanitizeCaptureStem,
   type CaptureReference,
   type IrInboxEnvelopeV1,
 } from "./src/ir/inbox-capture";
+import { promptConfirm } from "./src/confirm-modal";
 import { isSpaceAfterReveal } from "./src/ir/review-keys";
 import { buildTextQuoteAnchor } from "./src/ir/cloze-marks";
 import { IR_TREE_VIEW_TYPE, IrTreeView } from "./src/tree-view";
@@ -9155,7 +9157,7 @@ export default class IncrementalReadingPlugin extends Plugin {
       new Notice("Incremental Reading: could not copy the report to the clipboard.", 6000);
       return;
     }
-    window.open(ISSUE_REPORT_URL);
+    window.open(ISSUE_REPORT_URL, "_blank", "noopener,noreferrer");
     new Notice(
       "Incremental Reading: report copied to clipboard — paste it into the GitHub form that just opened.",
       8000,
@@ -9170,6 +9172,10 @@ export default class IncrementalReadingPlugin extends Plugin {
       await this.consumeInboxDirectory({ silentIfEmpty: false });
       return;
     }
+    if (rawPayload.length > 32_768) {
+      new Notice("Incremental Reading: ir-capture URI payload exceeds 32 KB limit.");
+      return;
+    }
     let decoded = rawPayload;
     try {
       decoded = decodeURIComponent(rawPayload);
@@ -9181,6 +9187,20 @@ export default class IncrementalReadingPlugin extends Plugin {
       new Notice("Incremental Reading: invalid ir-capture payload.");
       return;
     }
+    const first = envelope.items[0]!;
+    const firstLabel =
+      first.kind === "topic" || first.kind === "media-clip"
+        ? `${first.title} (${first.url})`
+        : `${first.parentTitle} (${first.parentUrl})`;
+    const approved = await promptConfirm(this.app, {
+      title: `Import ${envelope.items.length} captured item${envelope.items.length === 1 ? "" : "s"}?`,
+      body: [
+        `An external obsidian://ir-capture link requested importing ${envelope.items.length} item${envelope.items.length === 1 ? "" : "s"} into your vault.`,
+        `First item: ${firstLabel}`,
+      ],
+      ctaText: "Import",
+    });
+    if (!approved) return;
     const count = await this.ingestInboxEnvelope(envelope);
     if (count > 0) {
       new Notice(
@@ -9195,6 +9215,7 @@ export default class IncrementalReadingPlugin extends Plugin {
       return 0;
     }
     const inboxDir = ".ir/inbox";
+    const safeInboxFileRe = /^\.ir\/inbox\/[a-zA-Z0-9_.-]+\.json$/;
     try {
       if (!(await adapter.exists(inboxDir))) {
         if (!opts?.silentIfEmpty) {
@@ -9204,8 +9225,9 @@ export default class IncrementalReadingPlugin extends Plugin {
       }
       const listed = await adapter.list(inboxDir);
       const jsonFiles = listed.files
-        .filter((f) => f.endsWith(".json"))
-        .sort();
+        .filter((f) => safeInboxFileRe.test(f))
+        .sort()
+        .slice(0, 50);
       if (jsonFiles.length === 0) {
         if (!opts?.silentIfEmpty) {
           new Notice("Incremental Reading: no pending captures in .ir/inbox.");
@@ -9215,6 +9237,13 @@ export default class IncrementalReadingPlugin extends Plugin {
       let totalImported = 0;
       for (const filePath of jsonFiles) {
         try {
+          if (typeof adapter.stat === "function") {
+            const st = await adapter.stat(filePath);
+            if (st && st.size > MAX_ENVELOPE_JSON_CHARS) {
+              console.warn("Incremental Reading: skipping oversized inbox file", filePath);
+              continue;
+            }
+          }
           const raw = await adapter.read(filePath);
           const env = parseInboxEnvelope(raw);
           if (env) {

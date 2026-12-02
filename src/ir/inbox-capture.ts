@@ -6,6 +6,7 @@
  * zero-network bundle gate stays clean.
  */
 
+import { stripRemoteMarkdownImages } from "./html-to-markdown";
 import { clampPriority, type ReferenceMetadata } from "./model";
 import { isSafeVaultRelativePath } from "./source-paths";
 
@@ -76,6 +77,48 @@ const TRACKING_PARAMS = [
 const WEB_PROTOCOL_RE = /^https?:$/i;
 const MAX_ENVELOPE_ITEMS = 500;
 const MAX_MARKDOWN_CHARS = 500_000;
+export const MAX_ENVELOPE_JSON_CHARS = 4 * 1024 * 1024;
+const FORBIDDEN_CONCEPT_NAMES = new Set(["__proto__", "constructor", "prototype"]);
+
+/**
+ * Sanitizes captured Markdown/HTML from browser clips so untrusted web pages
+ * cannot smuggle active HTML (`<script>`, `<iframe>`, `<object>`, `<embed>`,
+ * `<svg onload=...>`) or remote tracking image beacons (`![](https://...)`)
+ * into vault notes (SR-C1, SR-I1).
+ */
+export function sanitizeCapturedMarkdown(raw: string): string {
+  if (!raw) return "";
+  const codeTokens: string[] = [];
+  const stash = (block: string): string => {
+    const tok = `\uE000IRCAP${codeTokens.length}\uE001`;
+    codeTokens.push(block);
+    return tok;
+  };
+
+  let s = raw
+    .replace(/\0/g, "")
+    .replace(/```[\s\S]*?```/g, (m) => stash(m))
+    .replace(/`[^`\n]+`/g, (m) => stash(m));
+
+  s = s
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(
+      /<(script|style|noscript|iframe|object|embed|applet|svg|form|math)\b[^>]*>[\s\S]*?<\/\1>/gi,
+      "",
+    )
+    .replace(
+      /<(?:script|style|iframe|object|embed|applet|svg|form|meta|link|base)\b[^>]*\/?>/gi,
+      "",
+    )
+    .replace(/<img\b[^>]*\balt=["']([^"']*)["'][^>]*\/?>/gi, "$1")
+    .replace(/<img\b[^>]*\/?>/gi, "")
+    .replace(/<\/?[a-zA-Z][^>]*>/g, "")
+    .replace(/</g, "&lt;");
+
+  s = stripRemoteMarkdownImages(s);
+  s = s.replace(/\uE000IRCAP(\d+)\uE001/g, (_, idx: string) => codeTokens[Number(idx)] ?? "");
+  return s.trim().slice(0, MAX_MARKDOWN_CHARS);
+}
 
 /**
  * Strips tracking query parameters (`utm_*`, `fbclid`, `gclid`) and URL hashes,
@@ -161,6 +204,12 @@ export function formatCapturedClozeBody(
   return safeHint ? `{{c1::${safeAnswer}::${safeHint}}}` : `{{c1::${safeAnswer}}}`;
 }
 
+function cleanConcept(v: unknown): string | undefined {
+  const c = cleanString(v, 200);
+  if (!c || FORBIDDEN_CONCEPT_NAMES.has(c.toLowerCase())) return undefined;
+  return c;
+}
+
 function parseInboxItem(raw: unknown): IrInboxItem | null {
   if (!raw || typeof raw !== "object") return null;
   const o = raw as Record<string, unknown>;
@@ -170,13 +219,14 @@ function parseInboxItem(raw: unknown): IrInboxItem | null {
     const url = normalizeCaptureUrl(o.url);
     if (!url) return null;
     const title = cleanString(o.title, 500) ?? url;
+    const rawMd = cleanString(o.markdown, MAX_MARKDOWN_CHARS);
     const markdown =
-      cleanString(o.markdown, MAX_MARKDOWN_CHARS) ?? `[${title}](${url})`;
+      (rawMd ? sanitizeCapturedMarkdown(rawMd) : "") || `[${title}](${url})`;
     const priority =
       typeof o.priority === "number" && Number.isFinite(o.priority)
         ? clampPriority(o.priority)
         : 33;
-    const concept = cleanString(o.concept, 200);
+    const concept = cleanConcept(o.concept);
     const rawFolder = cleanString(o.targetFolder, 300)?.replace(/^\/+|\/+$/g, "");
     const targetFolder =
       rawFolder && isSafeVaultRelativePath(rawFolder) ? rawFolder : undefined;
@@ -194,7 +244,8 @@ function parseInboxItem(raw: unknown): IrInboxItem | null {
 
   if (kind === "extract" || kind === "cloze") {
     const parentUrl = normalizeCaptureUrl(o.parentUrl);
-    const selectionMarkdown = cleanString(o.selectionMarkdown, MAX_MARKDOWN_CHARS);
+    const rawSel = cleanString(o.selectionMarkdown, MAX_MARKDOWN_CHARS);
+    const selectionMarkdown = rawSel ? sanitizeCapturedMarkdown(rawSel) : "";
     if (!parentUrl || !selectionMarkdown) return null;
     const parentTitle = cleanString(o.parentTitle, 500) ?? parentUrl;
     const clozeHint = cleanString(o.clozeHint, 200);
@@ -202,7 +253,7 @@ function parseInboxItem(raw: unknown): IrInboxItem | null {
       typeof o.priority === "number" && Number.isFinite(o.priority)
         ? clampPriority(o.priority)
         : undefined;
-    const concept = cleanString(o.concept, 200);
+    const concept = cleanConcept(o.concept);
     return {
       kind,
       parentUrl,
@@ -223,12 +274,13 @@ function parseInboxItem(raw: unknown): IrInboxItem | null {
     const startSec = Math.max(0, Math.round(startRaw * 100) / 100);
     const stopSec = Math.max(startSec + 1, Math.round(stopRaw * 100) / 100);
     const title = cleanString(o.title, 500) ?? url;
-    const transcript = cleanString(o.transcript, MAX_MARKDOWN_CHARS);
+    const rawTranscript = cleanString(o.transcript, MAX_MARKDOWN_CHARS);
+    const transcript = rawTranscript ? sanitizeCapturedMarkdown(rawTranscript) : undefined;
     const priority =
       typeof o.priority === "number" && Number.isFinite(o.priority)
         ? clampPriority(o.priority)
         : undefined;
-    const concept = cleanString(o.concept, 200);
+    const concept = cleanConcept(o.concept);
     return {
       kind: "media-clip",
       url,
@@ -246,7 +298,13 @@ function parseInboxItem(raw: unknown): IrInboxItem | null {
 }
 
 export function parseInboxEnvelope(rawJson: string): IrInboxEnvelopeV1 | null {
-  if (typeof rawJson !== "string" || !rawJson.trim()) return null;
+  if (
+    typeof rawJson !== "string" ||
+    !rawJson.trim() ||
+    rawJson.length > MAX_ENVELOPE_JSON_CHARS
+  ) {
+    return null;
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawJson);

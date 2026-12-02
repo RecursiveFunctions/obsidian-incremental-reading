@@ -29,9 +29,22 @@ export const MAX_MESSAGE_CHARS = 900;
 /** Entries included in a bug report (newest). */
 export const MAX_REPORT_ENTRIES = 200;
 
+/**
+ * Scrub common credential / token patterns (Bearer tokens, GitHub PATs, API
+ * keys, and query-string secrets) before storing diagnostic messages so a
+ * shared bug report never leaks secrets from error stacks.
+ */
+export function redactSecrets(text: string): string {
+  return text
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, "Bearer [REDACTED]")
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|sk-[A-Za-z0-9_-]{16,})\b/g, "[REDACTED]")
+    .replace(/([?&](?:token|access_token|api_key|apikey|secret|password|auth|sig|signature)=)[^&\s#]+/gi, "$1[REDACTED]");
+}
+
 export function truncateMessage(text: string, max = MAX_MESSAGE_CHARS): string {
-  if (text.length <= max) return text;
-  return text.slice(0, max - 1) + "…";
+  const clean = redactSecrets(text);
+  if (clean.length <= max) return clean;
+  return clean.slice(0, max - 1) + "…";
 }
 
 export class DiagnosticRing {
