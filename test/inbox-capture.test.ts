@@ -158,7 +158,7 @@ test("sanitizeCapturedMarkdown strips active HTML, remote image beacons, and pro
   ].join("\n\n");
 
   const clean = sanitizeCapturedMarkdown(dirty);
-  assert.ok(!clean.includes("<script>"), "strips raw <script>");
+  assert.ok(!clean.includes("child_process"), "strips raw <script> block");
   assert.ok(!clean.includes("<iframe"), "strips <iframe>");
   assert.ok(!clean.includes("<svg"), "strips <svg>");
   assert.ok(!clean.includes("tracker.example"), "strips remote Markdown & HTML image beacons");
