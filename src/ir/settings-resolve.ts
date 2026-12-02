@@ -4,6 +4,7 @@ import {
   type ReprioritizationAction,
 } from "./settings-data";
 import { normalizeLeechPolicy } from "./leech";
+import { normalizeOcclusionMode } from "./occlusion";
 
 /**
  * Settings keys that need a one-time grandfather when introduced.
@@ -145,11 +146,7 @@ export function resolveSettings(saved: Partial<IrSettings> | null | undefined): 
   result.mobileReviewButtons = saved.mobileReviewButtons === "compact" ? "compact" : "comfortable";
   result.neuralUseLexicalLinks = saved.neuralUseLexicalLinks !== false;
   result.neuralDueOnly = saved.neuralDueOnly === true;
-  result.occlusionDefaultMode =
-    saved.occlusionDefaultMode === "hide-one" ||
-    saved.occlusionDefaultMode === "click-reveal"
-      ? saved.occlusionDefaultMode
-      : "hide-all";
+  result.occlusionDefaultMode = normalizeOcclusionMode(saved.occlusionDefaultMode);
   result.debugLogging = saved.debugLogging === true;
   return result;
 }

@@ -13,6 +13,30 @@ const MAX_POLYGON_VERTICES = 500;
 
 export type OcclusionMode = "hide-all" | "hide-one" | "click-reveal";
 
+export const OCCLUSION_MODES: ReadonlyArray<{
+  mode: OcclusionMode;
+  label: string;
+}> = [
+  { mode: "hide-all", label: "Hide all, guess one" },
+  { mode: "hide-one", label: "Hide one, show rest" },
+  { mode: "click-reveal", label: "Click to reveal (single card)" },
+];
+
+export function normalizeOcclusionMode(
+  value: unknown,
+  fallback: OcclusionMode = "hide-all",
+): OcclusionMode {
+  return value === "hide-all" || value === "hide-one" || value === "click-reveal"
+    ? value
+    : fallback;
+}
+
+export function nextOcclusionMode(current: OcclusionMode): OcclusionMode {
+  const idx = OCCLUSION_MODES.findIndex((m) => m.mode === current);
+  const nextIdx = idx >= 0 ? (idx + 1) % OCCLUSION_MODES.length : 0;
+  return OCCLUSION_MODES[nextIdx]!.mode;
+}
+
 export interface OcclusionRect extends NormalizedRect {
   /** 1-based, stable across the sibling cards built from one editor session. */
   n: number;
@@ -85,12 +109,7 @@ export function parseOcclusionJson(json: string): OcclusionSpec | null {
   if (typeof o.image !== "string" || !o.image.trim()) return null;
   const cleanImage = o.image.trim();
   if (!isSafeVaultRelativePath(cleanImage)) return null;
-  const mode: OcclusionMode =
-    o.mode === "hide-one"
-      ? "hide-one"
-      : o.mode === "click-reveal"
-        ? "click-reveal"
-        : "hide-all";
+  const mode: OcclusionMode = normalizeOcclusionMode(o.mode);
   const rects: OcclusionRect[] = [];
   if (Array.isArray(o.rects)) {
     for (const r of o.rects.slice(0, MAX_OCCLUSION_SHAPES)) {

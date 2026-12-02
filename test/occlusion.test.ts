@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import {
   hasOcclusion,
   maskPlan,
+  nextOcclusionMode,
   nextRectNumber,
   normalizeDragRect,
+  normalizeOcclusionMode,
   occlusionBodies,
   occlusionNoteStem,
   occlusionShapeNumbers,
@@ -166,4 +168,10 @@ test("click-reveal mode creates a single card and reveals shapes individually be
   const [cx, cy] = polygonCentroid(parsed.polygons![0]!.points);
   assert.ok(Math.abs(cx - 0.3) < 1e-9);
   assert.ok(Math.abs(cy - 0.3) < 1e-9);
+
+  assert.equal(normalizeOcclusionMode("click-reveal"), "click-reveal");
+  assert.equal(normalizeOcclusionMode("bogus"), "hide-all");
+  assert.equal(nextOcclusionMode("hide-all"), "hide-one");
+  assert.equal(nextOcclusionMode("hide-one"), "click-reveal");
+  assert.equal(nextOcclusionMode("click-reveal"), "hide-all");
 });

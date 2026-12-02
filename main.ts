@@ -31,11 +31,12 @@ import {
 } from "./src/ir/diagnostics";
 import {
   captureRefToReferenceMetadata,
+  consumeInboxFilesWithPort,
+  decodeCaptureProtocolPayload,
   formatCapturedClozeBody,
-  MAX_ENVELOPE_JSON_CHARS,
-  parseInboxEnvelope,
   sanitizeCaptureStem,
   type CaptureReference,
+  type InboxFsPort,
   type IrInboxEnvelopeV1,
 } from "./src/ir/inbox-capture";
 import { promptConfirm } from "./src/confirm-modal";
@@ -1456,7 +1457,7 @@ export default class IncrementalReadingPlugin extends Plugin {
       name: "Report a bug (copy diagnostics & open GitHub)",
       icon: "bug",
       callback: () => {
-        void this.reportBugFromCommand();
+        void this.copyAndOpenBugReport();
       },
     });
 
@@ -9131,7 +9132,7 @@ export default class IncrementalReadingPlugin extends Plugin {
     diagnostics.info("startup", `Incremental Reading v${this.manifest.version} loaded`);
   }
 
-  private async reportBugFromCommand(): Promise<void> {
+  public async copyAndOpenBugReport(): Promise<void> {
     const report = buildBugReport(
       {
         pluginVersion: this.manifest.version,
@@ -9167,36 +9168,25 @@ export default class IncrementalReadingPlugin extends Plugin {
   private async handleObsidianIrCaptureProtocol(
     params: Record<string, string>,
   ): Promise<void> {
-    const rawPayload = params.payload;
-    if (!rawPayload) {
+    const decoded = decodeCaptureProtocolPayload(params.payload);
+    if (decoded.kind === "empty") {
       await this.consumeInboxDirectory({ silentIfEmpty: false });
       return;
     }
-    if (rawPayload.length > 32_768) {
+    if (decoded.kind === "oversized") {
       new Notice("Incremental Reading: ir-capture URI payload exceeds 32 KB limit.");
       return;
     }
-    let decoded = rawPayload;
-    try {
-      decoded = decodeURIComponent(rawPayload);
-    } catch {
-      // If Obsidian already decoded the query param, parse rawPayload directly.
-    }
-    const envelope = parseInboxEnvelope(decoded) ?? parseInboxEnvelope(rawPayload);
-    if (!envelope) {
+    if (decoded.kind === "invalid") {
       new Notice("Incremental Reading: invalid ir-capture payload.");
       return;
     }
-    const first = envelope.items[0]!;
-    const firstLabel =
-      first.kind === "topic" || first.kind === "media-clip"
-        ? `${first.title} (${first.url})`
-        : `${first.parentTitle} (${first.parentUrl})`;
+    const { envelope, firstItemSummary } = decoded;
     const approved = await promptConfirm(this.app, {
       title: `Import ${envelope.items.length} captured item${envelope.items.length === 1 ? "" : "s"}?`,
       body: [
         `An external obsidian://ir-capture link requested importing ${envelope.items.length} item${envelope.items.length === 1 ? "" : "s"} into your vault.`,
-        `First item: ${firstLabel}`,
+        `First item: ${firstItemSummary}`,
       ],
       ctaText: "Import",
     });
@@ -9210,56 +9200,27 @@ export default class IncrementalReadingPlugin extends Plugin {
   }
 
   private async consumeInboxDirectory(opts?: { silentIfEmpty?: boolean }): Promise<number> {
-    const adapter = this.app.vault?.adapter;
+    const adapter = this.app.vault?.adapter as unknown as InboxFsPort | undefined;
     if (!adapter || typeof adapter.exists !== "function" || typeof adapter.list !== "function") {
       return 0;
     }
-    const inboxDir = ".ir/inbox";
-    const safeInboxFileRe = /^\.ir\/inbox\/[a-zA-Z0-9_.-]+\.json$/;
     try {
-      if (!(await adapter.exists(inboxDir))) {
+      const { scannedFiles, importedItems } = await consumeInboxFilesWithPort(
+        adapter,
+        (env) => this.ingestInboxEnvelope(env),
+      );
+      if (scannedFiles === 0) {
         if (!opts?.silentIfEmpty) {
           new Notice("Incremental Reading: no pending captures in .ir/inbox.");
         }
         return 0;
       }
-      const listed = await adapter.list(inboxDir);
-      const jsonFiles = listed.files
-        .filter((f) => safeInboxFileRe.test(f))
-        .sort()
-        .slice(0, 50);
-      if (jsonFiles.length === 0) {
-        if (!opts?.silentIfEmpty) {
-          new Notice("Incremental Reading: no pending captures in .ir/inbox.");
-        }
-        return 0;
-      }
-      let totalImported = 0;
-      for (const filePath of jsonFiles) {
-        try {
-          if (typeof adapter.stat === "function") {
-            const st = await adapter.stat(filePath);
-            if (st && st.size > MAX_ENVELOPE_JSON_CHARS) {
-              console.warn("Incremental Reading: skipping oversized inbox file", filePath);
-              continue;
-            }
-          }
-          const raw = await adapter.read(filePath);
-          const env = parseInboxEnvelope(raw);
-          if (env) {
-            totalImported += await this.ingestInboxEnvelope(env);
-          }
-          await adapter.remove(filePath);
-        } catch (err) {
-          console.error("Incremental Reading: failed to process inbox capture file", filePath, err);
-        }
-      }
-      if (totalImported > 0 || !opts?.silentIfEmpty) {
+      if (importedItems > 0 || !opts?.silentIfEmpty) {
         new Notice(
-          `Incremental Reading: imported ${totalImported} captured item${totalImported === 1 ? "" : "s"} from .ir/inbox.`,
+          `Incremental Reading: imported ${importedItems} captured item${importedItems === 1 ? "" : "s"} from .ir/inbox.`,
         );
       }
-      return totalImported;
+      return importedItems;
     } catch (err) {
       console.error("Incremental Reading: inbox scan failed", err);
       return 0;

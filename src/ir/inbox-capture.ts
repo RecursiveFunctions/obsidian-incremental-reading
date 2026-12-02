@@ -78,6 +78,10 @@ const WEB_PROTOCOL_RE = /^https?:$/i;
 const MAX_ENVELOPE_ITEMS = 500;
 const MAX_MARKDOWN_CHARS = 500_000;
 export const MAX_ENVELOPE_JSON_CHARS = 4 * 1024 * 1024;
+export const MAX_URI_PAYLOAD_CHARS = 32_768;
+export const MAX_INBOX_FILES_PER_SCAN = 50;
+export const INBOX_DIR_PATH = ".ir/inbox";
+export const SAFE_INBOX_FILE_RE = /^\.ir\/inbox\/[a-zA-Z0-9_.-]+\.json$/;
 const FORBIDDEN_CONCEPT_NAMES = new Set(["__proto__", "constructor", "prototype"]);
 
 /**
@@ -333,4 +337,85 @@ export function parseInboxEnvelope(rawJson: string): IrInboxEnvelopeV1 | null {
     createdAt,
     items,
   };
+}
+
+export type DecodedCapturePayloadResult =
+  | { kind: "empty" }
+  | { kind: "oversized" }
+  | { kind: "invalid" }
+  | {
+      kind: "ok";
+      envelope: IrInboxEnvelopeV1;
+      firstItemSummary: string;
+    };
+
+export function summarizeFirstInboxItem(envelope: IrInboxEnvelopeV1): string {
+  const first = envelope.items[0];
+  if (!first) return "0 items";
+  return first.kind === "topic" || first.kind === "media-clip"
+    ? `${first.title} (${first.url})`
+    : `${first.parentTitle} (${first.parentUrl})`;
+}
+
+export function decodeCaptureProtocolPayload(
+  rawPayload: string | undefined,
+): DecodedCapturePayloadResult {
+  if (!rawPayload) return { kind: "empty" };
+  if (rawPayload.length > MAX_URI_PAYLOAD_CHARS) return { kind: "oversized" };
+  let decoded = rawPayload;
+  try {
+    decoded = decodeURIComponent(rawPayload);
+  } catch {
+    // Already decoded by caller; fall back to rawPayload.
+  }
+  const envelope =
+    parseInboxEnvelope(decoded) ?? parseInboxEnvelope(rawPayload);
+  if (!envelope) return { kind: "invalid" };
+  return {
+    kind: "ok",
+    envelope,
+    firstItemSummary: summarizeFirstInboxItem(envelope),
+  };
+}
+
+/** Narrow hexagonal port for `.ir/inbox` filesystem operations (ISP/DIP). */
+export interface InboxFsPort {
+  exists(path: string): Promise<boolean>;
+  list(path: string): Promise<{ files: string[]; folders: string[] }>;
+  stat?(path: string): Promise<{ size: number } | null>;
+  read(path: string): Promise<string>;
+  remove(path: string): Promise<void>;
+}
+
+export async function consumeInboxFilesWithPort(
+  fs: InboxFsPort,
+  ingest: (envelope: IrInboxEnvelopeV1) => Promise<number>,
+): Promise<{ scannedFiles: number; importedItems: number }> {
+  if (!(await fs.exists(INBOX_DIR_PATH))) {
+    return { scannedFiles: 0, importedItems: 0 };
+  }
+  const listed = await fs.list(INBOX_DIR_PATH);
+  const jsonFiles = listed.files
+    .filter((f) => SAFE_INBOX_FILE_RE.test(f))
+    .sort()
+    .slice(0, MAX_INBOX_FILES_PER_SCAN);
+  if (jsonFiles.length === 0) {
+    return { scannedFiles: 0, importedItems: 0 };
+  }
+  let importedItems = 0;
+  for (const filePath of jsonFiles) {
+    if (typeof fs.stat === "function") {
+      const st = await fs.stat(filePath);
+      if (st && st.size > MAX_ENVELOPE_JSON_CHARS) {
+        continue;
+      }
+    }
+    const raw = await fs.read(filePath);
+    const env = parseInboxEnvelope(raw);
+    if (env) {
+      importedItems += await ingest(env);
+    }
+    await fs.remove(filePath);
+  }
+  return { scannedFiles: jsonFiles.length, importedItems };
 }

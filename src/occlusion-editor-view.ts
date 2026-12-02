@@ -16,8 +16,11 @@ import { ItemView, Notice, Platform, WorkspaceLeaf } from "obsidian";
 import type { NormalizedRect } from "./ir/model";
 import {
   finalizeDraftPolygon,
+  nextOcclusionMode,
   nextRectNumber,
   normalizeDragRect,
+  normalizeOcclusionMode,
+  OCCLUSION_MODES,
   polygonCentroid,
   resolvePolygonVertexTap,
   undoDraftPolygonVertex,
@@ -193,12 +196,7 @@ export class IrOcclusionEditorView extends ItemView {
     }
     if (evt.key === "m" || evt.key === "M") {
       evt.preventDefault();
-      this.mode =
-        this.mode === "hide-all"
-          ? "hide-one"
-          : this.mode === "hide-one"
-            ? "click-reveal"
-            : "hide-all";
+      this.mode = nextOcclusionMode(this.mode);
       this.render();
       return;
     }
@@ -320,17 +318,12 @@ export class IrOcclusionEditorView extends ItemView {
     const modeWrap = toolbar.createDiv({ cls: "ir-occlusion-toolbar-group" });
     modeWrap.createSpan({ text: "Mode" });
     const modeSel = modeWrap.createEl("select", { cls: "dropdown" });
-    modeSel.createEl("option", { value: "hide-all", text: "Hide all, guess one" });
-    modeSel.createEl("option", { value: "hide-one", text: "Hide one, show rest" });
-    modeSel.createEl("option", { value: "click-reveal", text: "Click to reveal (single card)" });
+    for (const { mode, label } of OCCLUSION_MODES) {
+      modeSel.createEl("option", { value: mode, text: label });
+    }
     modeSel.value = this.mode;
     modeSel.addEventListener("change", () => {
-      this.mode =
-        modeSel.value === "hide-one"
-          ? "hide-one"
-          : modeSel.value === "click-reveal"
-            ? "click-reveal"
-            : "hide-all";
+      this.mode = normalizeOcclusionMode(modeSel.value);
       this.render();
     });
 

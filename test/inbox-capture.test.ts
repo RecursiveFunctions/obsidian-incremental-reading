@@ -2,7 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   captureRefToReferenceMetadata,
+  consumeInboxFilesWithPort,
+  decodeCaptureProtocolPayload,
   formatCapturedClozeBody,
+  MAX_ENVELOPE_JSON_CHARS,
   normalizeCaptureUrl,
   parseInboxEnvelope,
   sanitizeCapturedMarkdown,
@@ -190,4 +193,65 @@ test("sanitizeCapturedMarkdown strips active HTML, remote image beacons, and pro
     assert.equal(item.concept, undefined);
     assert.ok(!item.markdown.includes("tracker.example"));
   }
+});
+
+test("decodeCaptureProtocolPayload and consumeInboxFilesWithPort isolate URI and filesystem adapters", async () => {
+  assert.equal(decodeCaptureProtocolPayload(undefined).kind, "empty");
+  assert.equal(decodeCaptureProtocolPayload("x".repeat(40_000)).kind, "oversized");
+  assert.equal(decodeCaptureProtocolPayload("not-json").kind, "invalid");
+
+  const validEnv = JSON.stringify({
+    schemaVersion: 1,
+    id: "cap_port_1",
+    createdAt: 1,
+    items: [
+      {
+        kind: "topic",
+        url: "https://example.com/port",
+        title: "Port Topic",
+        markdown: "Body",
+        priority: 30,
+        reference: { link: "https://example.com/port" },
+      },
+    ],
+  });
+  const decoded = decodeCaptureProtocolPayload(encodeURIComponent(validEnv));
+  assert.equal(decoded.kind, "ok");
+  if (decoded.kind === "ok") {
+    assert.equal(decoded.firstItemSummary, "Port Topic (https://example.com/port)");
+  }
+
+  const removed: string[] = [];
+  const res = await consumeInboxFilesWithPort(
+    {
+      async exists(p) {
+        return p === ".ir/inbox";
+      },
+      async list() {
+        return {
+          files: [
+            ".ir/inbox/cap_1.json",
+            ".ir/inbox/cap_oversized.json",
+            ".ir/inbox/../escape.json",
+          ],
+          folders: [],
+        };
+      },
+      async stat(p) {
+        return p.includes("oversized")
+          ? { size: MAX_ENVELOPE_JSON_CHARS + 1 }
+          : { size: validEnv.length };
+      },
+      async read() {
+        return validEnv;
+      },
+      async remove(p) {
+        removed.push(p);
+      },
+    },
+    async (env) => env.items.length,
+  );
+  assert.equal(res.scannedFiles, 2);
+  assert.equal(res.importedItems, 1);
+  assert.deepEqual(removed, [".ir/inbox/cap_1.json"]);
 });
