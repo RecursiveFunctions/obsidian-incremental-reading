@@ -7,6 +7,7 @@
  */
 
 import { stripRemoteMarkdownImages } from "./html-to-markdown";
+import { parseMediaTimestamp } from "./media";
 import { clampPriority, type ReferenceMetadata } from "./model";
 import { isSafeVaultRelativePath } from "./source-paths";
 
@@ -158,10 +159,11 @@ function normalizeReference(
 ): CaptureReference {
   const rec =
     raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-  const link = normalizeCaptureUrl(rec.link) || fallbackUrl;
+  const link =
+    normalizeCaptureUrl(rec.link ?? rec.url) || fallbackUrl;
   const title = cleanString(rec.title, 500) || fallbackTitle || link;
   const author = cleanString(rec.author, 300);
-  const date = cleanString(rec.date, 100);
+  const date = cleanString(rec.date ?? rec.published, 100);
   const source = cleanString(rec.source, 300);
   return {
     ...(title ? { title } : {}),
@@ -170,6 +172,48 @@ function normalizeReference(
     ...(source ? { source } : {}),
     link,
   };
+}
+
+/**
+ * Postel's Law priority parser: accepts finite numbers or numeric strings
+ * (`"22.5"`, `"22.5%"`) in the `[0, 100]` percentile range.
+ */
+export function parseInboxPriority(raw: unknown): number | undefined {
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    return clampPriority(raw);
+  }
+  if (typeof raw === "string") {
+    const cleaned = raw.trim().replace(/%$/, "").trim();
+    if (/^-?\d+(?:\.\d+)?$/.test(cleaned)) {
+      const n = Number(cleaned);
+      if (Number.isFinite(n)) return clampPriority(n);
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Postel's Law timestamp parser for `createdAt`: accepts epoch ms, epoch
+ * seconds (`1e9..1e11`), or ISO-8601 strings (`"2026-12-01T15:30:00Z"`).
+ */
+export function parseInboxEpochMs(raw: unknown, fallbackMs = Date.now()): number {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+    return raw >= 1e9 && raw < 1e11 ? Math.round(raw * 1000) : Math.round(raw);
+  }
+  if (typeof raw === "string" && raw.trim()) {
+    const trimmed = raw.trim();
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+      const n = Number(trimmed);
+      return n >= 1e9 && n < 1e11 ? Math.round(n * 1000) : Math.round(n);
+    }
+    const parsed = Date.parse(trimmed);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return fallbackMs;
+}
+
+function isSupportedEnvelopeVersion(v: unknown): boolean {
+  return v === 1 || v === "1" || v === "1.0" || v === "1.0.0" || v === "0.1.0";
 }
 
 export function captureRefToReferenceMetadata(
@@ -220,18 +264,15 @@ function parseInboxItem(raw: unknown): IrInboxItem | null {
   const kind = o.kind;
 
   if (kind === "topic") {
-    const url = normalizeCaptureUrl(o.url);
+    const url = normalizeCaptureUrl(o.url ?? o.link);
     if (!url) return null;
     const title = cleanString(o.title, 500) ?? url;
-    const rawMd = cleanString(o.markdown, MAX_MARKDOWN_CHARS);
+    const rawMd = cleanString(o.markdown ?? o.content ?? o.text, MAX_MARKDOWN_CHARS);
     const markdown =
       (rawMd ? sanitizeCapturedMarkdown(rawMd) : "") || `[${title}](${url})`;
-    const priority =
-      typeof o.priority === "number" && Number.isFinite(o.priority)
-        ? clampPriority(o.priority)
-        : 33;
+    const priority = parseInboxPriority(o.priority) ?? 33;
     const concept = cleanConcept(o.concept);
-    const rawFolder = cleanString(o.targetFolder, 300)?.replace(/^\/+|\/+$/g, "");
+    const rawFolder = cleanString(o.targetFolder ?? o.folder, 300)?.replace(/^\/+|\/+$/g, "");
     const targetFolder =
       rawFolder && isSafeVaultRelativePath(rawFolder) ? rawFolder : undefined;
     return {
@@ -247,16 +288,16 @@ function parseInboxItem(raw: unknown): IrInboxItem | null {
   }
 
   if (kind === "extract" || kind === "cloze") {
-    const parentUrl = normalizeCaptureUrl(o.parentUrl);
-    const rawSel = cleanString(o.selectionMarkdown, MAX_MARKDOWN_CHARS);
+    const parentUrl = normalizeCaptureUrl(o.parentUrl ?? o.url ?? o.link);
+    const rawSel = cleanString(
+      o.selectionMarkdown ?? o.selection ?? o.text ?? o.markdown,
+      MAX_MARKDOWN_CHARS,
+    );
     const selectionMarkdown = rawSel ? sanitizeCapturedMarkdown(rawSel) : "";
     if (!parentUrl || !selectionMarkdown) return null;
-    const parentTitle = cleanString(o.parentTitle, 500) ?? parentUrl;
-    const clozeHint = cleanString(o.clozeHint, 200);
-    const priority =
-      typeof o.priority === "number" && Number.isFinite(o.priority)
-        ? clampPriority(o.priority)
-        : undefined;
+    const parentTitle = cleanString(o.parentTitle ?? o.title, 500) ?? parentUrl;
+    const clozeHint = cleanString(o.clozeHint ?? o.hint, 200);
+    const priority = parseInboxPriority(o.priority);
     const concept = cleanConcept(o.concept);
     return {
       kind,
@@ -271,19 +312,16 @@ function parseInboxItem(raw: unknown): IrInboxItem | null {
   }
 
   if (kind === "media-clip") {
-    const url = normalizeCaptureUrl(o.url);
+    const url = normalizeCaptureUrl(o.url ?? o.link);
     if (!url) return null;
-    const startRaw = typeof o.startSec === "number" && Number.isFinite(o.startSec) ? o.startSec : 0;
-    const stopRaw = typeof o.stopSec === "number" && Number.isFinite(o.stopSec) ? o.stopSec : startRaw + 30;
+    const startRaw = parseMediaTimestamp(o.startSec ?? o.start) ?? 0;
+    const stopRaw = parseMediaTimestamp(o.stopSec ?? o.stop) ?? startRaw + 30;
     const startSec = Math.max(0, Math.round(startRaw * 100) / 100);
     const stopSec = Math.max(startSec + 1, Math.round(stopRaw * 100) / 100);
     const title = cleanString(o.title, 500) ?? url;
-    const rawTranscript = cleanString(o.transcript, MAX_MARKDOWN_CHARS);
+    const rawTranscript = cleanString(o.transcript ?? o.text, MAX_MARKDOWN_CHARS);
     const transcript = rawTranscript ? sanitizeCapturedMarkdown(rawTranscript) : undefined;
-    const priority =
-      typeof o.priority === "number" && Number.isFinite(o.priority)
-        ? clampPriority(o.priority)
-        : undefined;
+    const priority = parseInboxPriority(o.priority);
     const concept = cleanConcept(o.concept);
     return {
       kind: "media-clip",
@@ -317,14 +355,13 @@ export function parseInboxEnvelope(rawJson: string): IrInboxEnvelopeV1 | null {
   }
   if (!parsed || typeof parsed !== "object") return null;
   const rec = parsed as Record<string, unknown>;
-  if (rec.schemaVersion !== 1 || !Array.isArray(rec.items)) return null;
+  if (!isSupportedEnvelopeVersion(rec.schemaVersion) || !Array.isArray(rec.items)) {
+    return null;
+  }
   const id =
     cleanString(rec.id, 160)?.replace(/[^a-zA-Z0-9_.-]/g, "_") ??
     `cap_${Date.now()}`;
-  const createdAt =
-    typeof rec.createdAt === "number" && Number.isFinite(rec.createdAt)
-      ? rec.createdAt
-      : Date.now();
+  const createdAt = parseInboxEpochMs(rec.createdAt);
   const items: IrInboxItem[] = [];
   for (const rawItem of rec.items.slice(0, MAX_ENVELOPE_ITEMS)) {
     const item = parseInboxItem(rawItem);

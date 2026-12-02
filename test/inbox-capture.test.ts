@@ -8,9 +8,12 @@ import {
   MAX_ENVELOPE_JSON_CHARS,
   normalizeCaptureUrl,
   parseInboxEnvelope,
+  parseInboxEpochMs,
+  parseInboxPriority,
   sanitizeCapturedMarkdown,
   sanitizeCaptureStem,
 } from "../src/ir/inbox-capture";
+import { readReferenceFromFrontmatterWithSource } from "../src/ir/concepts-references";
 import {
   buildDuplicateIndex,
   findDuplicateTopicOrExtract,
@@ -254,4 +257,67 @@ test("decodeCaptureProtocolPayload and consumeInboxFilesWithPort isolate URI and
   assert.equal(res.scannedFiles, 2);
   assert.equal(res.importedItems, 1);
   assert.deepEqual(removed, [".ir/inbox/cap_1.json"]);
+});
+
+test("semantic interoperability: pipe-delimited ir_ref, string priorities, epoch seconds/ISO-8601, and MM:SS timestamps", () => {
+  // 1. Obsidian Web Clipper template writes ir_ref as "Title | Author | Date | URL"
+  const clipperFm = {
+    "ir-type": "topic",
+    "ir-priority": 33,
+    ir_ref: "Attention Is All You Need | Vaswani et al. | 2017-06-12 | https://arxiv.org/abs/1706.03762",
+  };
+  const parsedRef = readReferenceFromFrontmatterWithSource(clipperFm);
+  assert.equal(parsedRef.explicit, true);
+  assert.deepEqual(parsedRef.ref, {
+    title: "Attention Is All You Need",
+    author: "Vaswani et al.",
+    date: "2017-06-12",
+    link: "https://arxiv.org/abs/1706.03762",
+  });
+
+  // Duplicate index also matches pipe-delimited ir_ref URLs
+  const dupIdx = buildDuplicateIndex({
+    notes: [{ path: "Reading/Attention.md", frontmatter: clipperFm }],
+  });
+  assert.equal(
+    findDuplicateTopicOrExtract(dupIdx, { url: "https://arxiv.org/abs/1706.03762#sec1" })?.notePath,
+    "Reading/Attention.md",
+  );
+
+  // 2. Postel's Law units & aliases on inbox envelopes
+  assert.equal(parseInboxPriority("22.5%"), 22.5);
+  assert.equal(parseInboxEpochMs(1_795_000_000), 1_795_000_000_000);
+  assert.equal(parseInboxEpochMs("2026-12-01T00:00:00.000Z"), Date.parse("2026-12-01T00:00:00.000Z"));
+
+  const env = parseInboxEnvelope(
+    JSON.stringify({
+      schemaVersion: "0.1.0",
+      id: "cap_interop",
+      createdAt: "2026-12-01T00:00:00.000Z",
+      items: [
+        {
+          kind: "media-clip",
+          link: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+          title: "Lecture",
+          start: "06:50",
+          stop: "07:25",
+          priority: "18.5%",
+          reference: {
+            title: "Lecture",
+            published: "2026-11-30",
+            url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+          },
+        },
+      ],
+    }),
+  );
+  assert.ok(env);
+  const clip = env.items[0]!;
+  assert.equal(clip.kind, "media-clip");
+  if (clip.kind === "media-clip") {
+    assert.equal(clip.startSec, 410);
+    assert.equal(clip.stopSec, 445);
+    assert.equal(clip.priority, 18.5);
+    assert.equal(clip.reference.date, "2026-11-30");
+  }
 });

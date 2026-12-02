@@ -288,8 +288,31 @@ export function writeConceptToFrontmatter(
 
 export interface FrontmatterReferenceRead {
   ref: ReferenceMetadata | null;
-  /** True when the value came from an explicit `ir_ref`/`ir-ref` object. */
+  /** True when the value came from an explicit `ir_ref`/`ir-ref` object or pipe-delimited string. */
   explicit: boolean;
+}
+
+/**
+ * Parses Obsidian Web Clipper's flat pipe-delimited `ir_ref` string format:
+ * `"Title | Author | Date | URL"` (or a bare URL string).
+ */
+export function parsePipeReferenceString(raw: string): ReferenceMetadata | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (!trimmed.includes("|")) {
+    return /^(?:[a-z][a-z0-9+.-]*:\/\/|www\.)/i.test(trimmed)
+      ? normalizeReference({ link: trimmed })
+      : normalizeReference({ title: trimmed });
+  }
+  const parts = trimmed.split("|").map((p) => p.trim());
+  const [title, author, date, link, source] = parts;
+  return normalizeReference({
+    ...(title ? { title } : {}),
+    ...(author ? { author } : {}),
+    ...(date ? { date } : {}),
+    ...(link ? { link } : {}),
+    ...(source ? { source } : {}),
+  });
 }
 
 export function readReferenceFromFrontmatterWithSource(
@@ -297,15 +320,33 @@ export function readReferenceFromFrontmatterWithSource(
 ): FrontmatterReferenceRead {
   if (!fm) return { ref: null, explicit: false };
   const explicit = fm.ir_ref ?? fm["ir-ref"];
+  if (typeof explicit === "string" && explicit.trim().length > 0) {
+    return {
+      ref: parsePipeReferenceString(explicit),
+      explicit: true,
+    };
+  }
   if (explicit && typeof explicit === "object" && !Array.isArray(explicit)) {
     const rec = explicit as Record<string, unknown>;
+    const linkVal =
+      typeof rec.link === "string"
+        ? rec.link
+        : typeof rec.url === "string"
+          ? rec.url
+          : undefined;
+    const dateVal =
+      typeof rec.date === "string" || typeof rec.date === "number"
+        ? String(rec.date)
+        : typeof rec.published === "string" || typeof rec.published === "number"
+          ? String(rec.published)
+          : undefined;
     return {
       ref: normalizeReference({
         title: typeof rec.title === "string" ? rec.title : undefined,
         author: typeof rec.author === "string" ? rec.author : undefined,
-        date: typeof rec.date === "string" || typeof rec.date === "number" ? String(rec.date) : undefined,
+        date: dateVal,
         source: typeof rec.source === "string" ? rec.source : undefined,
-        link: typeof rec.link === "string" ? rec.link : undefined,
+        link: linkVal,
         email: typeof rec.email === "string" ? rec.email : undefined,
         comment: typeof rec.comment === "string" ? rec.comment : undefined,
       }),

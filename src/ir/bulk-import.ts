@@ -148,6 +148,7 @@ function extractBody(text: string, titleHint?: string): string {
  * - ir-due: input.now
  */
 import { computeTopicAFactorFromTextLength } from "../sm18-ir-mechanics";
+import { readReferenceFromFrontmatter } from "./concepts-references";
 import { stripFrontmatter } from "./frontmatter-body";
 
 function createFrontmatter(defaultPriority: number, now: number, bodyLen: number): Record<string, unknown> {
@@ -279,11 +280,8 @@ export function buildDuplicateIndex(input: {
     for (const note of input.notes) {
       const fm = note.frontmatter;
       if (fm) {
-        const irRef =
-          fm.ir_ref && typeof fm.ir_ref === "object"
-            ? (fm.ir_ref as Record<string, unknown>)
-            : undefined;
-        const candidateUrls = [fm.url, fm.source, irRef?.link];
+        const parsedRef = readReferenceFromFrontmatter(fm);
+        const candidateUrls = [fm.url, fm.source, parsedRef?.link];
         for (const rawUrl of candidateUrls) {
           if (typeof rawUrl !== "string") continue;
           const norm = normalizeUrlForDedupe(rawUrl);
