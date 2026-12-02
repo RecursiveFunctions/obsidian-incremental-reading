@@ -3,7 +3,7 @@ main.js
 *.js.map
 
 # Dependencies
-node_modules/
+node_modules
 package-lock.json.bak
 
 # Obsidian plugin data (when testing inside a vault)
