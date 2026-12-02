@@ -5926,6 +5926,12 @@ export class IrReviewView extends ItemView {
       }
     }
     if (!live && held.length === 0) {
+      if (renderedText.trim()) {
+        console.warn(
+          "Incremental Reading: unmapped review selection:",
+          JSON.stringify(renderedText.slice(0, 200)),
+        );
+      }
       new Notice(
         renderedText.trim()
           ? "Incremental Reading: could not map that selection to the source text. Select a little more or less and try again."

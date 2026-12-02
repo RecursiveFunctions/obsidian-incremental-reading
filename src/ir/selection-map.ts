@@ -5,6 +5,7 @@
 import {
   fuzzyLocateInBody,
   normalizedOccurrencesBefore,
+  normalizeNeedle,
 } from "./fuzzy-text";
 
 /** Shown when a preview selection cannot be mapped onto source markdown. */
@@ -470,7 +471,66 @@ export function mapRenderedSelectionToRaw(
     // the body and ignores `nth`. Keep `locateTextInBody` as fallback for
     // tiny (<2 char) or symbol-heavy needles that normalization drops.
     const nth = normalizedOccurrencesBefore(rendered, rOff.start, slice);
-    return fuzzyLocateInBody(raw, slice, nth) ?? locateTextInBody(raw, slice);
+    const located =
+      fuzzyLocateInBody(raw, slice, nth) ?? locateTextInBody(raw, slice);
+    if (located) return located;
+    // Multi-line selections across formatted list items: the whole-slice
+    // needle carries every item's markdown, so one inline bold/link/code
+    // breaks exact, fuzzy (the normalizer keeps the `-` list markers that
+    // rendered text never shows), and line-bridging (the first/last raw
+    // lines are not literal substrings). Locate the first and last lines
+    // individually instead — a single item's text normalizes cleanly
+    // against raw because markers and indent sit before it, outside the
+    // line — occurrence-counted from the rendered side, and adopt the
+    // span between the two hits.
+    if (slice.includes("\n")) {
+      const lines = slice.split("\n").map((l) => l.trim()).filter((l) => l.length > 0);
+      if (lines.length >= 2) {
+        const firstLine = lines[0]!;
+        const lastLine = lines[lines.length - 1]!;
+        const head =
+          fuzzyLocateInBody(raw, firstLine, normalizedOccurrencesBefore(rendered, rOff.start, firstLine)) ??
+          locateTextInBody(raw, firstLine);
+        const tail =
+          fuzzyLocateInBody(
+            raw,
+            lastLine,
+            normalizedOccurrencesBefore(rendered, Math.max(rOff.start, rOff.end - lastLine.length), lastLine),
+          ) ?? locateTextInBody(raw, lastLine);
+        if (head && tail && tail.end > head.start) {
+          return {
+            start: head.start,
+            end: tail.end,
+            text: raw.slice(head.start, tail.end),
+          };
+        }
+      }
+    }
+    // Last resort: every strategy above searches for the selected slice as
+    // a whole, so a short, repeated, or symbol-heavy slice fails all three
+    // even when the surrounding visible text is plenty unique. Map each
+    // caret with `mapRenderedCaretToRaw` — it locates a wider unique window
+    // around the caret and aligns it back to raw — and adopt the span the
+    // two carets enclose. That is "select a little more or less" done for
+    // the user. The normalized-equality guard rejects spans where the two
+    // carets landed on different occurrences and would invent a span that
+    // does not match what is on screen.
+    const caretStart = mapRenderedCaretToRaw(raw, rendered, rOff.start);
+    const caretEnd = mapRenderedCaretToRaw(raw, rendered, rOff.end);
+    if (
+      caretStart !== null &&
+      caretEnd !== null &&
+      caretEnd > caretStart &&
+      normalizeNeedle(raw.slice(caretStart, caretEnd)) ===
+        normalizeNeedle(slice)
+    ) {
+      return {
+        start: caretStart,
+        end: caretEnd,
+        text: raw.slice(caretStart, caretEnd),
+      };
+    }
+    return null;
   })();
   if (!hit) return null;
 

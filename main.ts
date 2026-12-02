@@ -2791,6 +2791,10 @@ export default class IncrementalReadingPlugin extends Plugin {
               };
         })();
       if (!mapped && held.length === 0) {
+        console.warn(
+          "Incremental Reading: unmapped reading-mode selection:",
+          JSON.stringify(range.toString().slice(0, 200)),
+        );
         new Notice(
           "Incremental Reading: could not map that selection to the note text. Select a little more or less and try again.",
         );
