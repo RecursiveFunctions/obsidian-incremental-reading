@@ -187,7 +187,6 @@ New vaults use the SuperMemo 20 item scheduler by default, and existing vaults k
 Built to work offline. Full threat model, verification commands and reproducible-build instructions: [`SECURITY.md`](SECURITY.md).
 - **No network calls.** There is no `fetch`, `requestUrl`, `XMLHttpRequest`, or `WebSocket` anywhere in the source, and the build fails if one ever appears in the compiled `main.js`.
 - **No telemetry**, which follows from the above.
-- **One runtime dependency**, [ts-fsrs](https://github.com/open-spaced-repetition/ts-fsrs), pinned to an exact version with a committed lockfile.
 
 ## Roadmap
 
@@ -195,7 +194,7 @@ Shipped: topics with length-based SM20 A-Factors, video & audio topics and times
 
 PDF support covers text-layer PDFs. Scanned PDFs with no text layer cannot be extracted, and cloze is markdown-only: extract from the PDF first, then cloze the extract.
 
-Planned, in order (full details in [`docs/FUTURE-PLANS.md`](docs/FUTURE-PLANS.md)):
+Planned (full details in [`docs/FUTURE-PLANS.md`](docs/FUTURE-PLANS.md)):
 
 - [x] **Rich-content collection import & duplicate-source guards:** Full HTML and image component decoding, automatic Q&A/cloze synthesis from display flags, extract-vs-topic provenance detection, read-point caret/scroll bookmark recovery, and URL/source deduplication on import.
 - [x] **Final Drill, semantic review passes & dynamic Neural Review:** End-of-session Final Drill stage for lapsed items, branch/subset/search review passes, safe Advance / Add-to-outstanding tools, and incremental spreading-activation expansion in Neural Review (`Alt+N`).
@@ -264,4 +263,4 @@ Open an issue before sending a PR for a new feature. The plugin stays close to S
 
 ## License
 
-[MIT](LICENSE). Every feature is free. There is no paid tier, no telemetry, and no server. There is no future version where the core is gated.
+[MIT](LICENSE). Every feature is free.
