@@ -4,6 +4,7 @@ import {
   applyInheritedFrontmatter,
   createCloze,
   createExtract,
+  generatedNoteBaseFolder,
   getIrType,
   getPriority,
   inheritableFrontmatter,
@@ -300,4 +301,32 @@ test("dismiss is reversible and lossless; non-IR is refused", async () => {
 
   const plain = app.seed("P.md");
   assert.equal(await setDismissed(app.asApp(), plain as any, true), false);
+});
+
+test("generatedNoteBaseFolder: configured folder wins over beside-source", () => {
+  assert.equal(generatedNoteBaseFolder("Extracts", "Papers"), "Extracts");
+  assert.equal(generatedNoteBaseFolder("  Extracts  ", "Papers"), "Extracts");
+  assert.equal(generatedNoteBaseFolder("a/b/c", "Papers"), "a/b/c");
+});
+
+test("generatedNoteBaseFolder: empty means beside the source, not the vault root", () => {
+  // Regression: promotion put generated notes at the vault root when the
+  // folder was empty, while createChildNote and occlusionFromImageFile both
+  // place them beside the source.
+  assert.equal(generatedNoteBaseFolder("", "Papers"), "Papers");
+  assert.equal(generatedNoteBaseFolder("", "Papers/Chapter"), "Papers/Chapter");
+});
+
+test("generatedNoteBaseFolder: root source and no source both mean root", async () => {
+  assert.equal(generatedNoteBaseFolder("", "/"), "");
+  assert.equal(generatedNoteBaseFolder("", ""), "");
+  assert.equal(generatedNoteBaseFolder("", null), "");
+  assert.equal(generatedNoteBaseFolder("", undefined), "");
+});
+
+test("generatedNoteBaseFolder: a traversal folder falls back to the source", () => {
+  assert.equal(generatedNoteBaseFolder("../escape", "Papers"), "Papers");
+  assert.equal(generatedNoteBaseFolder("../escape", ""), "");
+  // A leading slash is normalization, not an escape: "/abs" is vault-relative.
+  assert.equal(generatedNoteBaseFolder("/abs", "Papers"), "abs");
 });

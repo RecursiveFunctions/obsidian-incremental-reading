@@ -61,6 +61,7 @@ import {
   createClozeFromText,
   createExtract,
   createIrItemChildNote,
+  generatedNoteBaseFolder,
   getIrType,
   getPriority,
   inheritableFrontmatter,
@@ -6556,8 +6557,20 @@ export default class IncrementalReadingPlugin extends Plugin {
    * two extracts with the same opening text don't collide. Lands inside
    * `extractFolder` if configured.
    */
+  /**
+   * Path for a promoted extract's own note.
+   *
+   * The folder rule is the one `createChildNote` and `occlusionFromImageFile`
+   * use: the configured extract folder, or beside the extract's source when
+   * that is empty. Falling to the vault root instead left promoted notes
+   * scattered at the top level while every other generated note sat next to
+   * what it came from — and the settings screen promises beside-source.
+   */
   private promoteOrphanPath(el: IrElement): string {
-    const folder = this.settings.extractFolder.trim().replace(/^\/+|\/+$/g, "");
+    const folder = generatedNoteBaseFolder(
+      this.settings.extractFolder,
+      this.sourceParentPath(el),
+    );
     const firstLine = (el.text ?? "").split("\n")[0] ?? "";
     const safe = firstLine
       .replace(/[\\/:*?"<>|#^[\]]/g, " ")
@@ -6567,6 +6580,15 @@ export default class IncrementalReadingPlugin extends Plugin {
     const tag = el.id.slice(0, 8);
     const stem = safe ? `${safe} (${tag})` : `orphan-${tag}`;
     return folder ? `${folder}/${stem}.md` : `${stem}.md`;
+  }
+
+  /** Vault-relative folder holding an element's source, when it can be found. */
+  private sourceParentPath(el: IrElement): string | null {
+    const src = el.anchor?.sourcePath;
+    if (!src) return null;
+    const file = this.app.vault.getAbstractFileByPath(src);
+    if (file instanceof TFile) return file.parent?.path ?? null;
+    return null;
   }
 
   /**

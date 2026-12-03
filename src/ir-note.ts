@@ -46,6 +46,28 @@ export function normalizePath(p: string): string {
     .trim();
 }
 
+/**
+ * Folder a generated note lives in.
+ *
+ * The configured extract folder wins. When it is empty the note goes beside
+ * its source, which is what `createChildNote` and `occlusionFromImageFile`
+ * already do; promotion was the one caller that dropped to the vault root
+ * instead. A source that is itself at the vault root, or that cannot be
+ * resolved at all, legitimately yields "" — there is no parent to sit beside.
+ * An unsafe configured path never wins; it falls back to the source.
+ */
+export function generatedNoteBaseFolder(
+  configuredFolder: string,
+  sourceParentPath?: string | null,
+): string {
+  const configured = normalizePath(configuredFolder);
+  const base =
+    configured && isSafeVaultRelativePath(configured)
+      ? configured
+      : (sourceParentPath ?? "");
+  return base && isSafeVaultRelativePath(base) ? base : "";
+}
+
 /** First unused `<folder>/<stem>.md` path, appending " 2", " 3", ... if taken. */
 export function uniqueMarkdownNotePath(app: App, folder: string, stem: string): string {
   const dir = folder ? `${folder}/` : "";
@@ -259,10 +281,10 @@ async function createChildNote(
   }
 
   const sourceFm = app.metadataCache.getFileCache(source)?.frontmatter;
-  const configured = settings.extractFolder.trim();
-  const baseFolder = configured
-    ? normalizePath(configured)
-    : (source.parent?.path ?? "");
+  const baseFolder = generatedNoteBaseFolder(
+    settings.extractFolder,
+    source.parent?.path,
+  );
   const parentPriority = getPriority(app, source, settings.defaultPriority);
   const routed = resolveChildConceptRouting(
     sourceFm,
