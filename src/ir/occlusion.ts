@@ -96,8 +96,13 @@ export function pointInPolygon(
   return inside;
 }
 
+const MAX_OCCLUSION_JSON_CHARS = 1024 * 1024;
+
 /** Parse the JSON payload of one block. Null on any structural problem. */
 export function parseOcclusionJson(json: string): OcclusionSpec | null {
+  if (typeof json !== "string" || json.length > MAX_OCCLUSION_JSON_CHARS) {
+    return null;
+  }
   let obj: unknown;
   try {
     obj = JSON.parse(json);
@@ -112,7 +117,8 @@ export function parseOcclusionJson(json: string): OcclusionSpec | null {
   const mode: OcclusionMode = normalizeOcclusionMode(o.mode);
   const rects: OcclusionRect[] = [];
   if (Array.isArray(o.rects)) {
-    for (const r of o.rects.slice(0, MAX_OCCLUSION_SHAPES)) {
+    for (const r of o.rects) {
+      if (rects.length >= MAX_OCCLUSION_SHAPES) break;
       if (!r || typeof r !== "object") continue;
       const rr = r as Record<string, unknown>;
       const x = clamp01(rr.x);
@@ -124,7 +130,7 @@ export function parseOcclusionJson(json: string): OcclusionSpec | null {
       if (!Number.isFinite(n) || n < 1) continue;
       const rect: OcclusionRect = { n, x, y, w, h };
       if (typeof rr.label === "string" && rr.label.trim()) {
-        rect.label = rr.label.trim();
+        rect.label = rr.label.trim().slice(0, 500);
       }
       rects.push(rect);
     }
@@ -132,7 +138,8 @@ export function parseOcclusionJson(json: string): OcclusionSpec | null {
 
   const polygons: OcclusionPolygon[] = [];
   if (Array.isArray(o.polygons)) {
-    for (const p of o.polygons.slice(0, MAX_OCCLUSION_SHAPES)) {
+    for (const p of o.polygons) {
+      if (rects.length + polygons.length >= MAX_OCCLUSION_SHAPES) break;
       if (!p || typeof p !== "object") continue;
       const pp = p as Record<string, unknown>;
       const n = typeof pp.n === "number" ? Math.floor(pp.n) : NaN;
@@ -147,7 +154,7 @@ export function parseOcclusionJson(json: string): OcclusionSpec | null {
       if (pts.length < 3) continue;
       const poly: OcclusionPolygon = { n, points: pts };
       if (typeof pp.label === "string" && pp.label.trim()) {
-        poly.label = pp.label.trim();
+        poly.label = pp.label.trim().slice(0, 500);
       }
       polygons.push(poly);
     }

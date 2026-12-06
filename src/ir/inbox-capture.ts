@@ -82,7 +82,7 @@ export const MAX_ENVELOPE_JSON_CHARS = 4 * 1024 * 1024;
 export const MAX_URI_PAYLOAD_CHARS = 32_768;
 export const MAX_INBOX_FILES_PER_SCAN = 50;
 export const INBOX_DIR_PATH = ".ir/inbox";
-export const SAFE_INBOX_FILE_RE = /^\.ir\/inbox\/[a-zA-Z0-9_.-]+\.json$/;
+export const SAFE_INBOX_FILE_RE = /^\.ir\/inbox\/cap_[a-zA-Z0-9_.-]+\.json$/;
 const FORBIDDEN_CONCEPT_NAMES = new Set(["__proto__", "constructor", "prototype"]);
 
 /**
@@ -152,6 +152,18 @@ function cleanString(v: unknown, maxLen = 2_000): string | undefined {
   return trimmed ? trimmed.slice(0, maxLen) : undefined;
 }
 
+function sanitizeCaptureInlineText(v: unknown, maxLen = 500): string | undefined {
+  const raw = cleanString(v, maxLen * 2);
+  if (!raw) return undefined;
+  const scrubbed = sanitizeCapturedMarkdown(raw)
+    .replace(/[\r\n]+/g, " ")
+    .replace(/[\[\]]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLen);
+  return scrubbed || undefined;
+}
+
 function normalizeReference(
   raw: unknown,
   fallbackUrl: string,
@@ -159,12 +171,13 @@ function normalizeReference(
 ): CaptureReference {
   const rec =
     raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-  const link =
-    normalizeCaptureUrl(rec.link ?? rec.url) || fallbackUrl;
-  const title = cleanString(rec.title, 500) || fallbackTitle || link;
-  const author = cleanString(rec.author, 300);
-  const date = cleanString(rec.date ?? rec.published, 100);
-  const source = cleanString(rec.source, 300);
+  const link = (
+    normalizeCaptureUrl(rec.link ?? rec.url) || fallbackUrl
+  ).slice(0, 2_048);
+  const title = sanitizeCaptureInlineText(rec.title, 500) || fallbackTitle || link;
+  const author = sanitizeCaptureInlineText(rec.author, 300);
+  const date = sanitizeCaptureInlineText(rec.date ?? rec.published, 100);
+  const source = sanitizeCaptureInlineText(rec.source, 300);
   return {
     ...(title ? { title } : {}),
     ...(author ? { author } : {}),
@@ -242,12 +255,12 @@ export function formatCapturedClozeBody(
   selectionMarkdown: string,
   clozeHint?: string,
 ): string {
-  const trimmed = selectionMarkdown.replace(/\0/g, "").trim();
+  const trimmed = sanitizeCapturedMarkdown(selectionMarkdown);
   if (!trimmed) return "";
   if (/\{\{c\d+::/.test(trimmed)) return trimmed;
   const safeAnswer = trimmed.replace(/\}\}/g, "} }");
   const safeHint = clozeHint
-    ? clozeHint.replace(/\0/g, "").replace(/\}\}/g, "").trim()
+    ? (sanitizeCaptureInlineText(clozeHint, 200) ?? "").replace(/\}\}/g, "").replace(/::/g, ":")
     : "";
   return safeHint ? `{{c1::${safeAnswer}::${safeHint}}}` : `{{c1::${safeAnswer}}}`;
 }
@@ -266,7 +279,7 @@ function parseInboxItem(raw: unknown): IrInboxItem | null {
   if (kind === "topic") {
     const url = normalizeCaptureUrl(o.url ?? o.link);
     if (!url) return null;
-    const title = cleanString(o.title, 500) ?? url;
+    const title = sanitizeCaptureInlineText(o.title, 500) ?? url;
     const rawMd = cleanString(o.markdown ?? o.content ?? o.text, MAX_MARKDOWN_CHARS);
     const markdown =
       (rawMd ? sanitizeCapturedMarkdown(rawMd) : "") || `[${title}](${url})`;
@@ -295,8 +308,8 @@ function parseInboxItem(raw: unknown): IrInboxItem | null {
     );
     const selectionMarkdown = rawSel ? sanitizeCapturedMarkdown(rawSel) : "";
     if (!parentUrl || !selectionMarkdown) return null;
-    const parentTitle = cleanString(o.parentTitle ?? o.title, 500) ?? parentUrl;
-    const clozeHint = cleanString(o.clozeHint ?? o.hint, 200);
+    const parentTitle = sanitizeCaptureInlineText(o.parentTitle ?? o.title, 500) ?? parentUrl;
+    const clozeHint = sanitizeCaptureInlineText(o.clozeHint ?? o.hint, 200)?.replace(/\}\}/g, "");
     const priority = parseInboxPriority(o.priority);
     const concept = cleanConcept(o.concept);
     return {
@@ -318,7 +331,7 @@ function parseInboxItem(raw: unknown): IrInboxItem | null {
     const stopRaw = parseMediaTimestamp(o.stopSec ?? o.stop) ?? startRaw + 30;
     const startSec = Math.max(0, Math.round(startRaw * 100) / 100);
     const stopSec = Math.max(startSec + 1, Math.round(stopRaw * 100) / 100);
-    const title = cleanString(o.title, 500) ?? url;
+    const title = sanitizeCaptureInlineText(o.title, 500) ?? url;
     const rawTranscript = cleanString(o.transcript ?? o.text, MAX_MARKDOWN_CHARS);
     const transcript = rawTranscript ? sanitizeCapturedMarkdown(rawTranscript) : undefined;
     const priority = parseInboxPriority(o.priority);

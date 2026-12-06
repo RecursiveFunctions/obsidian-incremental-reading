@@ -82,6 +82,7 @@ export function firstXmlTagText(xml: string, localTagName: string): string {
   const m = xml.match(re);
   if (!m) return "";
   return decodeHtmlEntities(m[1]!.replace(/<[^>]+>/g, " "))
+    .replace(/</g, "&lt;")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -158,6 +159,7 @@ export function parseNavToc(navHtml: string, navDir: string): Map<string, string
   while ((m = linkRe.exec(scope)) !== null) {
     const href = readXmlAttr(m[1]!, "href");
     const label = decodeHtmlEntities(m[2]!.replace(/<[^>]+>/g, " "))
+      .replace(/</g, "&lt;")
       .replace(/\s+/g, " ")
       .trim();
     if (!href || !label) continue;

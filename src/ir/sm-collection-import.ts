@@ -51,7 +51,7 @@ const BINARY_IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|bmp|avif)$/i;
 const BINARY_MEDIA_EXT_RE = /\.(?:mp3|m4a|wav|ogg|flac|mp4|webm|mkv|mov)$/i;
 const TEXT_BACKING_EXT_RE = /\.(?:x?html?|htm|txt)$/i;
 const HTML_MARKUP_SNIFF_RE =
-  /<\/?(?:html|head|body|div|span|p|br|hr|h[1-6]|b|i|u|s|em|strong|font|a|img|ul|ol|li|dl|dt|dd|table|thead|tbody|tr|th|td|blockquote|pre|code|sup|sub|center|small|big)\b[^>]*>/i;
+  /<\/?(?:html|head|body|div|span|p|br|hr|h[1-6]|b|i|u|s|em|strong|font|a|img|ul|ol|li|dl|dt|dd|table|thead|tbody|tr|th|td|blockquote|pre|code|sup|sub|center|small|big|script|style|noscript|iframe|object|embed|applet|svg|math|form|meta|link|base|video|audio|source|details|mark)\b[^>]*>/i;
 
 export const SM_REGISTRY_KINDS = [
   "comment",
@@ -805,10 +805,9 @@ export async function planSmCollectionImport(
     }
     if (!rawText) return "";
     const isHtmlBacking = Boolean(backingFileUsed && /\.x?html?$/i.test(backingFileUsed));
-    const isPlainTxtBacking = Boolean(backingFileUsed && /\.txt$/i.test(backingFileUsed));
-    return forceHtml || isHtmlBacking || (!isPlainTxtBacking && HTML_MARKUP_SNIFF_RE.test(rawText))
+    return forceHtml || isHtmlBacking || HTML_MARKUP_SNIFF_RE.test(rawText)
       ? await convertSmHtml(rawText, smId, backingFileUsed)
-      : stripRemoteMarkdownImages(rawText).trim();
+      : stripRemoteMarkdownImages(rawText.replace(/\0/g, "")).trim();
   };
 
   const stats = {
@@ -919,7 +918,13 @@ export async function planSmCollectionImport(
       if (md) textParts.push({ text: md, displayAt: 0xff });
     }
 
-    const titleText = textReg.get(rec.text_registry_member)?.text?.trim() || `SM Element ${smId}`;
+    const rawTitleText = textReg.get(rec.text_registry_member)?.text?.trim() || "";
+    const titleText =
+      (rawTitleText
+        ? HTML_MARKUP_SNIFF_RE.test(rawTitleText)
+          ? await convertSmHtml(rawTitleText, smId)
+          : stripRemoteMarkdownImages(rawTitleText.replace(/\0/g, "")).trim()
+        : "") || `SM Element ${smId}`;
     let bodyText =
       irType === "item"
         ? synthesizeItemClozeText(textParts)

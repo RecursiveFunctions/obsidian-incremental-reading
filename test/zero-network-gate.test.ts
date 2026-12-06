@@ -42,6 +42,7 @@ test("gate fails on every banned network token", () => {
     "new Image(3)",
     "importScripts(u)",
     "new RTCPeerConnection()",
+    "RTCDataChannel",
     '"https://example.com"',
     '"http://example.com"',
   ];

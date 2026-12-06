@@ -195,7 +195,12 @@ export function htmlToMarkdown(
       const text = decodeHtmlEntities(rawCode.replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, ""))
         .replace(/\r\n/g, "\n")
         .replace(/^\n+|\n+$/g, "");
-      return stashCode(`\n\n\`\`\`${lang}\n${text}\n\`\`\`\n\n`);
+      let maxRun = 2;
+      for (const run of text.match(/`+/g) ?? []) {
+        maxRun = Math.max(maxRun, run.length);
+      }
+      const fence = "`".repeat(maxRun + 1);
+      return stashCode(`\n\n${fence}${lang}\n${text}\n${fence}\n\n`);
     },
   );
 
