@@ -6,7 +6,7 @@
 
 > [!IMPORTANT]
 > **Zero network calls**
-> `npm run build` ends with [`scripts/check-zero-network.mjs`](scripts/check-zero-network.mjs) to enforce this claim. It scans the shipped `main.js` for network APIs (`fetch`, `XMLHttpRequest`, `WebSocket`, `requestUrl`, `sendBeacon`, `EventSource`, `new Image(`, `RTCPeerConnection`, `RTCDataChannel`) and any URL the plugin didn't earn an exception for. It also scans transitive dependencies. The build fails if this script finds a violation.
+> `npm run build` ends with [`scripts/check-zero-network.mjs`](scripts/check-zero-network.mjs) to enforce this claim. It scans the shipped `main.js` for all ten browser/worker network APIs (`fetch(`, `XMLHttpRequest`, `WebSocket`, `requestUrl`, `sendBeacon`, `EventSource`, `new Image(`, `importScripts(`, `RTCPeerConnection`, `RTCDataChannel`) and any raw `http://` or `https://` URL literal the plugin did not earn an exception for. It also scans transitive dependencies. The build fails if this script finds a violation.
 
 ---
 
@@ -38,7 +38,7 @@ flowchart LR
 | Surface | What happens locally | Network traffic from plugin |
 | :--- | :--- | :--- |
 | **Vault notes & `.ir/` schedules** | Read and written inside your vault folder. Path checks reject `../` or absolute paths outside the vault. | None. |
-| **Imports & browser clips** | EPUB, HTML, SuperMemo, `.ir/inbox/` files, and `obsidian://ir-capture` links (behind a confirmation prompt) strip `<script>`, `<iframe>`, raw HTML, and remote tracking images locally. | None. |
+| **Imports, clipboard & browser clips** | EPUB, HTML, SuperMemo, clipboard imports, mobile quick captures, `.ir/inbox/cap_*.json` files, and `obsidian://ir-capture` links (behind a confirmation prompt) strip `<script>`, `<iframe>`, raw HTML, and remote tracking images locally. | None. |
 | **External media links** | Notes pointing to remote video/audio streams stay idle until you explicitly click approve on that card. | None from `main.js`. |
 | **Error ring & Debug logging** | Session errors (and extra activity when **Debug logging** is enabled in Settings, off by default) sit in a 500-entry memory buffer and clear when Obsidian closes. Never written to disk. | None. |
 | **Report a bug button** | Copies versions, settings, and sanitized activity (no note text, tokens scrubbed) to your clipboard and opens the GitHub new-issue form in your browser. | User decides what to submit. |
@@ -50,6 +50,7 @@ flowchart LR
 | Check | Command | Expected output |
 | :--- | :--- | :--- |
 | **No network APIs in your installed copy** | `grep -cE 'fetch\(|XMLHttpRequest|WebSocket|requestUrl|sendBeacon|EventSource|new Image\(|importScripts\(|RTCPeerConnection|RTCDataChannel' .obsidian/plugins/incremental-reading/main.js` | `0` |
+| **No unallowlisted `http://` or `https://` URLs** | `node scripts/check-zero-network.mjs .obsidian/plugins/incremental-reading/main.js` | `zero-network gate: clean (12 tokens checked, 0 hits in main.js)` |
 | **Reproducible release bundle** | `git checkout <tag> && npm ci && npm run build && sha256sum main.js` | Matches the `main.js` asset attached to that GitHub Release (`esbuild` output is deterministic across Node 20+). |
 
 ---
