@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildBundleBody, bundleTextSpans } from "../src/ir/bundle";
+import { buildBundleBody, bundleTextLength, bundleTextSpans } from "../src/ir/bundle";
 import type { HeldSelection } from "../src/ir/multi-select";
 
 const text = (t: string, start: number, end: number): HeldSelection => ({
@@ -74,6 +74,16 @@ test("bundleTextSpans returns only body text spans, in order", () => {
     { start: 0, end: 1 },
     { start: 5, end: 6 },
   ]);
+});
+
+test("bundleTextLength counts text spans only, including a merged live span", () => {
+  assert.equal(bundleTextLength([]), 0);
+  assert.equal(bundleTextLength([text("abc", 0, 3)]), 3);
+  assert.equal(bundleTextLength([text("abc", 0, 3), region(), image("![[pic.png]]")]), 3);
+  assert.equal(bundleTextLength([text("abc", 0, 3), pdfItem("de")]), 5);
+  // The live selection merged on commit is part of the extract body, so it
+  // must count toward the length that drives priority and scheduling.
+  assert.equal(bundleTextLength([text("abc", 0, 3), text("de", 4, 6)]), 5);
 });
 
 test("buildBundleBody applies the separator only between text items", () => {

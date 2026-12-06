@@ -65,3 +65,19 @@ export function bundleTextSpans(
     .filter((item): item is BodyHeldSelection => item.kind === "body")
     .map((item) => ({ start: item.start, end: item.end }));
 }
+
+/**
+ * Text carried by the bundle, for extract priority and scheduling.
+ *
+ * The list is the same one the body was built from — `commitCartInner` merges
+ * the live selection into `items` before `buildBundleBody`, so counting only
+ * the held spans would schedule a live-inclusive extract as if the live span
+ * were not there.
+ */
+export function bundleTextLength(items: ReadonlyArray<HeldSelection>): number {
+  return items.reduce(
+    (n, item) =>
+      n + (item.kind === "body" || item.kind === "pdf" ? item.text.length : 0),
+    0,
+  );
+}

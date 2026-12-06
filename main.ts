@@ -3025,7 +3025,14 @@ export default class IncrementalReadingPlugin extends Plugin {
             "Incremental Reading: the card this bundle came from is no longer under review. Commit or clear the bundle (Alt+X / Alt+Shift+C).",
           );
         } else {
-          ok = await rv.commitBundle(body, target.slotId, opts?.promote);
+          // The merged held+live list, so the card's anchor, text length,
+          // and spans all match the body the host just built.
+          ok = await rv.commitBundle(
+            body,
+            target.slotId,
+            opts?.promote,
+            items,
+          );
         }
       } else {
         const mv = this.app.workspace.getActiveViewOfType(MarkdownView);

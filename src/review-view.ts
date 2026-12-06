@@ -51,7 +51,7 @@ import {
   type BodyHeldSelection,
   type HeldSelection,
 } from "./ir/multi-select";
-import { bundleTextSpans } from "./ir/bundle";
+import { bundleTextLength, bundleTextSpans } from "./ir/bundle";
 import { resolveSpanSeparator } from "./ir/separator";
 import { findImageEmbedRange } from "./ir/image-embed";
 import { joinSelectionTexts } from "./ir/pdf-canvas";
@@ -6535,6 +6535,12 @@ export class IrReviewView extends ItemView {
     body: string,
     slotId?: string,
     promote?: boolean,
+    /**
+     * The merged held+live list the host built `body` from. Defaults to the
+     * held set alone; the host always passes it, because the live span is in
+     * the body and must share its anchor and scheduling inputs.
+     */
+    items?: ReadonlyArray<HeldSelection>,
   ): Promise<boolean> {
     const slot = this.current;
     if (!slot || !body.trim()) {
@@ -6557,7 +6563,10 @@ export class IrReviewView extends ItemView {
       return false;
     }
     const bodyBeforeExtract = this.currentRaw;
-    const cartItems = this.multiSelect?.pending.list() ?? [];
+    // One list for body, anchor, text length, and spans: the merged
+    // held+live set the host built the body from, never a re-read of the
+    // held set that would drop the live span from every input but the text.
+    const cartItems = items ?? this.multiSelect?.pending.list() ?? [];
     // Anchor on the first item, whatever its kind, exactly like the note path.
     const first = cartItems[0];
     let selStart = 0;
@@ -6604,11 +6613,7 @@ export class IrReviewView extends ItemView {
     }
     // Priority follows the text, so an image-only bundle is not treated as a
     // 14-character extract.
-    const textLength = cartItems.reduce(
-      (n, i) =>
-        n + (i.kind === "body" || i.kind === "pdf" ? i.text.length : 0),
-      0,
-    );
+    const textLength = bundleTextLength(cartItems);
     try {
       const now = Date.now();
       const elementId = newElementId();
