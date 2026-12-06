@@ -416,46 +416,6 @@ export class IrSettingTab extends PluginSettingTab {
 
     // Separator between text items of a multi-span extract or bundle. Images
     // and regions always keep a block break, whatever this is set to.
-    const preview = containerEl.createEl("div", {
-      cls: "ir-setting-span-sep-preview",
-    });
-    /** Whitespace made visible so a newline or a tab is unambiguous. */
-    const visible = (sep: string): string =>
-      sep
-        .replace(/\\/g, "\\\\")
-        .replace(/\r/g, "\\r")
-        .replace(/\n/g, "\\n")
-        .replace(/\t/g, "\\t")
-        .replace(/ /g, "\u00b7");
-    const renderPreview = () => {
-      const sep = resolveSpanSeparator(
-        this.plugin.settings.spanSeparatorMode,
-        this.plugin.settings.spanSeparatorCustom,
-      );
-      const invalid =
-        this.plugin.settings.spanSeparatorMode === "custom" &&
-        unescapeSeparator(this.plugin.settings.spanSeparatorCustom) === null;
-      preview.empty();
-      preview.createEl("span", {
-        cls: "ir-setting-span-sep-label",
-        text: "Result: ",
-      });
-      preview.createEl("code", {
-        cls: "ir-setting-span-sep-sample",
-        text: `first span${sep}second span`,
-      });
-      preview.createEl("div", {
-        cls: "ir-setting-span-sep-raw",
-        text: `separator: ${visible(sep)}`,
-      });
-      preview.createEl("span", {
-        cls: "ir-setting-span-sep-note",
-        text: invalid
-          ? "invalid custom value (empty or over 32 characters); the paragraph separator is used."
-          : "images and regions always keep a block break around them.",
-      });
-    };
-
     new Setting(containerEl)
       .setName("Separator between extracted text spans")
       .setDesc(
@@ -477,7 +437,6 @@ export class IrSettingTab extends PluginSettingTab {
             await this.plugin.saveSettings();
             customSetting.settingEl.style.display =
               value === "custom" ? "" : "none";
-            renderPreview();
           }),
       );
 
@@ -496,12 +455,10 @@ export class IrSettingTab extends PluginSettingTab {
           .onChange(async (value) => {
             this.plugin.settings.spanSeparatorCustom = value;
             await this.plugin.saveSettings();
-            renderPreview();
           }),
       );
     customSetting.settingEl.style.display =
       this.plugin.settings.spanSeparatorMode === "custom" ? "" : "none";
-    renderPreview();
 
     new Setting(containerEl)
       .setName("Image occlusion default mode")

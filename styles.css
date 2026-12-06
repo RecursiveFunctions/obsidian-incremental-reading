@@ -5474,43 +5474,4 @@ button.ir-concept-chip {
   min-height: 40px;
   padding: 6px 12px;
   font-size: var(--font-ui-small);
-
-/* Live preview for the Settings → Extracts separator. */
-.ir-setting-span-sep-preview {
-  margin: 0.15rem 0 0.75rem;
-  padding: 0.5rem 0.65rem;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: var(--radius-s);
-  background: var(--background-secondary);
-}
-
-.ir-setting-span-sep-label {
-  color: var(--text-muted);
-  font-size: var(--font-ui-smaller);
-}
-
-.ir-setting-span-sep-sample {
-  display: block;
-  margin-top: 0.25rem;
-  padding: 0.35rem 0.5rem;
-  border-radius: var(--radius-s);
-  background: var(--background-primary);
-  font-family: var(--font-monospace);
-  font-size: var(--font-ui-smaller);
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.ir-setting-span-sep-raw {
-  margin-top: 0.3rem;
-  color: var(--text-muted);
-  font-family: var(--font-monospace);
-  font-size: var(--font-ui-smaller);
-}
-
-.ir-setting-span-sep-note {
-  display: block;
-  margin-top: 0.25rem;
-  color: var(--text-muted);
-  font-size: var(--font-ui-smaller);
 }
