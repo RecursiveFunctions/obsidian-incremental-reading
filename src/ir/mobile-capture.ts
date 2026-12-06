@@ -8,6 +8,7 @@ import type { Plugin } from "obsidian";
 import { buildClozedBody, suggestCaptureMode, validateCapture, type CaptureMode } from "./capture";
 import { newElementId, newEventId, type ElementId, type EventId } from "./ids";
 import { buildExtractEvent } from "./extract";
+import { applyKeyboardAwareBottomSheet } from "./mobile-viewport";
 import { newElement, type IrElement } from "./model";
 import { wrapCloze } from "../cloze";
 
@@ -33,12 +34,14 @@ export function openMobileCaptureSheet(hooks: MobileCaptureHooks): () => void {
   if (activeCaptureClose) return activeCaptureClose;
   const backdrop = document.body.createDiv({ cls: SHEET_BACKDROP });
   const sheet = document.body.createDiv({ cls: SHEET_CLASS });
+  const detachSheetViewport = applyKeyboardAwareBottomSheet(sheet, 12);
 
   let closed = false;
   const closeSheet = () => {
     if (closed) return;
     closed = true;
     if (activeCaptureClose === closeSheet) activeCaptureClose = null;
+    detachSheetViewport();
     sheet.remove();
     backdrop.remove();
   };

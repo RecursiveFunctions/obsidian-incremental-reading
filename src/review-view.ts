@@ -215,10 +215,16 @@ import {
   type Span,
 } from "./ir/extract-spans";
 import type { IrHubEntry } from "./ir-actions-radial";
-import { resetMobileKeyboardBaseline } from "./ir/mobile-viewport";
+import {
+  keyboardCoverInsetPx,
+  readEffectiveVisibleBottom,
+  resetMobileKeyboardBaseline,
+  resolveMobileReviewKeyboardFocus,
+} from "./ir/mobile-viewport";
 import {
   applyMobileEditLayout,
   clearMobileEditLayout,
+  computeMobileEditHostHeightPx,
   isMobileEditViewportCompressed,
   resetMobileEditLayoutBaseline,
 } from "./ir/mobile-edit-layout";
@@ -247,7 +253,9 @@ import {
   type LeafCapabilityHandle,
 } from "./ui/leaf-capability";
 import {
+  SELECTION_COLLAPSE_GRACE_MS,
   TouchSelectionModel,
+  resolveReviewSelectionUiPolicy,
   type SelectionSurface,
   type TouchSelectionSnapshot,
 } from "./ir/touch-selection";
@@ -432,6 +440,7 @@ export class IrReviewView extends ItemView {
   /** Touch selection snapshot & multi-span hold state machine (#65). */
   private readonly touchSelection = new TouchSelectionModel();
   private touchSelectionBarEl?: HTMLElement;
+  private touchSelectionGraceTimer?: number;
   private currentSourceMeta: {
     raw: string;
     path: string;
@@ -1129,6 +1138,10 @@ export class IrReviewView extends ItemView {
       this.selectionChangeCleanup = undefined;
       this.leafCapHandle?.destroy();
       this.leafCapHandle = undefined;
+      if (this.touchSelectionGraceTimer !== undefined) {
+        window.clearTimeout(this.touchSelectionGraceTimer);
+        this.touchSelectionGraceTimer = undefined;
+      }
       this.touchSelection.clearAll();
       this.touchSelectionBarEl = undefined;
       this.currentSourceMeta = null;
@@ -1245,21 +1258,40 @@ export class IrReviewView extends ItemView {
 
   private attachMobileKeyboardGuard(): () => void {
     const vv = window.visualViewport;
+    let settleTimer: number | null = null;
+    const clearSettle = () => {
+      if (settleTimer !== null) {
+        window.clearTimeout(settleTimer);
+        settleTimer = null;
+      }
+    };
     const adjust = () => {
-      if (!this.editing) return;
       this.syncMobileEditChrome();
+    };
+    const onFocusChange = () => {
+      clearSettle();
+      requestAnimationFrame(() => this.syncMobileEditChrome());
+      settleTimer = window.setTimeout(() => {
+        settleTimer = null;
+        this.syncMobileEditChrome();
+      }, 160);
     };
     if (vv) {
       vv.addEventListener("resize", adjust);
       vv.addEventListener("scroll", adjust);
     }
     window.addEventListener("resize", adjust);
+    this.contentEl.addEventListener("focusin", onFocusChange);
+    this.contentEl.addEventListener("focusout", onFocusChange);
     return () => {
+      clearSettle();
       if (vv) {
         vv.removeEventListener("resize", adjust);
         vv.removeEventListener("scroll", adjust);
       }
       window.removeEventListener("resize", adjust);
+      this.contentEl.removeEventListener("focusin", onFocusChange);
+      this.contentEl.removeEventListener("focusout", onFocusChange);
       this.detachMobileEditResizeObserver();
       this.clearMobileEditPaneLayout();
     };
@@ -1269,7 +1301,7 @@ export class IrReviewView extends ItemView {
     if (!Platform.isMobile || typeof ResizeObserver === "undefined") return;
     this.detachMobileEditResizeObserver();
     this.mobileEditResizeObserver = new ResizeObserver(() => {
-      if (this.editing) this.syncMobileEditChrome();
+      this.syncMobileEditChrome();
     });
     if (this.cardHostEl) {
       this.mobileEditResizeObserver.observe(this.cardHostEl);
@@ -1289,11 +1321,72 @@ export class IrReviewView extends ItemView {
       !canUseReviewLivePreview(this.current?.file, Platform.isMobile, Platform.isTablet);
     this.contentEl.toggleClass("ir-review--editing", phoneEdit);
     if (!Platform.isMobile) return;
+
+    const doc = this.contentEl.ownerDocument;
+    const active =
+      doc.activeElement instanceof HTMLElement &&
+      this.contentEl.contains(doc.activeElement)
+        ? doc.activeElement
+        : null;
+    const isEditableActive = Boolean(
+      active &&
+        (active instanceof HTMLInputElement ||
+          active instanceof HTMLTextAreaElement ||
+          active.isContentEditable ||
+          active.closest(".cm-editor")),
+    );
+    const kbFocus = resolveMobileReviewKeyboardFocus({
+      editing: this.editing,
+      inHintOrInlinePrompt: Boolean(
+        isEditableActive &&
+          active?.closest(".ir-hint-bar, .ir-jump-bar, .ir-advance-bar"),
+      ),
+      inPriorityInput: Boolean(
+        isEditableActive && active?.closest(".ir-priority-row"),
+      ),
+      inTelemetryDrawer: Boolean(
+        isEditableActive && active?.closest(".ir-telemetry-drawer"),
+      ),
+      inCardBodyInput: Boolean(
+        isEditableActive && active?.closest(".ir-review-scroll"),
+      ),
+    });
+    if (kbFocus) {
+      this.contentEl.setAttr("data-ir-kb-focus", kbFocus);
+    } else {
+      this.contentEl.removeAttribute("data-ir-kb-focus");
+    }
+
     if (phoneEdit) {
       this.layoutMobileEditPane();
     } else {
       this.detachMobileEditResizeObserver();
-      this.clearMobileEditPaneLayout();
+      const coverPx = keyboardCoverInsetPx(this.contentEl);
+      const compressed =
+        isMobileEditViewportCompressed(this.contentEl) ||
+        coverPx >= 100 ||
+        kbFocus !== null;
+      this.contentEl.toggleClass("ir-review--keyboard-open", compressed);
+      if (this.cardHostEl) {
+        if (compressed && coverPx >= 60) {
+          const layoutRect = this.contentEl.getBoundingClientRect();
+          const visibleBottom = readEffectiveVisibleBottom(this.contentEl);
+          const h = computeMobileEditHostHeightPx(
+            Math.round(layoutRect.top),
+            visibleBottom,
+            0,
+            140,
+          );
+          this.cardHostEl.style.height = `${h}px`;
+          this.cardHostEl.style.maxHeight = `${h}px`;
+          this.cardHostEl.style.flex = "none";
+        } else {
+          clearMobileEditLayout(this.cardHostEl);
+        }
+      }
+      if (kbFocus === "card-input" && active) {
+        active.scrollIntoView({ block: "nearest" });
+      }
     }
     this.onMobileChromeChange?.();
   }
@@ -1312,13 +1405,15 @@ export class IrReviewView extends ItemView {
     applyMobileEditLayout(this.cardHostEl, this.contentEl);
     this.contentEl.toggleClass(
       "ir-review--keyboard-open",
-      isMobileEditViewportCompressed(this.contentEl),
+      isMobileEditViewportCompressed(this.contentEl) ||
+        keyboardCoverInsetPx(this.contentEl) >= 100,
     );
   }
 
   private clearMobileEditPaneLayout(): void {
     if (this.cardHostEl) clearMobileEditLayout(this.cardHostEl);
     this.contentEl.removeClass("ir-review--keyboard-open");
+    this.contentEl.removeAttribute("data-ir-kb-focus");
     resetMobileEditLayoutBaseline();
   }
 
@@ -1679,10 +1774,116 @@ export class IrReviewView extends ItemView {
     };
   }
 
+  /**
+   * Resolve a DOM Range inside `.ir-review-main-body` or `.ir-review-context-markdown`,
+   * clamping endpoints into the body container when touch selection handles
+   * drag slightly into `.ir-review-progress`, `.ir-review-breadcrumb`, or
+   * `.ir-review-scroll` (where `commonAncestorContainer` lands above the body).
+   */
+  private resolveSelectionContainerAndRange(range: Range): {
+    surface: SelectionSurface;
+    container: HTMLElement;
+    clampedRange: Range;
+  } | null {
+    const anc = range.commonAncestorContainer;
+    const ancEl = anc instanceof HTMLElement ? anc : anc.parentElement;
+    if (!ancEl || !this.contentEl.contains(ancEl)) return null;
+
+    const directMain = ancEl.closest<HTMLElement>(".ir-review-main-body");
+    if (directMain) {
+      return { surface: "main", container: directMain, clampedRange: range };
+    }
+    const directCtx = ancEl.closest<HTMLElement>(".ir-review-context-markdown");
+    if (directCtx) {
+      return { surface: "context", container: directCtx, clampedRange: range };
+    }
+
+    const tryClamp = (
+      surface: SelectionSurface,
+      container: HTMLElement | null,
+    ): {
+      surface: SelectionSurface;
+      container: HTMLElement;
+      clampedRange: Range;
+    } | null => {
+      if (!container || !container.firstChild || !container.lastChild) {
+        return null;
+      }
+      if (typeof range.intersectsNode === "function" && !range.intersectsNode(container)) {
+        return null;
+      }
+      const clamped = range.cloneRange();
+      if (!container.contains(clamped.startContainer)) {
+        clamped.setStartBefore(container.firstChild);
+      }
+      if (!container.contains(clamped.endContainer)) {
+        clamped.setEndAfter(container.lastChild);
+      }
+      if (clamped.collapsed || !clamped.toString().trim()) return null;
+      return { surface, container, clampedRange: clamped };
+    };
+
+    const mainEl = this.contentEl.querySelector<HTMLElement>(".ir-review-main-body");
+    const ctxEl = this.contentEl.querySelector<HTMLElement>(".ir-review-context-markdown");
+    return tryClamp("main", mainEl) ?? tryClamp("context", ctxEl);
+  }
+
   private captureTouchSelectionSnapshot(): void {
     const slot = this.current;
     const now = Date.now();
-    if (!slot || this.sessionComplete || !this.capability.touchTargets) {
+    if (!slot || this.sessionComplete) {
+      this.touchSelection.notifySelectionCollapsed(now);
+      return;
+    }
+    if (this.editing) {
+      if (this.liveEditor) {
+        this.currentRaw = this.liveEditor.getBody();
+        const live = this.liveEditor.getSelection();
+        if (live && live.end > live.start) {
+          const snapped = expandSelectionAroundLinks(
+            this.currentRaw,
+            live.start,
+            live.end,
+          );
+          const text = this.currentRaw.slice(snapped.start, snapped.end);
+          if (text.trim()) {
+            this.touchSelection.updateLiveSelection({
+              slotId: slot.id,
+              surface: "main",
+              text,
+              offsets: { start: snapped.start, end: snapped.end },
+              sourcePath: slot.file?.path ?? this.resolveProvenanceSourcePath(slot),
+              parentId: slot.id,
+              capturedAtMs: now,
+            });
+            return;
+          }
+        }
+      } else {
+        const ta = this.contentEl.querySelector<HTMLTextAreaElement>(
+          ".ir-review-textarea",
+        );
+        if (ta && (ta.selectionEnd ?? 0) > (ta.selectionStart ?? 0)) {
+          const snapped = expandSelectionAroundLinks(
+            ta.value,
+            ta.selectionStart ?? 0,
+            ta.selectionEnd ?? 0,
+          );
+          const text = ta.value.slice(snapped.start, snapped.end);
+          if (text.trim()) {
+            this.touchSelection.updateLiveSelection({
+              slotId: slot.id,
+              surface: "main",
+              text,
+              offsets: { start: snapped.start, end: snapped.end },
+              sourcePath: slot.file?.path ?? this.resolveProvenanceSourcePath(slot),
+              parentId: slot.id,
+              capturedAtMs: now,
+            });
+            return;
+          }
+        }
+      }
       this.touchSelection.notifySelectionCollapsed(now);
       return;
     }
@@ -1692,33 +1893,29 @@ export class IrReviewView extends ItemView {
       this.touchSelection.notifySelectionCollapsed(now);
       return;
     }
-    const range = sel.getRangeAt(0);
-    const anc = range.commonAncestorContainer;
-    const ancEl = anc instanceof HTMLElement ? anc : anc.parentElement;
-    if (!ancEl || !this.contentEl.contains(ancEl)) {
+    const resolvedTarget = this.resolveSelectionContainerAndRange(sel.getRangeAt(0));
+    if (!resolvedTarget) {
       this.touchSelection.notifySelectionCollapsed(now);
       return;
     }
-    const mainBody = ancEl.closest<HTMLElement>(".ir-review-main-body");
-    const ctxBody = ancEl.closest<HTMLElement>(".ir-review-context-markdown");
-    if (!mainBody && !ctxBody) {
+    const { surface, container, clampedRange } = resolvedTarget;
+    const rawSelectionText = clampedRange.toString().trim();
+    if (!rawSelectionText) {
       this.touchSelection.notifySelectionCollapsed(now);
       return;
     }
-    const surface: SelectionSurface = mainBody ? "main" : "context";
-    const container = (mainBody ?? ctxBody)!;
     const targetRaw =
       surface === "main" ? this.currentRaw : (this.currentSourceMeta?.raw ?? "");
     const mapped = targetRaw
-      ? mapRenderedSelectionToRaw(targetRaw, container, range)
+      ? mapRenderedSelectionToRaw(targetRaw, container, clampedRange)
       : null;
     const fallbackLocated =
-      !mapped && targetRaw ? fuzzyLocateInBody(targetRaw, sel.toString()) : null;
+      !mapped && targetRaw ? fuzzyLocateInBody(targetRaw, rawSelectionText) : null;
     const resolved = mapped ?? fallbackLocated;
     this.touchSelection.updateLiveSelection({
       slotId: slot.id,
       surface,
-      text: resolved?.text ?? sel.toString().trim(),
+      text: resolved?.text ?? rawSelectionText,
       offsets: resolved ? { start: resolved.start, end: resolved.end } : null,
       sourcePath:
         surface === "context"
@@ -1730,24 +1927,79 @@ export class IrReviewView extends ItemView {
     });
   }
 
+  private syncDockSelectionReadyState(hasMainSelection: boolean): void {
+    const extBtn = this.contentEl.querySelector<HTMLButtonElement>(
+      ".ir-review-dock .ir-review-action-btn--extract",
+    );
+    const clzBtn = this.contentEl.querySelector<HTMLButtonElement>(
+      ".ir-review-dock .ir-review-action-btn--cloze",
+    );
+    extBtn?.toggleClass("is-selection-ready", hasMainSelection && !extBtn.disabled);
+    clzBtn?.toggleClass("is-selection-ready", hasMainSelection && !clzBtn.disabled);
+  }
+
   private updateTouchSelectionBar(): void {
+    if (this.touchSelectionGraceTimer !== undefined) {
+      window.clearTimeout(this.touchSelectionGraceTimer);
+      this.touchSelectionGraceTimer = undefined;
+    }
     const bar = this.touchSelectionBarEl;
-    if (!bar) return;
     const slot = this.current;
-    if (!slot || this.sessionComplete || !this.capability.touchTargets) {
+    const isMobileOrTouch = Platform.isMobile || this.capability.touchTargets;
+    const now = Date.now();
+    const doc = this.contentEl.ownerDocument;
+    const sel = doc.getSelection();
+    const liveCollapsed = !Boolean(
+      sel && !sel.isCollapsed && sel.rangeCount > 0 && sel.toString().trim(),
+    );
+    const snap = slot
+      ? this.touchSelection.getVisibleSnapshot(slot.id, now, liveCollapsed)
+      : null;
+    const heldCount = slot ? this.touchSelection.getHeldCount(slot.id) : 0;
+
+    if (snap && liveCollapsed) {
+      const remaining = Math.max(
+        25,
+        SELECTION_COLLAPSE_GRACE_MS - (now - snap.capturedAtMs) + 20,
+      );
+      this.touchSelectionGraceTimer = window.setTimeout(() => {
+        this.touchSelectionGraceTimer = undefined;
+        this.updateTouchSelectionBar();
+      }, remaining);
+    }
+
+    this.syncDockSelectionReadyState(
+      Boolean((snap && snap.surface === "main") || heldCount > 0),
+    );
+
+    if (!bar) return;
+    if (!slot || this.sessionComplete || !isMobileOrTouch) {
       bar.empty();
       bar.addClass("is-hidden");
       return;
     }
-    const now = Date.now();
-    const doc = this.contentEl.ownerDocument;
-    const sel = doc.getSelection();
-    const liveActive = Boolean(
-      sel && !sel.isCollapsed && sel.rangeCount > 0 && sel.toString().trim(),
+
+    const heldMeta = this.touchSelection.getHeldContextMeta(slot.id);
+    const activeSurface: SelectionSurface =
+      snap?.surface ?? heldMeta.surface ?? "main";
+    const dockShowsExtract = Boolean(
+      this.contentEl.querySelector(".ir-review-dock .ir-review-action-btn--extract"),
     );
-    const snap = liveActive ? this.touchSelection.getActiveSnapshot(slot.id, now) : null;
-    const heldCount = this.touchSelection.getHeldCount(slot.id);
-    if (!snap && heldCount === 0) {
+    const dockShowsCloze = Boolean(
+      this.contentEl.querySelector(".ir-review-dock .ir-review-action-btn--cloze"),
+    );
+    const policy = resolveReviewSelectionUiPolicy({
+      isMobileOrTouch,
+      dockShowsExtract,
+      dockShowsCloze,
+      surface: activeSurface,
+      canExtract: activeSurface === "context" || this.canMakeChild(),
+      canCloze: this.canMakeClozeChild(),
+      hasSnap: Boolean(snap),
+      heldCount,
+    });
+
+    if (!policy.showTouchBar) {
       bar.empty();
       bar.addClass("is-hidden");
       return;
@@ -1770,14 +2022,7 @@ export class IrReviewView extends ItemView {
       });
     };
 
-    const heldMeta = this.touchSelection.getHeldContextMeta(slot.id);
-    const activeSurface: SelectionSurface =
-      snap?.surface ?? heldMeta.surface ?? "main";
-    const canExt = activeSurface === "context" || this.canMakeChild();
-    const canClz =
-      activeSurface === "main" && heldCount === 0 && Boolean(snap) && this.canMakeClozeChild();
-
-    if (canExt) {
+    if (policy.barShowsExtract) {
       const totalSpans = heldCount + (snap ? 1 : 0);
       const extBtn = bar.createEl("button", {
         cls: "ir-review-touch-sel-btn mod-cta",
@@ -1787,7 +2032,7 @@ export class IrReviewView extends ItemView {
       bindTouchBtn(extBtn, () => void this.handleTouchExtract());
     }
 
-    if (canClz) {
+    if (policy.barShowsCloze) {
       const clzBtn = bar.createEl("button", {
         cls: "ir-review-touch-sel-btn",
         type: "button",
@@ -1796,7 +2041,7 @@ export class IrReviewView extends ItemView {
       bindTouchBtn(clzBtn, () => void this.handleTouchCloze());
     }
 
-    if (snap && canExt) {
+    if (snap && policy.barShowsExtract) {
       const holdCheck = this.touchSelection.canHoldSnapshot(snap);
       const holdBtn = bar.createEl("button", {
         cls: "ir-review-touch-sel-btn",
@@ -1962,7 +2207,8 @@ export class IrReviewView extends ItemView {
   private updateSelectionPill(): void {
     const pill = this.selectionPillEl;
     if (!pill) return;
-    if (this.capability.touchTargets || this.sessionComplete || !this.current) {
+    const isMobileOrTouch = Platform.isMobile || this.capability.touchTargets;
+    if (isMobileOrTouch || this.sessionComplete || !this.current) {
       pill.empty();
       pill.addClass("is-hidden");
       return;
@@ -1982,21 +2228,38 @@ export class IrReviewView extends ItemView {
       pill.addClass("is-hidden");
       return;
     }
-    const inMainBody = !!ancEl.closest(".ir-review-main-body, .ir-review-textarea, .ir-review-live-editor");
-    const inContextBody = !!ancEl.closest(".ir-review-context-markdown");
+    const resolvedContainer = this.resolveSelectionContainerAndRange(range);
+    const inEditor = !!ancEl.closest(".ir-review-textarea, .ir-review-live-editor");
+    const inMainBody = resolvedContainer?.surface === "main" || inEditor;
+    const inContextBody = resolvedContainer?.surface === "context";
     if (!inMainBody && !inContextBody) {
       pill.empty();
       pill.addClass("is-hidden");
       return;
     }
-    const canExt = this.canMakeChild();
-    const canClz = inMainBody && this.canMakeClozeChild();
-    if (!canExt && !canClz) {
+    const dockShowsExtract = Boolean(
+      this.contentEl.querySelector(".ir-review-dock .ir-review-action-btn--extract"),
+    );
+    const dockShowsCloze = Boolean(
+      this.contentEl.querySelector(".ir-review-dock .ir-review-action-btn--cloze"),
+    );
+    const policy = resolveReviewSelectionUiPolicy({
+      isMobileOrTouch: false,
+      dockShowsExtract,
+      dockShowsCloze,
+      surface: inContextBody ? "context" : "main",
+      canExtract: this.canMakeChild(),
+      canCloze: inMainBody && this.canMakeClozeChild(),
+      hasSnap: true,
+      heldCount: 0,
+    });
+    if (!policy.showFloatingPill) {
       pill.empty();
       pill.addClass("is-hidden");
       return;
     }
-    const rect = range.getBoundingClientRect();
+    const targetRange = resolvedContainer?.clampedRange ?? range;
+    const rect = targetRange.getBoundingClientRect();
     const hostRect = this.contentEl.getBoundingClientRect();
     if (rect.width === 0 && rect.height === 0) {
       pill.empty();
@@ -2005,7 +2268,7 @@ export class IrReviewView extends ItemView {
     }
     pill.empty();
     pill.removeClass("is-hidden");
-    if (canExt) {
+    if (policy.barShowsExtract) {
       const extBtn = pill.createEl("button", {
         cls: "ir-review-selection-pill-btn",
         type: "button",
@@ -2014,7 +2277,7 @@ export class IrReviewView extends ItemView {
       this.preventClickStealingFocus(extBtn);
       extBtn.addEventListener("click", () => void this.handleExtract());
     }
-    if (canClz) {
+    if (policy.barShowsCloze) {
       const clzBtn = pill.createEl("button", {
         cls: "ir-review-selection-pill-btn",
         type: "button",
@@ -3569,6 +3832,13 @@ export class IrReviewView extends ItemView {
       .join(" ");
     const bar = controls.createEl("div", { cls: barCls });
     if (compactDock) {
+      if (this.editing) {
+        const editRow = controls.createDiv({
+          cls: "ir-review-buttons ir-review-buttons--edit-mobile",
+        });
+        this.renderEditToggle(editRow);
+        this.renderChildButtons(editRow);
+      }
       if (sixPoint) {
         for (const { smGrade, compactLabel, description, group } of SM20_SIX_POINT_GRADES) {
           const fsrsCls = smGradeToFsrsGrade(smGrade);
@@ -5706,6 +5976,23 @@ export class IrReviewView extends ItemView {
    * every `renderCard`; listeners are dropped with the removed DOM nodes.
    */
   private preventClickStealingFocus(el: HTMLElement) {
+    el.addEventListener(
+      "pointerdown",
+      (e: PointerEvent) => {
+        this.captureTouchSelectionSnapshot();
+        if (e.button === 0 || e.pointerType === "touch" || e.pointerType === "pen") {
+          e.preventDefault();
+        }
+      },
+      { capture: true },
+    );
+    el.addEventListener(
+      "touchstart",
+      () => {
+        this.captureTouchSelectionSnapshot();
+      },
+      { capture: true, passive: true },
+    );
     el.addEventListener("mousedown", (e: MouseEvent) => {
       if (e.button === 0) e.preventDefault();
     });
@@ -5801,30 +6088,52 @@ export class IrReviewView extends ItemView {
     }
     const sel = this.contentEl.ownerDocument.getSelection();
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      const slot = this.current;
+      const buffered = slot
+        ? this.touchSelection.resolveForAction(slot.id, Date.now(), true)
+        : null;
+      if (buffered && buffered.surface === "main" && buffered.offsets) {
+        const snapped = opts?.includeHeadingPrefix
+          ? expandSelectionAroundHeadingPrefix(
+              this.currentRaw,
+              buffered.offsets.start,
+              buffered.offsets.end,
+            )
+          : buffered.offsets;
+        return {
+          ok: true,
+          text: this.currentRaw.slice(snapped.start, snapped.end),
+          start: snapped.start,
+          end: snapped.end,
+        };
+      }
+      if (buffered && buffered.surface === "main" && buffered.text.trim()) {
+        return {
+          ok: false,
+          reason: SWITCH_TO_EDIT_COPY,
+          renderedText: buffered.text,
+        };
+      }
       return { ok: false, reason: "Nothing selected." };
     }
-    const bodyEl = this.contentEl.querySelector(".ir-review-main-body");
-    const ctxEl = this.contentEl.querySelector(".ir-review-context-markdown");
-    const containerEl =
-      bodyEl && sel.anchorNode && bodyEl.contains(sel.anchorNode)
-        ? (bodyEl as HTMLElement)
-        : ctxEl && sel.anchorNode && ctxEl.contains(sel.anchorNode)
-          ? (ctxEl as HTMLElement)
-          : null;
-    if (!containerEl) {
+    const resolvedContainer = this.resolveSelectionContainerAndRange(
+      sel.getRangeAt(0),
+    );
+    if (!resolvedContainer) {
       return { ok: false, reason: "Selection must be inside the card body." };
     }
+    const { container: containerEl, clampedRange } = resolvedContainer;
     const mapped = mapRenderedSelectionToRaw(
       this.currentRaw,
       containerEl,
-      sel.getRangeAt(0),
+      clampedRange,
       opts,
     );
     if (!mapped) {
       return {
         ok: false,
         reason: SWITCH_TO_EDIT_COPY,
-        renderedText: sel.toString(),
+        renderedText: clampedRange.toString(),
       };
     }
     return {

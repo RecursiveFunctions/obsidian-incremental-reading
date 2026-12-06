@@ -9,14 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Click-to-reveal single-card image occlusion & browser capture inbox**: Image occlusion adds a **Click to reveal (single card)** mode alongside *Hide all* and *Hide one* — draw as many rectangles (`R`) or polygons (`P`) as you want and save them as one card where you can click, tap, or press `1`–`9` to uncover masks in any order before pressing `Space` to reveal the rest and grade. The plugin also now imports pending clips from `<vault>/.ir/inbox` and `obsidian://ir-capture` links from the companion **IR Capture** browser extension (multi-tab priority spreading, in-page extracts/clozes, and video timestamps).
-- **Report a bug button & optional debug logging**: A new **Diagnostics** section in settings (and the **Report a bug** command) copies a ready-made report (versions, settings, and recent activity — paths and ids only, never note text) to your clipboard and opens the GitHub form. Errors are kept in memory for the session, and an optional **Debug logging** switch records extra detail when tracking down tricky bugs.
+- **Click-to-reveal single-card image occlusion & browser capture inbox**: Image occlusion adds **Click to reveal (single card)** alongside *Hide all* and *Hide one* — draw rectangles (`R`) or polygons (`P`) on one card and tap or press `1`–`9` to uncover masks in any order before pressing `Space` to reveal the rest and grade. Also imports pending clips from `<vault>/.ir/inbox` and `obsidian://ir-capture` links from the **IR Capture** browser extension (multi-tab priority spreading, extracts/clozes, and video timestamps).
+- **Report a bug button & optional debug logging**: Settings adds a **Diagnostics** section (plus **Report a bug** command) that copies versions, settings, and recent activity (paths and ids only, never note text) and opens the GitHub form, with an optional **Debug logging** toggle.
 
 ### Fixed
 
 - **Sharp, accurate PDF source highlights**: PDF highlights and region crops now line up with the text instead of sitting slightly down and to the right, highlight only the characters you selected rather than the whole line, paint every overlapping extract on the same line, keep their highlight when promoted to a standalone note, and stop painting stale marks if a source PDF was deleted.
 - **Extract across formatted lists & short or repeated phrases**: Selecting multiple bulleted, numbered, or task list items with bold, code, or links now extracts cleanly by matching line boundaries, and short or repeated selections in Reading mode use surrounding context automatically instead of asking you to re-select.
-- **Extract with priority keeps your selection**: Setting a priority in the side panel now extracts reliably from notes (Editing and Reading views) and Review cards.
+- **Cleaner mobile portrait keyboard & consistent Extract / Cloze buttons**: Portrait keyboards in Review and Quick Capture now slim inactive dock rows and lift sheets above the keyboard, the floating brain button hides while typing unless text is selected, duplicate Extract/Cloze popups above the Review dock are gone, and boundary drags, notes (Editing & Reading), PDFs, and *Extract with priority* keep your selection reliably.
 
 ## [0.17.1] — 2026-11-27
 

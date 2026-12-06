@@ -3397,6 +3397,7 @@ img.ir-source-image.ir-cloze-source {
   border-radius: 16px 16px 0 0;
   padding: 16px 16px calc(16px + env(safe-area-inset-bottom, 0px));
   max-height: 70vh;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -4845,4 +4846,102 @@ button.ir-concept-chip {
   border: 1px solid var(--background-modifier-border);
   border-radius: var(--radius-s);
   background: var(--background-secondary);
+}
+
+/* -----------------------------------------------------------------------
+ * Mobile Portrait Keyboard & Non-Duplicating Selection Polish
+ * ----------------------------------------------------------------------- */
+
+/* When the soft keyboard is up, Obsidian's floating .mobile-navbar is covered
+ * by the IME — strip the 5rem bottom-nav reserve so the dock sits flush above
+ * the keyboard and gives 80px back to the card prose. */
+.ir-review--mobile.ir-review--keyboard-open .ir-review-dock {
+  padding-top: 0.35em;
+  padding-bottom: max(0.35em, env(safe-area-inset-bottom, 0px));
+}
+
+.ir-review--mobile.ir-review--keyboard-open .ir-review-swipe-legend {
+  display: none;
+}
+
+/* Slim to active bar only when a specific input opens the portrait keyboard */
+.ir-review--mobile.ir-review--keyboard-open[data-ir-kb-focus="hint"] .ir-review-controls,
+.ir-review--mobile.ir-review--keyboard-open[data-ir-kb-focus="hint"] .ir-telemetry-drawer {
+  display: none;
+}
+
+.ir-review--mobile.ir-review--keyboard-open[data-ir-kb-focus="priority"] .ir-review-hub-row,
+.ir-review--mobile.ir-review--keyboard-open[data-ir-kb-focus="priority"] .ir-review-buttons,
+.ir-review--mobile.ir-review--keyboard-open[data-ir-kb-focus="priority"] .ir-telemetry-drawer {
+  display: none;
+}
+
+.ir-review--mobile.ir-review--keyboard-open[data-ir-kb-focus="card-input"] .ir-review-hub-row,
+.ir-review--mobile.ir-review--keyboard-open[data-ir-kb-focus="card-input"] .ir-priority-row,
+.ir-review--mobile.ir-review--keyboard-open[data-ir-kb-focus="card-input"] .ir-telemetry-drawer {
+  display: none;
+}
+
+.ir-review--mobile.ir-review--keyboard-open[data-ir-kb-focus="telemetry"] .ir-review-controls {
+  display: none;
+}
+
+.ir-review--mobile.ir-review--keyboard-open[data-ir-kb-focus="telemetry"] .ir-telemetry-drawer {
+  max-height: 45vh;
+  overflow-y: auto;
+}
+
+/* Keep Cloze hint / inline bars wrap-safe and 16px anti-zoom on narrow portrait phones */
+.ir-review--mobile .ir-hint-bar,
+.is-mobile .ir-hint-bar {
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+}
+
+.ir-review--mobile .ir-hint-bar-input,
+.is-mobile .ir-hint-bar-input,
+.is-mobile .ir-mobile-capture-textarea,
+.is-mobile .ir-mobile-capture-hint,
+.is-mobile .ir-mobile-capture-title,
+.is-mobile .ir-placement-priority input {
+  min-height: 44px;
+  font-size: 16px;
+}
+
+.ir-review--mobile .ir-hint-bar-btn,
+.is-mobile .ir-hint-bar-btn {
+  min-height: 44px;
+  padding: 6px 14px;
+}
+
+/* Highlight the existing dock Extract / Cloze buttons when prose is selected
+ * instead of popping up a duplicate second bar above them. */
+.ir-review-dock .ir-review-action-btn.is-selection-ready {
+  border-color: var(--interactive-accent);
+  box-shadow: 0 0 0 1px var(--interactive-accent);
+  color: var(--text-normal);
+  font-weight: 600;
+}
+
+/* Single thumb-zone Extract / Cloze bar for mobile Markdown notes & PDFs
+ * outside Review (while visible, the floating Workspace FAB yields). */
+.ir-mobile-note-sel-bar {
+  position: fixed;
+  left: max(10px, env(safe-area-inset-left, 0px));
+  right: max(10px, env(safe-area-inset-right, 0px));
+  bottom: 58px;
+  z-index: 9995;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+}
+
+.ir-mobile-note-sel-bar.is-hidden {
+  display: none !important;
 }

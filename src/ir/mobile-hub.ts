@@ -27,16 +27,28 @@ export function sessionHubKinds(ctx: {
   return out;
 }
 
+export interface WorkspaceFabVisibilityContext {
+  keyboardOpen?: boolean;
+  hasActiveSelection?: boolean;
+  selectionBarVisible?: boolean;
+}
+
 /**
  * Workspace FAB shows on mobile when enabled and outside active Review (#65).
+ * Hides when a dedicated selection action bar is visible (no duplicate chrome)
+ * or when the soft keyboard is open without an active text selection.
  * Default optional arguments preserve backward-compatible `irWorkspaceFabShouldShow(true)` calls.
  */
 export function irWorkspaceFabShouldShow(
   isMobile: boolean,
   inActiveReview = false,
   settingEnabled = true,
+  ctx?: WorkspaceFabVisibilityContext,
 ): boolean {
-  return isMobile && settingEnabled && !inActiveReview;
+  if (!isMobile || !settingEnabled || inActiveReview) return false;
+  if (ctx?.selectionBarVisible) return false;
+  if (ctx?.keyboardOpen && !ctx?.hasActiveSelection) return false;
+  return true;
 }
 
 /**

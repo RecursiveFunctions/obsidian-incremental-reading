@@ -8,7 +8,62 @@ import type { ElementId } from "./ids";
 
 export type SelectionSurface = "main" | "context";
 
-export const SELECTION_COLLAPSE_GRACE_MS = 350;
+export const SELECTION_COLLAPSE_GRACE_MS = 600;
+
+export interface ReviewSelectionUiPolicyInput {
+  isMobileOrTouch: boolean;
+  dockShowsExtract: boolean;
+  dockShowsCloze: boolean;
+  surface: SelectionSurface;
+  canExtract: boolean;
+  canCloze: boolean;
+  hasSnap: boolean;
+  heldCount: number;
+}
+
+export interface ReviewSelectionUiPolicy {
+  showFloatingPill: boolean;
+  barShowsExtract: boolean;
+  barShowsCloze: boolean;
+  showTouchBar: boolean;
+}
+
+/**
+ * Single-canonical-surface rule for Review selection actions:
+ * Never render duplicate Extract / Cloze buttons in `.ir-review-touch-sel-bar`
+ * or `.ir-review-selection-pill` when the bottom `.ir-review-dock` already
+ * renders them (`dockShowsExtract` / `dockShowsCloze`).
+ */
+export function resolveReviewSelectionUiPolicy(
+  input: ReviewSelectionUiPolicyInput,
+): ReviewSelectionUiPolicy {
+  const barShowsExtract =
+    input.canExtract &&
+    (input.hasSnap || input.heldCount > 0) &&
+    (input.surface === "context" || !input.dockShowsExtract);
+  const barShowsCloze =
+    input.canCloze &&
+    input.surface === "main" &&
+    input.heldCount === 0 &&
+    input.hasSnap &&
+    !input.dockShowsCloze;
+
+  if (input.isMobileOrTouch) {
+    return {
+      showFloatingPill: false,
+      barShowsExtract,
+      barShowsCloze,
+      showTouchBar: barShowsExtract || barShowsCloze || input.heldCount > 0,
+    };
+  }
+
+  return {
+    showFloatingPill: input.hasSnap && (barShowsExtract || barShowsCloze),
+    barShowsExtract,
+    barShowsCloze,
+    showTouchBar: false,
+  };
+}
 
 export interface TouchSelectionSnapshot {
   slotId: ElementId;
@@ -59,8 +114,27 @@ export class TouchSelectionModel {
   getActiveSnapshot(slotId: ElementId, nowMs: number): TouchSelectionSnapshot | null {
     if (!this.snapshot || this.snapshot.slotId !== slotId) return null;
     if (nowMs - this.snapshot.capturedAtMs > SELECTION_COLLAPSE_GRACE_MS * 20) {
-      // Stale snapshot from a much older selection that was already dismissed
       return this.snapshot;
+    }
+    return this.snapshot;
+  }
+
+  /**
+   * Snapshot visible to the UI bar: stays alive when `liveCollapsed` is false,
+   * AND survives transient touch/OS-callout collapse within `SELECTION_COLLAPSE_GRACE_MS`.
+   */
+  getVisibleSnapshot(
+    slotId: ElementId,
+    nowMs: number,
+    liveCollapsed: boolean,
+  ): TouchSelectionSnapshot | null {
+    if (!this.snapshot || this.snapshot.slotId !== slotId) return null;
+    if (
+      liveCollapsed &&
+      nowMs - this.snapshot.capturedAtMs > SELECTION_COLLAPSE_GRACE_MS
+    ) {
+      this.snapshot = null;
+      return null;
     }
     return this.snapshot;
   }

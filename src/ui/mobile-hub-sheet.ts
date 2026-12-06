@@ -6,6 +6,7 @@
 
 import { setIcon } from "obsidian";
 import type { IrHubEntry } from "../ir-actions-radial";
+import { applyKeyboardAwareBottomSheet } from "../ir/mobile-viewport";
 
 const HUB_BACKDROP_CLASS = "ir-mobile-hub-backdrop";
 const HUB_SHEET_CLASS = "ir-mobile-hub-sheet";
@@ -32,6 +33,7 @@ export function openMobileHubSheet(
       "aria-label": "Incremental Reading actions",
     },
   });
+  const detachSheetViewport = applyKeyboardAwareBottomSheet(sheet, 12);
 
   const onKeyDown = (ev: KeyboardEvent) => {
     if (ev.key === "Escape") {
@@ -46,6 +48,7 @@ export function openMobileHubSheet(
     if (closed) return;
     closed = true;
     if (activeClose === close) activeClose = null;
+    detachSheetViewport();
     document.removeEventListener("keydown", onKeyDown, true);
     sheet.remove();
     backdrop.remove();

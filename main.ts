@@ -396,6 +396,7 @@ import { mobileAuxiliaryChromeShouldShow, sessionHubKinds } from "./src/ir/mobil
 import { radialAnchorCenterBottom } from "./src/ir/mobile-viewport";
 import { openMobileCaptureSheet } from "./src/ir/mobile-capture";
 import { openMobileHubSheet } from "./src/ui/mobile-hub-sheet";
+import { registerMobileNoteSelectionBar } from "./src/ui/mobile-note-selection-bar";
 import { resolveUnifiedMobileHubEnabled } from "./src/ir/viewport-tiers";
 
 /**
@@ -547,6 +548,7 @@ export default class IncrementalReadingPlugin extends Plugin {
    * it; used to build the radial and restore cursors when a petal runs.
    */
   private hubSelectionSnapshot: EditorSelectionSnapshot | null = null;
+  private hubReadingRangeSnapshot: { path: string; range: Range } | null = null;
 
   /**
    * Wall-clock when the current review pass started (Alt+R / Alt+N). The
@@ -782,6 +784,15 @@ export default class IncrementalReadingPlugin extends Plugin {
     );
 
     if (Platform.isMobile) {
+      this.register(
+        registerMobileNoteSelectionBar(this, {
+          probe: () => this.probeMobileNoteSelection(),
+          prepareAction: () => this.captureHubEditorSelection(),
+          onExtract: () => this.runMobileNoteSelectionExtract(),
+          onCloze: () => this.runMobileNoteSelectionCloze(),
+          onClear: () => this.clearMobileNoteSelection(),
+        }),
+      );
       this.register(
         registerWorkspaceIrFab(this, {
           prepareOpenHub: () => this.captureHubEditorSelection(),
@@ -2983,14 +2994,17 @@ export default class IncrementalReadingPlugin extends Plugin {
     }
   }
 
-  private async clozeFromMarkdownView(mv: MarkdownView): Promise<void> {
+  private async clozeFromMarkdownView(
+    mv: MarkdownView,
+    capturedRange?: Range | null,
+  ): Promise<void> {
     const file = mv.file;
     if (!file) return;
     if (mv.editor.getSelection().trim()) {
       await this.clozeSelection(mv.editor, file);
       return;
     }
-    const range = this.previewSelectionRange(mv);
+    const range = capturedRange ?? this.previewSelectionRange(mv);
     const root = this.previewRoot(mv);
     if (!range || !root) {
       new Notice("Incremental Reading: nothing selected.");
@@ -7256,16 +7270,109 @@ export default class IncrementalReadingPlugin extends Plugin {
     return { cx: window.innerWidth / 2, cy: window.innerHeight / 2 };
   }
 
-  /** Snapshot the active markdown selection before focus moves to the FAB. */
+  /** Snapshot the active markdown selection before focus moves to mobile chrome. */
   private captureHubEditorSelection(): void {
+    const pdfSel = findPdfTextSelection(this.app);
+    if (pdfSel) this.lastPdfSelection = pdfSel;
+
     const mv = this.app.workspace.getActiveViewOfType(MarkdownView);
     const file = mv?.file;
     const editor = mv?.editor;
-    if (!file || !editor || file.extension !== "md") {
-      this.hubSelectionSnapshot = null;
+    if (!mv || !file || !editor || file.extension !== "md") {
       return;
     }
-    this.hubSelectionSnapshot = captureEditorSelection(file, editor);
+    const edSnap = captureEditorSelection(file, editor);
+    if (edSnap) {
+      this.hubSelectionSnapshot = edSnap;
+    } else if (this.hubSelectionSnapshot?.path !== file.path) {
+      this.hubSelectionSnapshot = null;
+    }
+
+    const readingRange = cloneDomRange(this.previewSelectionRange(mv));
+    if (readingRange && readingRange.toString().trim()) {
+      this.hubReadingRangeSnapshot = { path: file.path, range: readingRange };
+    } else if (this.hubReadingRangeSnapshot?.path !== file.path) {
+      this.hubReadingRangeSnapshot = null;
+    }
+  }
+
+  private probeMobileNoteSelection(): {
+    inReview: boolean;
+    canExtract: boolean;
+    canCloze: boolean;
+  } {
+    const leaf = this.app.workspace.activeLeaf;
+    const inReview =
+      leaf?.view instanceof IrReviewView ||
+      leaf?.view.getViewType() === IR_REVIEW_VIEW_TYPE ||
+      Boolean(this.getFocusedReviewView());
+    if (inReview) {
+      return { inReview: true, canExtract: false, canCloze: false };
+    }
+    const pdfLive = findPdfTextSelection(this.app);
+    const heldPdf = this.heldPdfFile();
+    if (pdfLive || heldPdf) {
+      return { inReview: false, canExtract: true, canCloze: false };
+    }
+    const mv = this.app.workspace.getActiveViewOfType(MarkdownView);
+    if (!mv?.file || mv.file.extension !== "md") {
+      return { inReview: false, canExtract: false, canCloze: false };
+    }
+    if (!this.markdownViewHasSelection(mv)) {
+      return { inReview: false, canExtract: false, canCloze: false };
+    }
+    const isItem = getIrType(this.app, mv.file) === "item";
+    return {
+      inReview: false,
+      canExtract: !isItem,
+      canCloze: true,
+    };
+  }
+
+  private async runMobileNoteSelectionExtract(): Promise<void> {
+    const pdfSel = this.activePdfSelection();
+    if (pdfSel || this.heldPdfFile()) {
+      await this.extractFromPdfSelection(pdfSel);
+      document.getSelection()?.removeAllRanges();
+      return;
+    }
+    const mv = this.app.workspace.getActiveViewOfType(MarkdownView);
+    if (!mv?.file) return;
+    if (mv.editor) {
+      this.restoreHubSelection(mv.file, mv.editor);
+    }
+    const readingRange =
+      this.hubReadingRangeSnapshot?.path === mv.file.path
+        ? this.hubReadingRangeSnapshot.range
+        : null;
+    this.hubSelectionSnapshot = null;
+    this.hubReadingRangeSnapshot = null;
+    await this.extractFromMarkdownView(mv, undefined, readingRange);
+    document.getSelection()?.removeAllRanges();
+  }
+
+  private async runMobileNoteSelectionCloze(): Promise<void> {
+    const mv = this.app.workspace.getActiveViewOfType(MarkdownView);
+    if (!mv?.file) return;
+    if (mv.editor) {
+      this.restoreHubSelection(mv.file, mv.editor);
+    }
+    const readingRange =
+      this.hubReadingRangeSnapshot?.path === mv.file.path
+        ? this.hubReadingRangeSnapshot.range
+        : null;
+    this.hubSelectionSnapshot = null;
+    this.hubReadingRangeSnapshot = null;
+    await this.clozeFromMarkdownView(mv, readingRange);
+    document.getSelection()?.removeAllRanges();
+  }
+
+  private clearMobileNoteSelection(): void {
+    this.hubSelectionSnapshot = null;
+    this.hubReadingRangeSnapshot = null;
+    this.lastPdfSelection = null;
+    this.multiSelect.clear();
+    document.getSelection()?.removeAllRanges();
   }
 
   private hubSelectionFor(file: TFile, editor: Editor): string {
@@ -7414,22 +7521,15 @@ export default class IncrementalReadingPlugin extends Plugin {
     const mv = this.app.workspace.getActiveViewOfType(MarkdownView);
     const file = mv?.file ?? this.app.workspace.getActiveFile();
     const editor = mv?.editor;
-    const sel =
-      editor && file?.extension === "md"
-        ? this.hubSelectionFor(file, editor)
-        : "";
-
-    if (editor && file?.extension === "md" && sel) {
+    const pdfSel = this.activePdfSelection();
+    if (pdfSel || this.heldPdfFile()) {
       out.push({
         title: this.settings.extractCreatesStandaloneNote
           ? "Extract to standalone note"
           : "Extract selection",
-        description: this.settings.extractCreatesStandaloneNote
-          ? "Creates a standalone note (Alt+X). Inherits tags from the parent."
-          : "Anchored extract in this note (Alt+X).",
+        description: "Extract selected PDF passage into Incremental Reading.",
         icon: "scissors",
-        run: () =>
-          this.runMarkdownHubAction(file, (ed, f) => this.extractSelection(ed, f)),
+        run: () => void this.extractFromPdfSelection(pdfSel),
       });
       if (!this.settings.extractCreatesStandaloneNote) {
         out.push({
@@ -7438,28 +7538,82 @@ export default class IncrementalReadingPlugin extends Plugin {
             "One-shot: create a standalone note without changing Settings (Alt+Shift+X).",
           icon: "file-plus",
           run: () =>
-            this.runMarkdownHubAction(file, (ed, f) =>
-              this.extractSelection(ed, f, { promote: true }),
-            ),
+            void this.extractFromPdfSelection(pdfSel, { promote: true }),
         });
+      }
+    }
+    const editorSel =
+      editor && file?.extension === "md"
+        ? this.hubSelectionFor(file, editor)
+        : "";
+    const readingRange =
+      mv && file?.extension === "md"
+        ? (this.hubReadingRangeSnapshot?.path === file.path
+            ? this.hubReadingRangeSnapshot.range
+            : cloneDomRange(this.previewSelectionRange(mv)))
+        : null;
+    const sel = editorSel || (readingRange?.toString().trim() ?? "");
+
+    if (mv && editor && file?.extension === "md" && sel) {
+      const isItem = getIrType(this.app, file) === "item";
+      if (!isItem) {
+        out.push({
+          title: this.settings.extractCreatesStandaloneNote
+            ? "Extract to standalone note"
+            : "Extract selection",
+          description: this.settings.extractCreatesStandaloneNote
+            ? "Creates a standalone note (Alt+X). Inherits tags from the parent."
+            : "Anchored extract in this note (Alt+X).",
+          icon: "scissors",
+          run: () =>
+            editorSel
+              ? this.runMarkdownHubAction(file, (ed, f) =>
+                  this.extractSelection(ed, f),
+                )
+              : void this.extractFromMarkdownView(mv, undefined, readingRange),
+        });
+        if (!this.settings.extractCreatesStandaloneNote) {
+          out.push({
+            title: "Extract to standalone note",
+            description:
+              "One-shot: create a standalone note without changing Settings (Alt+Shift+X).",
+            icon: "file-plus",
+            run: () =>
+              editorSel
+                ? this.runMarkdownHubAction(file, (ed, f) =>
+                    this.extractSelection(ed, f, { promote: true }),
+                  )
+                : void this.extractFromMarkdownView(
+                    mv,
+                    { promote: true },
+                    readingRange,
+                  ),
+          });
+        }
       }
       out.push({
         title: "Cloze selection",
         description: "Cloze item from selection (Alt+Z).",
         icon: "brackets",
         run: () =>
-          this.runMarkdownHubAction(file, (ed, f) => this.clozeSelection(ed, f)),
+          editorSel
+            ? this.runMarkdownHubAction(file, (ed, f) =>
+                this.clozeSelection(ed, f),
+              )
+            : void this.clozeFromMarkdownView(mv, readingRange),
       });
-      out.push({
-        title: "New cloze item (separate note)",
-        description:
-          "Creates a new FSRS item under the reading parent. On an IR item note, uses ir-parent instead of adding to the same file.",
-        icon: "copy-plus",
-        run: () =>
-          this.runMarkdownHubAction(file, (ed, f) =>
-            this.newClozeCardFromSelection(ed, f),
-          ),
-      });
+      if (editorSel) {
+        out.push({
+          title: "New cloze item (separate note)",
+          description:
+            "Creates a new FSRS item under the reading parent. On an IR item note, uses ir-parent instead of adding to the same file.",
+          icon: "copy-plus",
+          run: () =>
+            this.runMarkdownHubAction(file, (ed, f) =>
+              this.newClozeCardFromSelection(ed, f),
+            ),
+        });
+      }
     }
 
     if (file?.extension === "md" && getIrType(this.app, file) === "item") {

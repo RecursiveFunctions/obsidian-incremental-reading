@@ -10,7 +10,12 @@ import type { App, Plugin } from "obsidian";
 import { Platform, setIcon } from "obsidian";
 import { IR_REVIEW_VIEW_TYPE, IrReviewView } from "./review-view";
 import { irWorkspaceFabShouldShow } from "./ir/mobile-hub";
-import { layoutWorkspaceFab } from "./ir/mobile-viewport";
+import {
+  isMobileKeyboardLikelyOpen,
+  keyboardCoverInsetPx,
+  layoutWorkspaceFab,
+} from "./ir/mobile-viewport";
+import { isMobileNoteSelectionBarVisible } from "./ui/mobile-note-selection-bar";
 
 const FAB_CLASS = "ir-workspace-fab";
 const BADGE_CLASS = "ir-workspace-fab-badge";
@@ -190,6 +195,25 @@ export function registerWorkspaceIrFab(
   };
 }
 
+function isEditableElementFocused(): boolean {
+  const el = document.activeElement;
+  if (!(el instanceof HTMLElement)) return false;
+  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+    return !el.readOnly && !el.disabled;
+  }
+  if (el.isContentEditable || el.closest('[contenteditable="true"]')) {
+    return true;
+  }
+  return Boolean(el.closest(".cm-editor"));
+}
+
+function hasLiveDocumentSelection(): boolean {
+  const sel = document.getSelection?.();
+  return Boolean(
+    sel && !sel.isCollapsed && sel.rangeCount > 0 && sel.toString().trim(),
+  );
+}
+
 function fabLayoutContext(
   app: App,
   enabled = true,
@@ -203,7 +227,16 @@ function fabLayoutContext(
   const inReview =
     leaf?.view instanceof IrReviewView ||
     leaf?.view.getViewType() === IR_REVIEW_VIEW_TYPE;
-  if (!irWorkspaceFabShouldShow(Platform.isMobile, inReview, enabled)) {
+  const kbOpen =
+    isMobileKeyboardLikelyOpen() ||
+    keyboardCoverInsetPx(app.workspace.containerEl) >= 120 ||
+    isEditableElementFocused();
+  const show = irWorkspaceFabShouldShow(Platform.isMobile, inReview, enabled, {
+    keyboardOpen: kbOpen,
+    hasActiveSelection: hasLiveDocumentSelection(),
+    selectionBarVisible: isMobileNoteSelectionBarVisible(),
+  });
+  if (!show) {
     return { show: false, review: inReview, reviewDock: false };
   }
 

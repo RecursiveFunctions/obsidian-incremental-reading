@@ -211,6 +211,69 @@ export function clampRadialOrigin(
 /** Petal diameter in `styles.css`, plus the gap we want between petals. */
 const PETAL_PITCH_PX = 76;
 
+export type MobileReviewKeyboardFocus =
+  | "edit"
+  | "hint"
+  | "priority"
+  | "telemetry"
+  | "card-input";
+
+export function resolveMobileReviewKeyboardFocus(probe: {
+  editing: boolean;
+  inHintOrInlinePrompt: boolean;
+  inPriorityInput: boolean;
+  inTelemetryDrawer: boolean;
+  inCardBodyInput: boolean;
+}): MobileReviewKeyboardFocus | null {
+  if (probe.editing) return "edit";
+  if (probe.inHintOrInlinePrompt) return "hint";
+  if (probe.inPriorityInput) return "priority";
+  if (probe.inTelemetryDrawer) return "telemetry";
+  if (probe.inCardBodyInput) return "card-input";
+  return null;
+}
+
+export function computeKeyboardAwareSheetMetrics(
+  insets: MobileViewportInsets,
+  topMarginPx = 12,
+  minHeightPx = 180,
+): { bottomPx: number; maxHeightPx: number } {
+  const bottomPx = Math.max(0, Math.round(insets.bottom));
+  const maxHeightPx = Math.max(
+    minHeightPx,
+    Math.round(insets.visibleHeight - topMarginPx),
+  );
+  return { bottomPx, maxHeightPx };
+}
+
+export function applyKeyboardAwareBottomSheet(
+  sheet: HTMLElement,
+  topMarginPx = 12,
+): () => void {
+  const sync = () => {
+    const { bottomPx, maxHeightPx } = computeKeyboardAwareSheetMetrics(
+      readMobileViewportInsets(),
+      topMarginPx,
+    );
+    sheet.style.setProperty("bottom", `${bottomPx}px`);
+    sheet.style.setProperty("max-height", `${maxHeightPx}px`);
+  };
+  const vv = window.visualViewport;
+  if (vv) {
+    vv.addEventListener("resize", sync);
+    vv.addEventListener("scroll", sync);
+  }
+  window.addEventListener("resize", sync);
+  sync();
+  return () => {
+    if (vv) {
+      vv.removeEventListener("resize", sync);
+      vv.removeEventListener("scroll", sync);
+    }
+    window.removeEventListener("resize", sync);
+  };
+}
+
 /**
  * Ring radius for `n` radial petals.
  *
