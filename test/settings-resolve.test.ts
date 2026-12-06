@@ -99,3 +99,31 @@ test("resolveSettings defaults fresh installs to sm20 and grandfathers existing 
   assert.equal(existingSwitched.primaryScheduler, "sm20");
   assert.equal(existingSwitched.notices.sm20SchedulerOffer, true);
 });
+
+test("resolveSettings normalizes hand-edited span separator fields", () => {
+  assert.equal(resolveSettings(null).spanSeparatorMode, "paragraph");
+  assert.equal(resolveSettings(null).spanSeparatorCustom, "{...} ");
+
+  const bad = resolveSettings({ spanSeparatorMode: null, spanSeparatorCustom: null } as never);
+  assert.equal(bad.spanSeparatorMode, "paragraph");
+  assert.equal(bad.spanSeparatorCustom, "{...} ");
+
+  const typo = resolveSettings({ spanSeparatorMode: "paragrpah" } as never);
+  assert.equal(typo.spanSeparatorMode, "paragraph");
+
+  const array = resolveSettings({ spanSeparatorCustom: [1] } as never);
+  assert.equal(array.spanSeparatorCustom, "{...} ");
+
+  const kept = resolveSettings({
+    spanSeparatorMode: "custom",
+    spanSeparatorCustom: "\\n[...] ",
+  } as never);
+  assert.equal(kept.spanSeparatorMode, "custom");
+  assert.equal(kept.spanSeparatorCustom, "\\n[...] ");
+
+  // An empty custom value is a valid choice: resolveSettings keeps it and
+  // resolveSpanSeparator falls back at use time.
+  const empty = resolveSettings({ spanSeparatorMode: "custom", spanSeparatorCustom: "" } as never);
+  assert.equal(empty.spanSeparatorMode, "custom");
+  assert.equal(empty.spanSeparatorCustom, "");
+});

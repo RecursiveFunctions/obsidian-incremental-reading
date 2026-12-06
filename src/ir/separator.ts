@@ -33,6 +33,9 @@ const DEFAULT_SEPARATOR = SPAN_SEPARATOR_PRESETS[DEFAULT_SPAN_SEPARATOR_MODE];
 
 /** Unescape `\n`, `\r`, `\t`, `\\`; strip stray control characters. */
 export function unescapeSeparator(raw: string): string | null {
+  // A hand-edited `data.json` can park `null` or a non-string here; refuse it
+  // instead of throwing mid-extract (Alt+X has no try/catch around this).
+  if (typeof raw !== "string") return null;
   let out = "";
   for (let i = 0; i < raw.length; i++) {
     const ch = raw[i]!;
@@ -66,5 +69,8 @@ export function resolveSpanSeparator(
   if (mode === "paragraph" || mode === "ellipsis") {
     return SPAN_SEPARATOR_PRESETS[mode];
   }
+  // An unknown mode (a typo or a future preset this build does not know) is
+  // not a license to read `custom`: fall back to the default separator.
+  if (mode !== "custom") return DEFAULT_SEPARATOR;
   return unescapeSeparator(custom) ?? DEFAULT_SEPARATOR;
 }
