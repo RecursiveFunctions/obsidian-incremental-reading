@@ -510,6 +510,56 @@ async function main() {
         assert.ok(Math.round(singleRowGrade.undoHeight) >= 40, `[${engName}] flash Undo pill height ${singleRowGrade.undoHeight}px < 40px`);
         assert.ok(singleRowGrade.sheetOverflow <= 1, `[${engName}] action sheet overflow ${singleRowGrade.sheetOverflow}px`);
 
+        // Fault-injection: triple-click on `.ir-review-breadcrumb` ending at `.ir-review-scroll`
+        // child boundary right before `.ir-review-main-body` must NOT clamp into the whole card body,
+        // while a genuine drag from breadcrumb into `.ir-review-main-body` clamps to the body slice.
+        await p.setContent(`<div id="scroll" class="ir-review-scroll">
+            <div id="crumb" class="ir-review-breadcrumb">Parent Topic / Subtopic</div>
+            <div id="body" class="ir-review-main-body"><p id="p1">First sentence here. Second sentence.</p></div>
+          </div>`);
+        const clampCheck = await p.evaluate(() => {
+          function clampToBody(range, container) {
+            const bounds = document.createRange();
+            bounds.selectNodeContents(container);
+            if (
+              range.compareBoundaryPoints(Range.END_TO_START, bounds) >= 0 ||
+              range.compareBoundaryPoints(Range.START_TO_END, bounds) <= 0
+            ) {
+              return null;
+            }
+            const clamped = range.cloneRange();
+            if (clamped.compareBoundaryPoints(Range.START_TO_START, bounds) < 0) {
+              clamped.setStart(bounds.startContainer, bounds.startOffset);
+            }
+            if (clamped.compareBoundaryPoints(Range.END_TO_END, bounds) > 0) {
+              clamped.setEnd(bounds.endContainer, bounds.endOffset);
+            }
+            return clamped.collapsed ? null : clamped.toString();
+          }
+          const scroll = document.getElementById("scroll");
+          const crumb = document.getElementById("crumb");
+          const body = document.getElementById("body");
+          const p1Text = document.getElementById("p1").firstChild;
+          const bodyIdx = Array.from(scroll.childNodes).indexOf(body);
+
+          // Triple-click breadcrumb: range ends on `scroll` right at `bodyIdx`
+          const headerOnly = document.createRange();
+          headerOnly.setStart(crumb.firstChild, 0);
+          headerOnly.setEnd(scroll, bodyIdx);
+
+          // Genuine cross-boundary handle drag: starts in breadcrumb, ends 14 chars into p1
+          const crossDrag = document.createRange();
+          crossDrag.setStart(crumb.firstChild, 7);
+          crossDrag.setEnd(p1Text, 14);
+
+          return {
+            headerOnlyResult: clampToBody(headerOnly, body),
+            crossDragResult: clampToBody(crossDrag, body),
+          };
+        });
+        assert.equal(clampCheck.headerOnlyResult, null, `[${engName}] header-only triple-click must be rejected`);
+        assert.equal(clampCheck.crossDragResult, "First sentence", `[${engName}] cross-boundary drag must clamp cleanly to body prefix`);
+
         // Dark-mode & light-mode WCAG contrast check for extract/cloze <mark> & spans
         // (including adversarial Obsidian/community dark-theme `mark { color: #000 }` rules).
         for (const theme of [

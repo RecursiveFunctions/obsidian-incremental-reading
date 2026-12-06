@@ -49,6 +49,8 @@ export class IrPlacementPriorityView extends ItemView {
   }
 
   private render(): void {
+    this.handle?.dispose();
+    this.handle = null;
     const container = this.contentEl;
     container.empty();
     container.addClass("ir-placement-priority-view");

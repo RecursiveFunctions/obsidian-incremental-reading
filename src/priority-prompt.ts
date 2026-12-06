@@ -39,10 +39,14 @@ export function createPriorityField(
  */
 export function parseCandidatePriority(raw: string): number | null {
   const trimmed = raw.trim();
-  if (trimmed === "") return null;
-  const n = Number(trimmed);
+  const stripped = trimmed.endsWith("%")
+    ? trimmed.slice(0, -1).trim()
+    : trimmed;
+  if (stripped === "") return null;
+  const n = Number(stripped);
   if (!Number.isFinite(n)) return null;
-  return clampPriority(n);
+  const clamped = clampPriority(n);
+  return Object.is(clamped, -0) ? 0 : clamped;
 }
 
 export interface PriorityPromptHandle {
@@ -246,12 +250,28 @@ export function mountPriorityEditor(
     }
   });
   render();
+  let focusTimer: ReturnType<typeof setTimeout> | null = null;
   if (shouldAutoFocusPriorityInput(options.autoFocusInput)) {
-    setTimeout(() => position.focus(), 0);
+    focusTimer = setTimeout(() => {
+      focusTimer = null;
+      if (!closed) position.focus();
+    }, 0);
   }
   return {
-    cancel: () => close(false),
-    dispose: () => { closed = true; },
+    cancel: () => {
+      if (focusTimer !== null) {
+        clearTimeout(focusTimer);
+        focusTimer = null;
+      }
+      close(false);
+    },
+    dispose: () => {
+      if (focusTimer !== null) {
+        clearTimeout(focusTimer);
+        focusTimer = null;
+      }
+      closed = true;
+    },
   };
 }
 
@@ -333,12 +353,26 @@ export function mountPlacementPriorityInput(
   };
   host.addEventListener("keydown", onKey);
 
+  let focusTimer: ReturnType<typeof setTimeout> | null = null;
   if (shouldAutoFocusPriorityInput(options.autoFocusInput)) {
-    setTimeout(() => input.focus(), 0);
+    focusTimer = setTimeout(() => {
+      focusTimer = null;
+      if (!closed) input.focus();
+    }, 0);
   }
   return {
-    cancel: () => close(null),
+    cancel: () => {
+      if (focusTimer !== null) {
+        clearTimeout(focusTimer);
+        focusTimer = null;
+      }
+      close(null);
+    },
     dispose: () => {
+      if (focusTimer !== null) {
+        clearTimeout(focusTimer);
+        focusTimer = null;
+      }
       if (closed) return;
       closed = true;
       host.removeEventListener("keydown", onKey);
@@ -404,14 +438,27 @@ export function openPriorityPrompt(
     onCancel?.();
   });
 
-  setTimeout(() => input.focus(), 0);
+  let focusTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+    focusTimer = null;
+    if (!closed) input.focus();
+  }, 0);
 
   return {
     cancel: () => {
+      if (focusTimer !== null) {
+        clearTimeout(focusTimer);
+        focusTimer = null;
+      }
       if (closed) return;
       close();
       onCancel?.();
     },
-    dispose: () => { closed = true; },
+    dispose: () => {
+      if (focusTimer !== null) {
+        clearTimeout(focusTimer);
+        focusTimer = null;
+      }
+      closed = true;
+    },
   };
 }

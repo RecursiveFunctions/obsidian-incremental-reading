@@ -94,7 +94,14 @@ export class TouchSelectionModel {
     if (this.heldSlotId && this.heldSlotId !== next.slotId) {
       this.clearHeld();
     }
-    this.snapshot = next;
+    const sanitizedOffsets =
+      next.offsets &&
+      Number.isFinite(next.offsets.start) &&
+      Number.isFinite(next.offsets.end) &&
+      next.offsets.end > next.offsets.start
+        ? next.offsets
+        : null;
+    this.snapshot = { ...next, offsets: sanitizedOffsets };
   }
 
   /**
@@ -112,10 +119,8 @@ export class TouchSelectionModel {
   }
 
   getActiveSnapshot(slotId: ElementId, nowMs: number): TouchSelectionSnapshot | null {
+    void nowMs;
     if (!this.snapshot || this.snapshot.slotId !== slotId) return null;
-    if (nowMs - this.snapshot.capturedAtMs > SELECTION_COLLAPSE_GRACE_MS * 20) {
-      return this.snapshot;
-    }
     return this.snapshot;
   }
 

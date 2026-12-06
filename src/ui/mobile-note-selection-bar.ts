@@ -54,6 +54,7 @@ export function registerMobileNoteSelectionBar(
   let lastValidProbe: MobileNoteSelectionProbe | null = null;
   let lastValidAtMs = 0;
   let graceTimer: number | null = null;
+  let inFlight = false;
 
   const clearGraceTimer = () => {
     if (graceTimer !== null) {
@@ -155,9 +156,13 @@ export function registerMobileNoteSelectionBar(
         text: "Extract",
       });
       bindBtn(extBtn, () => {
+        if (inFlight) return;
+        inFlight = true;
         lastValidProbe = null;
         setVisible(false);
-        void hooks.onExtract();
+        void Promise.resolve(hooks.onExtract()).finally(() => {
+          inFlight = false;
+        });
       });
     }
 
@@ -168,9 +173,13 @@ export function registerMobileNoteSelectionBar(
         text: "Cloze",
       });
       bindBtn(clzBtn, () => {
+        if (inFlight) return;
+        inFlight = true;
         lastValidProbe = null;
         setVisible(false);
-        void hooks.onCloze();
+        void Promise.resolve(hooks.onCloze()).finally(() => {
+          inFlight = false;
+        });
       });
     }
 

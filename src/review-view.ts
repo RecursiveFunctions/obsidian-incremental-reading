@@ -271,10 +271,15 @@ import {
 } from "./ir/concepts-references";
 import { renderElementTelemetryDrawer } from "./ui/telemetry-drawer";
 import {
+  closeMobileActionSheet,
   openMobileActionSheet,
   partitionOverflowActionsForSheet,
   type MobileSheetActionItem,
 } from "./ui/mobile-action-sheet";
+import {
+  resolvePostUndoCursor,
+  type PreDrillUndoMeta,
+} from "./ir/review-undo";
 
 export const IR_REVIEW_VIEW_TYPE = "ir-review-view";
 
@@ -483,6 +488,10 @@ export class IrReviewView extends ItemView {
   /** In-dock success line; survives the next renderCard until it fades. */
   private pendingFlash: string | null = null;
   private pendingFlashUndo = false;
+  private preDrillUndoSnapshot: {
+    meta: PreDrillUndoMeta<SessionBarPhase>;
+    queue: ReviewSlot[];
+  } | null = null;
   private flashClearTimer: number | null = null;
   private async runAction<T>(action: () => Promise<T>): Promise<T | undefined> {
     return this.actionGate.run(async () => {
@@ -1141,6 +1150,8 @@ export class IrReviewView extends ItemView {
   }
 
   async onClose(): Promise<void> {
+    this.renderSeq += 1;
+    closeMobileActionSheet();
     this.closePrioritySheet();
     this.closeSourceContextSheet();
     this.reportSessionState();
@@ -1831,15 +1842,24 @@ export class IrReviewView extends ItemView {
       if (!container || !container.firstChild || !container.lastChild) {
         return null;
       }
-      if (typeof range.intersectsNode === "function" && !range.intersectsNode(container)) {
+      const doc = container.ownerDocument;
+      const bounds = doc.createRange();
+      bounds.selectNodeContents(container);
+      // Strict interior overlap: reject selections that merely touch the start
+      // or end boundary of `container` from outside (e.g. triple-clicking the
+      // breadcrumb header right above `.ir-review-main-body`).
+      if (
+        range.compareBoundaryPoints(Range.END_TO_START, bounds) >= 0 ||
+        range.compareBoundaryPoints(Range.START_TO_END, bounds) <= 0
+      ) {
         return null;
       }
       const clamped = range.cloneRange();
-      if (!container.contains(clamped.startContainer)) {
-        clamped.setStartBefore(container.firstChild);
+      if (clamped.compareBoundaryPoints(Range.START_TO_START, bounds) < 0) {
+        clamped.setStart(bounds.startContainer, bounds.startOffset);
       }
-      if (!container.contains(clamped.endContainer)) {
-        clamped.setEndAfter(container.lastChild);
+      if (clamped.compareBoundaryPoints(Range.END_TO_END, bounds) > 0) {
+        clamped.setEnd(bounds.endContainer, bounds.endOffset);
       }
       if (clamped.collapsed || !clamped.toString().trim()) return null;
       return { surface, container, clampedRange: clamped };
@@ -3440,6 +3460,7 @@ export class IrReviewView extends ItemView {
       }
     }
     if (seq !== this.renderSeq) return;
+    this.closeSourceContextSheet();
     const host = this.cardHostEl ?? this.contentEl;
     host.empty();
     this.syncMobileEditChrome();
@@ -3520,7 +3541,6 @@ export class IrReviewView extends ItemView {
 
     const cap = this.capability;
     const compactDock = shouldUseCompactReviewDock(cap.tier, Platform.isMobile);
-    this.closeSourceContextSheet();
     const columns = host.createDiv({
       cls: `ir-review-columns ir-review-columns--${cap.tier}`,
     });
@@ -3697,6 +3717,10 @@ export class IrReviewView extends ItemView {
           sourceCtx.path,
           this,
         );
+        if (seq !== this.renderSeq) {
+          if (cap.sourceLayout === "sheet") this.closeSourceContextSheet();
+          return;
+        }
         paintIrSourceMarksInElement(
           ctxBody,
           marks.map((m) => {
@@ -3781,6 +3805,7 @@ export class IrReviewView extends ItemView {
         this.attachDocProgress(mainCol, scroll);
       }
     }
+    if (seq !== this.renderSeq) return;
 
     if (mobileCompactEdit) {
       resetMobileKeyboardBaseline();
@@ -4285,6 +4310,7 @@ export class IrReviewView extends ItemView {
     this.sessionComplete = false;
     this.neuralEndedEarly = false;
     this.lastReversible = null;
+    this.preDrillUndoSnapshot = null;
     this.gradedSlotIds.clear();
     this.advancedSlotIds.clear();
     this.processedSlotIds.clear();
@@ -5279,14 +5305,40 @@ export class IrReviewView extends ItemView {
         err,
       );
     }
-    if (this.index > 0) {
-      const prev = this.queue[this.index - 1];
-      if (prev && prev.element.id === result.targetId) {
-        void this.previous();
-        return;
-      }
+    const decision = resolvePostUndoCursor({
+      targetId: result.targetId,
+      queueIds: this.queue.map((s) => s.element.id),
+      index: this.index,
+      sessionComplete: this.sessionComplete,
+      sessionPhase: this.sessionPhase,
+      preDrill: this.preDrillUndoSnapshot?.meta ?? null,
+    });
+    if (decision.kind === "step-back") {
+      await this.previousNow();
+      return;
     }
-    void this.renderCard();
+    if (decision.kind === "restore-pre-drill" && this.preDrillUndoSnapshot) {
+      const preQueue = this.preDrillUndoSnapshot.queue;
+      const updated = this.elementsById.get(result.targetId);
+      if (updated) {
+        for (const s of preQueue) {
+          if (s.element.id === result.targetId) s.element = updated;
+        }
+      }
+      this.queue = preQueue;
+      this.index = decision.nextIndex;
+      this.sessionPhase = decision.sessionPhase;
+      this.isNeural = decision.isNeural;
+      this.sessionComplete = false;
+      this.revealed = false;
+      this.editing = false;
+      this.loadedSlotId = null;
+      this.preDrillUndoSnapshot = null;
+      this.reportSessionState();
+      await this.renderCard();
+      return;
+    }
+    await this.renderCard();
   }
 
   /** True when there is no collection to review (first run or restore). */
@@ -5345,6 +5397,10 @@ export class IrReviewView extends ItemView {
    * cleared the moment a grade lands.
    */
   private async tryUndoLast(): Promise<void> {
+    await this.runAction(() => this.tryUndoLastNow());
+  }
+
+  private async tryUndoLastNow(): Promise<void> {
     if (this.lastReversible) {
       await this.undoLastReversible();
       return;
@@ -7149,12 +7205,28 @@ export class IrReviewView extends ItemView {
           this.settings.randomizeDrill,
         );
         if (drillSlots.length > 0) {
+          const prevSlot =
+            this.index > 0 ? this.queue[this.index - 1] : undefined;
+          this.preDrillUndoSnapshot = prevSlot
+            ? {
+                meta: {
+                  lastGradedId: prevSlot.element.id,
+                  queueIds: this.queue.map((s) => s.element.id),
+                  indexBeforeAdvance: this.index - 1,
+                  sessionPhase: this.sessionPhase,
+                  isNeural: this.isNeural,
+                },
+                queue: this.queue.slice(),
+              }
+            : null;
           this.sessionPhase = "drill";
           this.isNeural = false;
           this.queue = drillSlots;
           this.index = 0;
           this.sessionComplete = false;
-          this.flash(`Final Drill · ${drillSlots.length} left`);
+          this.flash(`Final Drill · ${drillSlots.length} left`, {
+            showUndo: Boolean(prevSlot),
+          });
           await this.renderCard();
           return;
         }
@@ -7556,6 +7628,7 @@ export class IrReviewView extends ItemView {
   }
 
   private async applyDrillExposure(slot: ReviewSlot, g: Grade): Promise<void> {
+    this.preDrillUndoSnapshot = null;
     const dayKey = repetitionDayKey();
     const curDrill = await this.ledger.readDrill(dayKey, this.elementsById);
     const { state: nextDrill, passed } = applyDrillGrade(

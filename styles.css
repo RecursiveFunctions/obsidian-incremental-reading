@@ -4965,6 +4965,12 @@ button.ir-concept-chip {
 }
 
 /* Keep Cloze hint / inline bars wrap-safe and 16px anti-zoom on narrow portrait phones */
+.view-content > .ir-hint-bar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+}
+
 .ir-review--mobile .ir-hint-bar,
 .is-mobile .ir-hint-bar {
   flex-wrap: wrap;

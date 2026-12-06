@@ -394,8 +394,15 @@ import {
 } from "./src/ir-mobile-fab";
 import { mobileAuxiliaryChromeShouldShow, sessionHubKinds } from "./src/ir/mobile-hub";
 import { radialAnchorCenterBottom } from "./src/ir/mobile-viewport";
-import { openMobileCaptureSheet } from "./src/ir/mobile-capture";
-import { openMobileHubSheet } from "./src/ui/mobile-hub-sheet";
+import {
+  closeMobileCaptureSheet,
+  openMobileCaptureSheet,
+} from "./src/ir/mobile-capture";
+import {
+  closeMobileHubSheet,
+  openMobileHubSheet,
+} from "./src/ui/mobile-hub-sheet";
+import { closeMobileActionSheet } from "./src/ui/mobile-action-sheet";
 import { registerMobileNoteSelectionBar } from "./src/ui/mobile-note-selection-bar";
 import { resolveUnifiedMobileHubEnabled } from "./src/ir/viewport-tiers";
 
@@ -2183,6 +2190,9 @@ export default class IncrementalReadingPlugin extends Plugin {
       window.clearTimeout(this.goneSettleTimer);
       this.goneSettleTimer = null;
     }
+    closeMobileActionSheet();
+    closeMobileHubSheet();
+    closeMobileCaptureSheet();
     this.pdfHighlights?.detach();
     this.pdfRectCancel?.();
     this.pdfRectCancel = null;
@@ -2213,7 +2223,6 @@ export default class IncrementalReadingPlugin extends Plugin {
    * its caller would require touching ~20 sites instead of one.
    */
   private async refreshStatusBar(refreshDecorations = true): Promise<void> {
-    if (!this.statusBarEl) return;
     if (!this.ledger) return;
     try {
       const { state, recentEvents, lastDueChange, createdTimestamps } = await this.ledger.loadView();
@@ -2232,22 +2241,26 @@ export default class IncrementalReadingPlugin extends Plugin {
       }
       // Mobile has no status bar; the FAB badge is the same number.
       setWorkspaceIrFabDue(load.due);
-      renderStatusBar(
-        this.statusBarEl,
-        load,
-        () => void this.startReview(),
-        (evt) => this.showStatusBarMenu(evt),
-      );
+      if (this.statusBarEl) {
+        renderStatusBar(
+          this.statusBarEl,
+          load,
+          () => void this.startReview(),
+          (evt) => this.showStatusBarMenu(evt),
+        );
+      }
       this.refreshAuxiliaryViews();
       if (refreshDecorations) void this.refreshExtractDecorations(state);
     } catch (e) {
       console.error("Incremental Reading: status bar refresh failed", e);
       setWorkspaceIrFabDue(0);
-      renderStatusBarError(
-        this.statusBarEl,
-        () => void this.startReview(),
-        (evt) => this.showStatusBarMenu(evt),
-      );
+      if (this.statusBarEl) {
+        renderStatusBarError(
+          this.statusBarEl,
+          () => void this.startReview(),
+          (evt) => this.showStatusBarMenu(evt),
+        );
+      }
     }
   }
 

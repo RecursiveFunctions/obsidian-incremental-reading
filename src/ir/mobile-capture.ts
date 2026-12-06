@@ -26,6 +26,10 @@ const SHEET_BACKDROP = "ir-mobile-capture-backdrop";
 
 let activeCaptureClose: (() => void) | null = null;
 
+export function closeMobileCaptureSheet(): void {
+  activeCaptureClose?.();
+}
+
 /**
  * Open the thumb-friendly Quick Capture bottom sheet directly (invoked by
  * long-pressing the unified Workspace FAB or tapping Capture in the Mobile Hub, #65).
@@ -135,8 +139,16 @@ export function openMobileCaptureSheet(hooks: MobileCaptureHooks): () => void {
     }
   });
 
-  window.setTimeout(() => textarea.focus(), 100);
-  return closeSheet;
+  const focusTimer = window.setTimeout(() => {
+    if (!closed && textarea.isConnected) textarea.focus();
+  }, 100);
+  const origClose = closeSheet;
+  const closeWithTimer = () => {
+    window.clearTimeout(focusTimer);
+    origClose();
+  };
+  if (activeCaptureClose === origClose) activeCaptureClose = closeWithTimer;
+  return closeWithTimer;
 }
 
 export function registerMobileCapture(

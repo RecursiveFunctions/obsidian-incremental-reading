@@ -88,6 +88,8 @@ export function promptClozeHintInline(
     submit.addEventListener("click", () => trySubmit());
     cancel.addEventListener("click", () => finish({ ok: false }));
 
-    requestAnimationFrame(() => input.focus());
+    requestAnimationFrame(() => {
+      if (!finished && input.isConnected) input.focus();
+    });
   });
 }

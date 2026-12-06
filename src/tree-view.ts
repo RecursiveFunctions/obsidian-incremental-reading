@@ -55,6 +55,7 @@ import {
 } from "./ir/viewport-tiers";
 import { applyKeyboardAwareBottomSheet } from "./ir/mobile-viewport";
 import {
+  closeMobileActionSheet,
   openMobileActionSheet,
   type MobileSheetActionItem,
 } from "./ui/mobile-action-sheet";
@@ -436,6 +437,7 @@ export class IrTreeView extends ItemView {
   }
 
   async onClose(): Promise<void> {
+    closeMobileActionSheet();
     this.closeActiveSheet();
     this.renderToken += 1;
     this.cachedSnapshot = null;

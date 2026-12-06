@@ -90,6 +90,10 @@ export interface OpenMobileActionSheetOptions {
 
 let activeActionSheetClose: (() => void) | null = null;
 
+export function closeMobileActionSheet(): void {
+  activeActionSheetClose?.();
+}
+
 export function openMobileActionSheet(
   opts: OpenMobileActionSheetOptions,
 ): () => void {

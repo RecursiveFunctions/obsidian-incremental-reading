@@ -13,6 +13,10 @@ const HUB_SHEET_CLASS = "ir-mobile-hub-sheet";
 
 let activeClose: (() => void) | null = null;
 
+export function closeMobileHubSheet(): void {
+  activeClose?.();
+}
+
 export interface MobileHubSheetOptions {
   dueCount?: number;
   onQuickCapture?: () => void;
