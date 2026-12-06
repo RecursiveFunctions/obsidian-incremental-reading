@@ -7,191 +7,155 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.18.0] — 2026-12-06
+## [0.18.0] - 2026-12-06
 
 ### Added
 
-- **Click-to-reveal single-card image occlusion & browser capture inbox**: Image occlusion adds **Click to reveal (single card)** alongside *Hide all* and *Hide one* — draw rectangles (`R`) or polygons (`P`) on one card and tap or press `1`–`9` to uncover masks in any order before pressing `Space` to reveal the rest and grade. Also imports pending clips from `<vault>/.ir/inbox` and `obsidian://ir-capture` links from the **IR Capture** browser extension (multi-tab priority spreading, extracts/clozes, and video timestamps).
-- **Report a bug button & optional debug logging**: Settings adds a **Diagnostics** section (plus **Report a bug** command) that copies versions, settings, and recent activity (paths and ids only, never note text) and opens the GitHub form, with an optional **Debug logging** toggle.
+- Image occlusion now includes a single-card **Click to reveal** mode alongside *Hide all* and *Hide one*. Draw rectangles (`R`) or polygons (`P`) on one card and tap or press `1`-`9` to uncover masks in any order before pressing `Space` to reveal the rest and grade.
+- Added `<vault>/.ir/inbox` and `obsidian://ir-capture` support for the companion **IR Capture** browser extension, importing batched research tabs with spread priorities, mid-article extracts or clozes, and video/audio timestamps without adding network code to the plugin.
+- Added a **Diagnostics** section in Settings (plus a **Report a bug** command) that copies plugin/Obsidian versions, settings, and sanitized session activity (file paths and IDs only, never note text) to your clipboard and opens the GitHub issue form, along with an opt-in **Debug logging** toggle.
 
 ### Fixed
 
-- **Sharp, accurate PDF source highlights**: PDF highlights and region crops now line up with the text instead of sitting down and right, highlight only selected characters rather than whole lines, paint overlapping extracts on the same line, keep marks when promoted to a note, and clear stale marks if a source PDF was deleted.
-- **Extract across formatted lists & short or repeated phrases**: Selecting bulleted, numbered, or task list items with bold, code, or links now extracts cleanly along line boundaries, and short or repeated Reading-mode selections use surrounding context automatically.
-- **Mobile review, sheets, & dark-mode highlights**: 4-button grading fits on one row with Priority in the top bar, Priority sheets add a touch slider and presets without auto-popping the keyboard, Source Context and `⋯` menus open as bottom sheets, graded cards show a one-tap **Undo** pill, PDF extracts stay focused on the card text on mobile, portrait keyboards slim inactive rows and lift sheets above the keyboard, duplicate Extract/Cloze bars are gone, and dark-mode highlights keep crisp light text.
+- PDF source highlights and region crops now line up accurately with the text, highlight only the characters you selected instead of whole lines, paint overlapping extracts on the same line, keep their marks when promoted to a note, and clear stale marks if a source PDF was deleted.
+- Extracting across bulleted, numbered, or task lists with bold text, inline code, or links now maps cleanly along line boundaries, and short or repeated Reading-mode selections use surrounding context automatically.
+- Polished the mobile layout across phones and tablets: 4-button grading fits on one row with Priority in the top bar, Priority sheets use a touch slider and presets without popping up the keyboard, Source Context and `...` menus open as bottom sheets, graded cards show a one-tap **Undo** pill, PDF extracts stay focused on the card text on mobile, portrait keyboards tuck away inactive rows and lift sheets above the keyboard, duplicate Extract/Cloze bars are gone, and dark-mode highlights keep readable light text.
 
-## [0.17.1] — 2026-11-27
+## [0.17.1] - 2026-11-27
 
 ### Fixed
 
-- **Cleaner review bars on Android tablets and landscape screens**: Tablets and landscape mobile panes now keep the review dock on one compact row of grade buttons plus `⋯` instead of stacking all 11 desktop action buttons, freeing up much more room to read. 8-inch Android tablets are now recognized properly as tablets in both portrait and landscape, and opening Element Info (`Info`) scrolls inside its own panel instead of pushing your grade buttons behind Obsidian's floating mobile toolbar.
-- **Mobile bottom sheets, narrow phone drawers, and touch targets**: Bottom sheets in Collection and Review (`Filters`, `Collection actions`, `Bookmarks`, and `Priority`) now open cleanly above Obsidian's bottom navigation bar and stay clear of Android's 3-button system bar so bottom options are never blocked. Fixed sideways overflow in Collection tool drawers and image occlusion toolbars on narrow phones, bumped checkboxes and quiz/drawer buttons up to comfortable finger tap sizes, and silenced the one-time SM-20 switch prompt on vaults already using SM-20.
-- **Smoother touch image occlusion**: You can now run `Image occlusion items from image` straight from any note or reading topic that has an embedded diagram without opening the raw image file first. Polygon masks now draw with finger taps, snap closed more forgivingly when you tap back on the first point, include an `Undo point` button, and stay steady without scrolling the page, flashing the image, or popping up the keyboard mid-draw.
+- Android tablets and landscape mobile screens now keep the review dock on one compact row of grade buttons plus `...` instead of stacking all 11 desktop buttons. 8-inch Android tablets are detected properly in both orientations, and Element Info (`Info`) scrolls inside its own panel instead of pushing grade buttons behind Obsidian's floating mobile bar.
+- Mobile bottom sheets in Collection and Review (`Filters`, `Collection actions`, `Bookmarks`, and `Priority`) now clear Obsidian's bottom navigation bar and Android's 3-button system bar, sideways overflow in narrow phone drawers and image occlusion toolbars is gone, touch targets are larger, and vaults already on SM-20 no longer see the one-time switch prompt.
+- You can now start `Image occlusion items from image` directly from any note or reading card containing an embedded diagram. Polygon masks draw cleanly with finger taps, snap closed more easily on the starting point, include an `Undo point` button, and no longer scroll the page, flash the image, or pop up the keyboard mid-draw.
 
-## [0.17.0] — 2026-11-27
+## [0.17.0] - 2026-11-27
 
 ### Added
 
-- **All five SuperMemo 20 schedulers working together, plus optional 0 to 5 grading**: SM-20 now runs SuperMemo 20's Algorithm Arena (`SM-2`, `SM-15`, `SM-19`, `SM-20`, and `FSRS`) at the same time, gradually giving more weight to whichever model predicts your memory best over 100 to 200 reviews (with manual sliders in Settings if you want to tune the mix). Sibling cards created on the same day spread out across nearby days instead of clumping together, grade-button previews match what gets scheduled, Undo rolls a fresh interval, and existing vaults upgrade in the background without moving any current due dates. You can also switch to SuperMemo's `0` to `5` grading scale, shown as a 2x3 Fail/Pass grid on narrow panes and phones.
-- **Interactive quizzes, polygon occlusion, Concept Groups, and inherited citations**: Added typed Spell-Pad clozes (`{{c1:=answer}}`), multiple-choice (`ir-mcq`), and step-ordering (`ir-order`) quizzes (plus editor insert commands) that highlight the recommended grade on reveal so `Space` confirms it. The image occlusion editor now draws multi-point polygons alongside rectangles, Concept Groups route new extracts and cards into dedicated folders with templates and default priorities, source citations pass down automatically to child extracts and cards, and new chop commands trim finished reading text before or after your cursor.
-- **3-year workload simulator, cleaner drawers, and SuperMemo import/export preview**: IR stats adds a Simulator tab to forecast daily reviews, backlog, and retention up to 3 years out, plus a stability-gain heatmap and scheduler accuracy comparisons. Element Info (`I`) gets a live forgetting curve and tucks detailed fields behind collapsible sections so panels stay easy to scan. Collection adds numeric range filters, Spread Priorities, subset search-and-replace, collection repair, and a preview drawer for importing and exporting SuperMemo `.xml`, Q&A `.txt`, and binary collections.
+- SuperMemo 20 now runs all five memory models (`SM-2`, `SM-15`, `SM-19`, `SM-20`, and `FSRS`) together, gradually shifting weight toward whichever model predicts your recall best over 100 to 200 reviews (with manual sliders in Settings). Sibling cards spread across nearby days instead of clumping, button previews match scheduled intervals, Undo rolls a fresh interval, existing vaults upgrade without moving current due dates, and an optional `0` to `5` grading scale renders as a `2x3` Fail/Pass grid on narrow screens.
+- Added typed spelling clozes (`{{c1:=answer}}`), multiple-choice (`ir-mcq`), and step-ordering (`ir-order`) quizzes that highlight the suggested grade on reveal so `Space` confirms it, plus multi-point polygon image masks, Concept Groups (routing extracts and cards into dedicated folders with templates and default priorities), inherited source citations, and commands to chop finished reading text before or after your cursor.
+- Stats adds a 3-year workload and retention simulator, a stability-gain heatmap, and model accuracy comparisons. Element Info (`I`) adds a live forgetting curve with collapsible details, and Collection adds numeric range filters, **Spread Priorities**, subset search-and-replace, collection repair, and two-way SuperMemo `.xml`, Q&A `.txt`, and binary import/export previews.
 
-## [0.16.0] — 2026-11-26
-
-### Added
-
-- **Video and audio incremental reading**: You can now mark local video and audio files (`mp4`, `webm`, `mp3`, `m4a`, `ogg`, `wav`) — or notes pointing to a media stream — as IR topics. Review opens a built-in player that picks up right where you left off, pauses automatically at the end of a clip, shows your extracted clips on a timeline bar, and lets you mark start/stop points and extract timestamped clips with `Alt+X` (all 100% offline-first).
-- **Keep going when you finish today's queue**: The "Nothing due right now" and "Session complete" screens now have a one-click button (plus `Alt+Shift+A`) to pull your next batch of soonest-due cards into today's session — and you can still undo the whole batch in one step if you change your mind.
-- **Smarter leech options, interval chart, and CSV exports**: Added early "semi-leech" warnings when a card is one lapse away from becoming a leech, along with a simple setting to handle leeches manually, warn early, auto-postpone, or auto-reset on a fail. Stats also gets a new interval-spread bar chart and one-click CSV exports for recall and category difficulty, plus smoother daily tie-shuffling in custom queues.
-
-### Fixed
-
-- **PDF highlights on bullet lists and full-page extracts**: Extracting multi-bullet passages or whole pages from PDFs now highlights every selected line consistently instead of skipping bullets or paragraphs, and Review reuses its own PDF tab cleanly as you move from card to card.
-- **Safer multi-select holds and reused note names**: Holding `Ctrl` selections in one note or PDF and pressing `Alt+X` somewhere else now warns you instead of quietly dropping what you held. Creating new clozes or extracts at a filename that used to belong to a renamed or deleted note works reliably again, alongside fixes for multi-cursor editor extracts, orphan recovery, and SuperMemo history imports.
-
-## [0.15.4] — 2026-11-23
-
-### Fixed
-
-- **Highlights now show up right where you place them, in any mode**: Fixed a timing bug where creating a cloze could drop its highlight position, hooked up live highlights inside the Review pane's built-in editor, and made sure unsaved edits are picked up right away instead of lagging behind disk saves.
-- **Short clozes and repeated words**: Short clozes like `ATP` or `SSH` (under 4 characters) now highlight properly in Preview and Reading mode, and repeated words or words near bold/italic text, links, or callouts highlight the exact spot you selected instead of jumping to another paragraph.
-- **Edited extracts and Windows line endings**: Making a cloze after editing an extract card no longer shifts the highlight to the wrong words, notes with Windows (`CRLF`) line endings stay lined up in the editor, and `Alt+X` / `Alt+Z` in normal note tabs won't get grabbed by a Review tab open in the background.
-
-## [0.15.3] — 2026-11-23
-
-### Fixed
-
-- **Block repeated reading interval stretch after `Previous` (`[`)** (`src/ir/review-keys.ts`, `src/review-view.ts`): Tracked reading elements already advanced via `Next` / `Space` in the active session (`advancedSlotIds`, `canAdvanceReadingInSession`) so stepping back with `[` and pressing `Space` advances the queue cursor without re-multiplying the element's interval or emitting duplicate `topic-advanced` events.
-- **Prevent duplicate cards and grading bars on overlapping renders** (`src/review-view.ts`): Serialized and coalesced `renderCard()` with `renderSeq` + `renderInFlight`, cleared `host` immediately before building card columns and dock controls, and awaited transition renders inside `advance()` and `previousNow()` before releasing `actionGate`.
-
-## [0.15.2] — 2026-11-23
-
-### Fixed
-
-- **Markdown heading extraction in Reading View & Live Preview** (`src/ir/selection-map.ts`, `main.ts`, `src/review-view.ts`): Skipped non-body preview chrome (`.mod-header`, `.inline-title`, `.metadata-container`, `.heading-collapse-indicator` SVGs) and scanned past textless children in `offsetAtBoundary` so selections starting on headings like `## examples` no longer fail mapping. Prioritized occurrence-aware fuzzy matching over `locateTextInBody` and added `expandSelectionAroundHeadingPrefix` so extracted cards preserve `## ` while clozes stay inside the heading.
-- **Cross-block heading highlight painting** (`src/ir/extract-reading-marks.ts`, `src/ir/fuzzy-text.ts`): Inserted block-boundary spacing in `wrapNthOccurrenceAcrossNodes` so extracts spanning a heading and following paragraph highlight accurately in one pass.
-
-## [0.15.1] — 2026-11-23
-
-### Fixed
-
-- **Legacy ledger ID compatibility** (`src/ir/model.ts`, `src/ir/ledger.ts`): Allowed `ev_mig_` / `el_mig_` migration IDs over 128 characters, `auto-postpone:<device>:<day>:<index>` event IDs containing colons, and `el_tomb:` / `el_restored:` sentinel targets on tombstone and restore events while still rejecting path-traversal and control characters.
-- **Ledger reconcile `VaultFs.remove` context** (`src/ir/ledger.ts`): Invoked `this.fs.remove(...)` directly instead of detaching the method reference, preventing `Cannot read properties of undefined (reading 'adapter')` when pruning stale `.ir/state/` or `.ir/tombstones.json` files through `ObsidianVaultFs`.
-
-## [0.15.0] — 2026-11-22
+## [0.16.0] - 2026-11-26
 
 ### Added
 
-- **3-layer progressive disclosure UX** (#61–#65): Calm Review dock with card-header utilities, humanized rank chip, unified `Reschedule…` bar, on-demand `Element Info (I)` telemetry drawer (`R%`, `S`, `D`, `SInc`, shadow intervals, rank/delta, reading stats), 3-tab `IR stats` (`Overview | Triage | Models & SM-20`) with clickable 20-category Priority FI subsets, collapsible **Advanced scheduling & SM-20** settings, and responsive `compact`/`medium`/`expanded` container tiers with the unified Mobile Hub FAB and Touch Selection Bar.
-- **Non-modal placement-priority panels** (#89, #90, #91): Unbound commands and context-menu entries to mark a note/PDF with an explicit placement priority (`Use default` or route already-IR files to the priority editor), bulk-stage folders and multi-selected files (`files-menu`) with default / fixed / even-spaced range priorities, and extract selections with `Use computed`, `Use default`, or 0–100 child priority while preserving parent A-Factor decay.
-- **SM-20 post-lapse curve, 3D `SInc` smoothing & retention reconciliation** (#68, #70, #73): Difficulty/lapse `0x00ce0600` scaling in `computePostLapseStability`, `smoothSm20SincCube` (`0x00a93480`/`0x00a93510`), `> 0.5` retention-bin outlier reconciliation (`0x00c243f0`) in `calibrateSm20Retrievability`, `computeBlendedForgettingCurveRetention` (`0x00cad6a0`), and non-positive interval (`0x00d1e8a0`) + grade/lapse mismatch (`0x00d1bde0`) repairs on SuperMemo import.
+- Local video and audio files (`mp4`, `webm`, `mp3`, `m4a`, `ogg`, `wav`) and notes linking to media streams can now be marked as reading topics. Review opens an offline-first player that resumes where you stopped, pauses at the end of a clip, shows extracted clips on a timeline bar, and extracts timestamped clips with `Alt+X`.
+- The "Nothing due right now" and "Session complete" screens now include a one-click button (plus `Alt+Shift+A`) to pull your next batch of soonest-due cards into today's session, with single-step undo.
+- Added early "semi-leech" warnings one lapse before a card becomes a leech, settings to warn, auto-postpone, or auto-reset on failure, an interval-spread bar chart in Stats, and one-click CSV exports for recall and priority difficulty.
 
 ### Fixed
 
-- **Scale & import hardening** (#74–#77, #82–#86, #92–#95): O(N) `planFinalOrder` + debounced Distribute inputs, Aho-Corasick title-mention matching in Neural review, O(N) colliding title suffixes, single-write frontmatter + `reconcileNew` batch import, `.mem` `filespace_slot` (`0x16`) + HTML/image attachment resolution, Delphi `TDateTime` clamping, vault-relative path containment, empty-quote guard in `resolveAnchor`, bookmark load-failure guard, `Later today` undo tagging, and divergence tooltip keys.
+- Multi-bullet and full-page PDF extracts now highlight every selected line consistently instead of skipping bullets or paragraphs, and Review reuses its PDF tab cleanly across cards.
+- Holding `Ctrl` selections in one note or PDF and pressing `Alt+X` elsewhere now warns instead of dropping held passages, and creating clozes or extracts at a filename previously used by a renamed or deleted note works reliably again.
 
-## [0.14.2] — 2026-11-21
+## [0.15.4] - 2026-11-23
+
+### Fixed
+
+- Creating a cloze now paints its source highlight right away, including inside Review's built-in editor and before unsaved edits finish writing to disk.
+- Short clozes under 4 characters (such as `ATP` or `SSH`) and repeated words near bold text, links, or callouts now highlight the exact occurrence you selected in Preview and Reading mode.
+- Making a cloze after editing an extract card keeps highlights lined up, Windows (`CRLF`) notes stay aligned in the editor, and `Alt+X` / `Alt+Z` in normal note tabs are no longer intercepted by a background Review tab.
+
+## [0.15.3] - 2026-11-23
+
+### Fixed
+
+- Stepping back to an already-read card with `[` (**Previous**) and pressing `Space` now moves forward in the session without stretching that reading card's interval a second time.
+- Rapid card transitions and resizes no longer stack duplicate cards or duplicate grading bars in the Review tab.
+
+## [0.15.2] - 2026-11-23
+
+### Fixed
+
+- Selecting text that starts on a Markdown heading in Reading mode or Live Preview now extracts and clozes cleanly, keeping the `##` heading level on extracted passages.
+- Extracts that span a heading and the paragraph right below it now paint their highlight across both blocks in Reading mode.
+
+## [0.15.1] - 2026-11-23
+
+### Fixed
+
+- Vaults migrated from older versions with long note paths or legacy auto-postpone IDs now load cleanly without validation errors.
+- Cleaning up outdated `.ir/` state or tombstone files during sync reconciliation no longer throws an adapter error.
+
+## [0.15.0] - 2026-11-22
 
 ### Added
 
-- **Vault-wide duplicate URL & content guard** (`src/ir/bulk-import.ts`, `main.ts`): `bulkImport` and mobile capture now check normalized URLs (ledger `anchor.url` plus Markdown frontmatter `url`/`source`) and content fingerprints (ledger text plus frontmatter-stripped Markdown bodies), surfacing a non-blocking Notice with **Open existing**, **Append as extract**, and **Import anyway** actions.
-- **Zero-dependency EPUB & HTML document importer** (`src/ir/zip-read.ts`, `src/ir/html-to-markdown.ts`, `src/ir/epub-opf.ts`, `src/ir/epub-import.ts`, `main.ts`): Added PKZIP decoding with zip-bomb caps, shared HTML-to-Markdown conversion (tables, lists, fenced code, `<img src>` / SVG `<image href>` attachment embeds), and `Import EPUB or HTML document` (plus file-menu entry) producing a Book parent topic, ordered Chapter child topics, wikilink TOC/cross-links, and attachments.
-- **SM-20 `Advance` & Obsidian `via search` review sessions** (`src/ir/manual-schedule.ts`, `src/ir/search-view.ts`, `src/review.ts`, `src/review-view.ts`, `src/tree-view.ts`, `main.ts`): Added priority-ordered `Advance` rescheduling across `[0..horizonDays]` (with undoable `manual-reschedule` events), `Review Obsidian search results (due / all)`, and `Review filtered` in Collection with a `via search` session provenance chip.
-- **Neural session `Due today` toggle** (`src/ir/neural.ts`, `src/ir/settings-data.ts`, `src/review.ts`, `src/review-view.ts`, `main.ts`): Added an inline `Due today` toggle chip (`neuralDueOnly`) on the Neural session bar that filters candidate/popped slots to elements due today while keeping unvisited seeds and associative bridges intact.
-- **Stats 26-week activity heatmap, rolling true retention & bounded leech triage** (`src/ir/leech.ts`, `src/ir/stats.ts`, `src/stats-view.ts`, `src/sm18-ir-mechanics.ts`, `src/settings.ts`, `main.ts`): Added interval-bounded leech detection (`maxLapseIntervalDays`), post-reset `failRate`, interactive leech threshold inputs and `Forget / Reset` action, 26-week calendar activity heatmap, 30-day rolling 7-day true retention trend, and simulated `(position, 100 - P)` dispersion curve preview in Settings.
+- Simplified Review, Collection, Stats, and Settings so everyday controls stay front and center while deeper numbers tuck into **Element Info** (`I`), tabbed **Stats** (`Overview`, `Triage`, `Models & SM-20`), collapsible advanced settings, and a cleaner mobile selection bar.
+- Added side-panel commands and file-menu actions to mark a note or PDF with a chosen priority, bulk-import folders or multi-selected files across an even priority range, and extract a passage with a custom priority right away.
+- Improved SuperMemo 20 post-lapse recovery, 3D stability-grid smoothing, recall curve calibration, and schedule cleanup when importing older SuperMemo collections.
+
+### Fixed
+
+- Faster priority redistribution and Neural title matching on large vaults, cleaner HTML/image handling during SuperMemo imports, and fixes for empty-quote anchors, `Later today` undo, and scheduler comparison tooltips.
+
+## [0.14.2] - 2026-11-21
+
+### Added
+
+- Importing web clips or notes now checks for matching URLs or duplicate text across your vault and offers **Open existing**, **Append as extract**, or **Import anyway** instead of creating silent duplicates.
+- Added **Import EPUB or HTML document** (also in the file menu) to turn books and saved articles into a parent book topic with ordered chapter topics, table-of-contents links, and local images.
+- Added SuperMemo-style **Advance** rescheduling to pull upcoming items forward in priority order, **Review Obsidian search results**, **Review filtered** in Collection, and a **Due today** chip inside Neural review.
+- Stats adds a 26-week review calendar heatmap, a 30-day rolling retention trend, and interval-aware leech detection with a confirmation-guarded **Forget / Reset** button.
 
 ### Changed
 
-- **SM-20 early-review stability damping & growth-floor bypass** (`src/ir/sm20-matrix.ts`, `src/ir/sm20-scheduler.ts`): Reviews completed before `prevS` (`elapsedDays < prevS` and `retrievability > desiredRetention`) proportionally scale stability gain by `(1 - R) / (1 - target)` and bypass the `1.1x` minimum interval growth floor.
+- Reviewing an SM-20 flashcard well ahead of its due date now scales stability growth proportionally instead of over-inflating the next interval.
 
 ### Fixed
 
-- **Mobile FAB viewport coordinates, bottom-nav clearance & active-review hiding** (`styles.css`, `src/ir/mobile-hub.ts`, `main.ts`): Added safe-area `right`/`bottom` positioning for `.ir-mobile-capture-fab` and `.ir-mobile-review-fab` (preventing `(0, 0)` header overlap), raised `.ir-mobile-shell` above Obsidian's mobile bottom bar, and auto-hid auxiliary mobile overlays while `IrReviewView` is active so `.ir-review-dock` is never obstructed.
-- **Mobile vertical scroll vs. swipe gesture collision** (`src/ir/review-touch-gestures.ts`): Guarded vertical (`up`/`down`) swipe locking when `.ir-review-swipe-zone` has scrollable vertical overflow so reading or scrolling long cards never triggers accidental advances or grades.
-- **Desktop Review overflow parity & Tablet Live Preview** (`src/review-view.ts`, `src/ir/review-live-preview.ts`, `styles.css`): Exposed `Jump interval…` and SM-20 `Advance…` via the `⋯` overflow menu on desktop, enabled Live Preview editing on tablets (`Platform.isTablet`), and widened the landscape tablet Source column.
-- **Collection mode-switch filter preservation & touch tap responsiveness** (`src/tree-view.ts`): Preserved active search text and type filters when toggling `Priority` ↔ `Sources` and bypassed the 300 ms double-click disambiguation timer on touch devices.
-- **Divergence Picker log scale & theme CSS variables** (`src/review-view.ts`, `styles.css`): Switched `DIVERGENCE_TRACK_SCALE` to `"log"` so long SM-20/SM-2 intervals do not crush short FSRS segments and replaced inline `hsl(...)` fills with Obsidian theme variables.
-- **Conditional Settings sub-sliders & Leech `Forget / Reset` confirmation** (`src/settings.ts`, `src/stats-view.ts`): Hid custom dispersion sliders unless `Priority queue preset` is `Custom`, hid `Priority-aware scheduling` sub-sliders when disabled, and added `promptConfirm` before `Forget / Reset` clears card memory in Stats Leech triage.
-- **SM-20 scheduler, matrix & priority A-Factor edge cases** (`src/ir/sm20-scheduler.ts`, `src/ir/sm20-matrix.ts`, `src/ir/ledger.ts`, `src/ir/priority-scheduling.ts`, `src/review-view.ts`, `main.ts`): Fixed 0-based `(dIdx-1, sIdx-1, rIdx-1)` indexing of `alg17/*.dat` 21×21×21 cubes to match `0x00cde2d0` (`ABC of SuperMemo 20` `StabilityIncrease.dat`), aligned `calibrateSm20Retrievability` with `0x00ce5140` + `0x00a8d320` (`Recall = A * R + B` weighted by `round(cases) + 1e-5`), bumped `sm20-matrix.json` cache schema to v2, inferred `elapsedDays` from `due` and `scheduledDays` when `lastReview` is absent, restricted the early-review growth-floor bypass to `elapsedDays < prevS && retrievability > desiredRetention`, excluded unmemorized first reps (`prevReps === 0`) and overridden grades from SM-20 matrix updates, handled compacted `afterEventId` cursors, and preserved valid `[1.01, 1.1)` reading A-Factors when priority scheduling is disabled.
-- **SuperMemo collection import fidelity** (`src/ir/sm-collection-import.ts`, `main.ts`): Recursively scanned nested `TFileSpace` bucket directories (`elements/<bucket>/<slot>.*`), accepted topic A-Factors down to `1.01`, filtered non-item / status codes (e.g. `grade = 8`) in `RepetitionHistory.dat`, decoded per-history `int16 / 10000` difficulty, and preserved authoritative `ElementInfo.dat` card schedules across `IrLedger` replay.
-- **Mercy, Postpone, JumpInterval & `Later today` consistency** (`src/ir/mercy.ts`, `src/ir/manual-schedule.ts`, `src/ir/stats.ts`, `src/ir/mercy-modal.ts`, `src/tree-view.ts`, `main.ts`): Excluded `later-today` events from `readingReps`, leech `recentPostponeCount` resets, and the 26-week activity heatmap; fixed `planAdvancedPostpone` (`dilute` no longer pulls future-due items backwards and `advance` shifts earlier from `entry.dueMs` clamped to `>= now`); accounted for already-protected overdue items in startup advanced auto-postpone; passed per-element priority-scheduled retention into `buildMercyEntries`; clamped far-future `YYYY-MM-DD` `JumpInterval` due timestamps; batched Collection `bulkPostpone` under a single undoable `batchId` with frontmatter `ir-due` sync; and guarded `undoLastMercy` against `card-reset`.
+- Mobile floating buttons now stay clear of headers and bottom navigation bars and hide automatically during Review, scrolling long cards no longer triggers accidental vertical swipes, tablets support Live Preview editing in Review, Collection keeps your active filter when switching between `Priority` and `Sources`, and the scheduler comparison bar uses a logarithmic scale so multi-year intervals do not squash shorter ones.
 
-## [0.14.1] — 2026-11-20
+## [0.14.1] - 2026-11-20
 
 ### Fixed
 
-- **Mobile shell, Capture FAB, and Review FAB `.is-hidden` rules & immediate toggle sync** (`styles.css`, `main.ts`, `src/settings.ts`): Added `display: none` rules for `.ir-mobile-shell.is-hidden`, `.ir-mobile-capture-fab.is-hidden`, and `.ir-mobile-review-fab.is-hidden`, and triggered `refreshMobileVisibility()` immediately when mobile settings toggles change (#48).
-- **Review edit-mode selection loss on toolbar click** (`src/review-view.ts`): Kept `.ir-review-textarea` enabled (`readOnly` instead of `disabled`) while `runAction` is active and fell back to `.ir-review-textarea` in `resolveSelection()` when focus shifts to a dock button (#49).
-- **CRLF and UTF-8 BOM frontmatter stripping & offset alignment** (`src/ir/frontmatter-body.ts`, `src/ir/extract-decorations.ts`, `src/ir/extract-range.ts`): Unified `FRONTMATTER_RE` (`/^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/`) across frontmatter stripping, body offset mapping, and decoration/editor range calculation (#47).
-- **First-run migration `metadataCache` readiness guard** (`main.ts`): Added `awaitMetadataCacheReady()` before `enumerateIrNotes()` in `runMigrationIfOwed` and aborted empty migration commits when markdown files exist with unindexed `metadataCache` entries (#44).
-- **Startup orphan recovery $O(N \cdot M)$ scaling bottleneck** (`src/ir/orphan-notes.ts`): Pre-sorted ledger events once, indexed historical and vault paths by basename and prefix rewrite, and maintained incremental collection sort order during `planOrphanRecoveries` (#45).
-- **Obsidian API version floor & adapter guards** (`manifest.json`, `versions.json`, `main.ts`, `src/ir/obsidian-vault-fs.ts`): Raised `minAppVersion` to `1.7.2`, added `trashFileSafe` and `getAvailableAttachmentPathSafe` fallbacks in `main.ts`, and guarded `adapter.mkdir` / `adapter.remove` in `ObsidianVaultFs` (#46).
+- Toggling mobile floating buttons in Settings now updates them right away without reloading Obsidian (#48), and clicking toolbar buttons while editing a Review card keeps your text selection intact (#49).
+- Notes with Windows (`CRLF`) line endings or UTF-8 BOM headers now align highlights and extracts accurately (#47).
+- First-run vault migration waits for Obsidian's metadata cache to finish indexing (#44), startup orphan recovery is much faster on large vaults (#45), and older Obsidian `1.7.2+` file adapter calls have safe fallbacks (#46).
 
-## [0.14.0] — 2026-11-19
+## [0.14.0] - 2026-11-19
 
 ### Added
 
-- **Pure analytical SM-20 item scheduler & unified dispatcher** (`src/ir/sm20-scheduler.ts`, `src/ir/item-scheduler.ts`, `src/ir/grade-divergence.ts`, `src/ir/grade-preview.ts`, `src/review-view.ts`): Added SuperMemo 20's analytical stability-increase (`SInc`) item scheduler with bankers-rounded 1..20 difficulty/stability/repetition axis transforms, minimum interval growth floor, and lossless switching between `sm20` and `fsrs`. Upgraded the post-grade Divergence Picker to compare all four schedulers (`SM-20`, `FSRS`, `DSR`, `SM-2`).
-- **SM-20 new-vault default & one-time upgrade offer** (`src/ir/settings-data.ts`, `src/ir/settings-resolve.ts`, `src/sm20-offer-modal.ts`, `src/settings.ts`, `src/stats-view.ts`, `main.ts`): New installs default to `SM-20` while existing vaults grandfather to `FSRS-6` and display a one-time modal offering to switch or keep current settings.
-- **SM-20 queue randomization curve, priority postpone ceiling & 20-category forgetting index** (`src/sm18-ir-mechanics.ts`, `src/queue.ts`, `src/ir/mercy.ts`, `src/ir/priority-analytics.ts`, `src/settings.ts`, `src/stats-view.ts`): Wired `sliderToRepSortFactor` with a live dispersion preview bar in Settings, capped per-element postpone horizons by priority (`postponeCeilingForPriority`), and added a 20-category forgetting-index breakdown by priority in Stats.
-- **Persisted same-day Final Drill** (`src/ir/drill.ts`, `src/ir/ledger.ts`, `src/review.ts`, `src/review-view.ts`, `main.ts`): Recall items graded Again or Hard (`< Good`) automatically enter a generation-scoped daily `drill.json` queue and re-test at the end of the session (or via `Start Final Drill`) until passed without altering long-term intervals or adding duplicate ledger grades.
-- **Dynamic spreading-activation Neural Queue** (`src/ir/neural.ts`, `src/ir/ledger.ts`, `src/review.ts`, `src/review-view.ts`, `main.ts`): Persisted the active neural frontier in `neural.json`, dynamically exciting neighbors on review/extract/cloze/edit actions with recency cooldown and capacity eviction, plus a `Resume Neural Queue` command.
-- **Multi-criteria leech diagnostics & isolated schedule reset** (`src/ir/leech.ts`, `src/ir/model.ts`, `src/ir/log.ts`, `src/ir/optimizer/revlog.ts`, `src/tree-view.ts`, `main.ts`): Added leech detection across lapses, high-difficulty short-interval items, and chronic postpones; added a `Leeches only` filter and row badge in Collection; and added `Forget / Reset schedule` (`card-reset`) to reset an element's schedule while excluding pre-reset reviews from optimizer fitting.
-- **JumpInterval rescheduling, branch/subset review & sibling duplication** (`src/ir/manual-schedule.ts`, `src/ir/tree.ts`, `src/review.ts`, `src/review-view.ts`, `src/tree-view.ts`, `main.ts`): Added inline `Jump interval…` rescheduling (by day count or `YYYY-MM-DD` date with topic A-Factor scaling), `Review branch (due / all)`, multi-select `Review (N)` and `+ Session` in Collection, and sibling duplication for extracts and cloze items.
-- **SM18 / SM20 rich collection importer & duplicate guard** (`src/sm18-format-read.ts`, `src/ir/sm-collection-import.ts`, `src/ir/bulk-import.ts`, `main.ts`): Completed binary registry parsing (`.mem`, `.ptr`, `.rtx`), added `Import SuperMemo collection (SM18 / SM20)` supporting stride-1 `compon.dat` resynchronization, 9-kind registry joins, `DisplayAt` Q&A cloze synthesis, `RepetitionHistory.dat` migration, and reading bookmarks, plus URL/content-fingerprint duplicate guards.
+- Added the **SuperMemo 20** flashcard scheduler alongside **FSRS-6**, defaulting new vaults to SM-20 while keeping existing vaults on FSRS-6 with a one-time switch prompt and lossless switching in Settings.
+- Added **Final Drill** to re-test missed flashcards (`Again` or `Hard`) at the end of a session without changing long-term intervals, plus a persistent **Neural Queue** (`Resume Neural Queue`) that expands across linked notes as you study.
+- Added **Jump interval** rescheduling (by day count or `YYYY-MM-DD` date), **Review branch**, multi-select subset review in Collection, sibling card duplication, `Leeches only` filtering, and **Import SuperMemo collection (SM18 / SM20)** with schedule history and reading bookmarks.
 
-### Removed
-
-- **Duplicate DSR shadow scheduler & unused tree-actions helper** (`src/dsr-scheduler.ts`, `src/ir/tree-actions.ts`): Consolidated DSR shadow predictions onto `src/sm18-scheduler.ts`.
-
-## [0.13.3] — 2026-11-17
+## [0.13.3] - 2026-11-17
 
 ### Fixed
 
-- **Manual postpone anchor & undo metadata** (`src/ir/mercy.ts`, `main.ts`, `src/review-view.ts`): Manual postpone now anchors at `max(currentDue, now)` so future-scheduled elements always move forward, and records `previousDue`, `batchId`, and `operation` for undo (#27).
-- **Duplicate grading & dismissed-card resurfacing on Previous** (`src/review-view.ts`, `src/ir/review-navigation.ts`): Navigating backward via **Previous** no longer allows re-grading an already-graded item unless undone, and dismissed elements are spliced out of the active queue (#33).
-- **Ledger read/write error surfacing** (`src/ir/ledger.ts`, `src/review-view.ts`, `main.ts`, `src/ir/status-bar.ts`): Failed ledger writes abort in-session review transitions with an explicit notice, and corrupt ledger shards surface an error banner in review and `!` state in the status bar (#31, #32).
-- **Mercy ordinal weights, repetition count, and auto-postpone horizon** (`src/ir/mercy.ts`, `main.ts`): Fixed weight-to-dimension mapping in `mercyOrdinal`, wired actual review counts into startup auto-postpone, and spread startup overflow across the 14-day horizon (#26, #30, #34).
-- **Settings wiring for `reviewsPerReading` and mobile review layout** (`src/ir/scheduler.ts`, `src/review-view.ts`, `src/settings.ts`): Wired `reviewsPerReading` into interleaving when priority queue policy is disabled and applied `mobileReviewLayout`, `mobileFontScale`, and `mobileButtonSize` to the review pane (#29).
-- **Review reading extract guard, bookmark cursor offset, and edit flush** (`src/ir/extract-spans.ts`, `src/review-view.ts`, `main.ts`): Fixed inverted `isReading` guard in `buildHubExtractEntries`, preserved character-offset bookmarks in `reviewBodyCursor`, guarded `next` / `later` / `dismiss` / `endNeuralMode` on `flushEdits()`, and synced `elementsById` + `A-Factor` frontmatter dual-writes (#40).
-- **Anchor normalized offset mapping & frontmatter stripping on re-anchor** (`src/ir/anchor.ts`, `main.ts`): Aligned normalized index mapping with `normalizeForMatch` when notes start with markdown syntax, and stripped YAML frontmatter before resolving anchors in `applyIrReanchor` (#37).
-- **Bulk import paragraph breaks** (`src/ir/bulk-import.ts`): Preserved blank lines between body paragraphs when synthesizing a topic title from the first line (#39).
-- **Mobile capture scheduling & mode inputs** (`src/ir/mobile-capture.ts`, `main.ts`): Initialized FSRS cards and topic schedules on mobile-captured items/extracts, created vault notes for captured topics, and toggled hint/title inputs when switching capture modes (#38).
-- **Monotonic Lamport clock & batch priority dual-write** (`main.ts`): Stamped monotonic `Math.max(now, nextLamport)` across live mutations and `recordElement`, and resolved note files during batch priority updates so `ir-priority` dual-writes to YAML frontmatter (#36).
-- **Session/Stats concurrent render guards & Collection state filter expand** (`src/session-view.ts`, `src/stats-view.ts`, `src/ir/session-log.ts`, `src/tree-view.ts`): Guarded async renders with `renderToken`, fell back to `anchor.sourcePath` in session log entries, cancelled pending click timers on tree close, and expanded ancestor rows when state filters are active (#41).
+- Manual postpones always push future-due cards forward from their scheduled date and support undo (#27), stepping back with **Previous** prevents accidental double-grading (#33), and disk/ledger write errors now warn visibly in Review and the status bar (#31, #32).
+- Fixed Mercy scoring weights and 14-day startup auto-postpone spreading (#26, #30, #34), wired `Reviews per reading` and mobile font/button sizing into Review (#29), preserved paragraph breaks on clipboard imports (#39), initialized schedules cleanly on mobile captures (#38), and fixed re-anchoring on notes starting with Markdown formatting (#37, #40, #41).
 
-### Changed
-
-- **DRY/KISS refactoring** (`src/ir/extract-spans.ts`, `src/review-view.ts`, `src/tree-view.ts`, `main.ts`): Unified structural extract span discovery, replaced positional view constructors with typed `IrTreeViewHost` and `IrReviewViewHost` bags, and consolidated ledger/frontmatter mutation plumbing.
-
-## [0.13.2] — 2026-11-14
+## [0.13.2] - 2026-11-14
 
 ### Fixed
 
-- **Review pane reuse when sole tab is open** (`main.ts`, `src/review-view.ts`): Re-running `Start IR review`, `Start neural review`, `Start random review`, or resuming a reading bookmark when the review pane is the only tab in the workspace now adopts the new session in place (`IrReviewView.adoptSession`) instead of detaching the leaf and throwing `No tab group found` (#21 — reported by @smdecomp).
-- **Collection view (`Alt+I`) open latency and scale bottlenecks** (`src/tree-view.ts`, `main.ts`): Precomputed global priority ranks once per render ($O(n \log n)$ vs. $O(n^2 \log n)$ per-row sorting), eliminated the duplicate render on `openTreeView()` when a review pane is active, skipped loading cloze note bodies when spoilers are not masked, and added progressive chunked DOM rendering so 2,000–10,000 element collections paint their initial viewport in milliseconds (#22 — reported by @smdecomp).
+- Starting a new review pass when Review is the only open tab now swaps sessions in place instead of throwing `No tab group found` (#21, thanks @smdecomp).
+- Opening **Collection** (`Alt+I`) on 2,000-10,000 item vaults now renders its initial screen in milliseconds via single-pass priority ranking and chunked row painting (#22, thanks @smdecomp).
 
-## [0.13.1] — 2026-11-14
+## [0.13.1] - 2026-11-14
 
 ### Added
 
-- **14-day Mercy load distribution chart** (`src/ir/mercy-chart.ts`, `src/ir/mercy-modal.ts`, `styles.css`): Replaced the plain-text future load list in the `Alt+M` Mercy preview modal with a stacked horizontal bar chart comparing existing scheduled load against newly postponed `+Mercy` overflow and the daily ceiling (#14).
+- Replaced the plain-text date list in the **Mercy** preview (`Alt+M`) with a 14-day stacked bar chart comparing existing due load against postponed overflow and your daily cap (#14).
 
 ### Fixed
 
-- **Mercy modal slider focus & drag continuity** (`src/ir/mercy-modal.ts`): Separated static control rows from the live results container so dragging **Daily ceiling** or **Priority cutoff** updates the preview in place without destroying the active slider element (#14).
+- Dragging **Daily ceiling** or **Priority cutoff** sliders in Mercy updates the chart smoothly without losing focus (#14).
 
-## [0.13.0] — 2026-11-14
+## [0.13.0] - 2026-11-14
 
 ### Added
 
-- **Multi-factor Mercy scoring** (`src/ir/mercy.ts`, `src/settings.ts`): Mercy and auto-postpone now rank due overflow across five weighted dimensions (**Importance**, **Lateness**, **Easiness**, **Investment**, and **Recency**) paired with a baseline interval-growth curve.
-- **Interactive Mercy preview (`Alt+M`)** (`src/ir/mercy-modal.ts`): Live controls for **Daily ceiling**, **Priority cutoff**, and the **Multi-factor Mercy scoring** toggle that recompute the redistribution on the fly and preview the elements and target dates being postponed.
-- **3-model scheduler divergence (`FSRS` / `DSR` / `SM-2`)** (`src/dsr-scheduler.ts`, `src/ir/grade-divergence.ts`): Added a power-law **DSR** shadow scheduler alongside FSRS-6 and SM-2 in the post-grade Divergence Picker.
-- **Priority-scaled first topic intervals** (`src/topic.ts`): When priority-aware scheduling is enabled, fresh topics scale their initial interval by collection priority position.
-- **Ledger history and starvation protection** (`src/ir/mercy.ts`, `main.ts`): Derived real `topic-advanced` review counts and `recentPostponeCount` (resetting to `0` once reviewed) from the ledger, and wired the advanced auto-postpone policy into startup execution.
+- **Mercy** (`Alt+M`) now scores overdue overflow across five weighted factors (*Importance*, *Lateness*, *Easiness*, *Investment*, and *Recency*) with live preview sliders for your daily cap and priority cutoff.
+- Added a third shadow model (**DSR**) alongside **FSRS** and **SM-2** in the scheduler comparison bar, priority-scaled initial intervals for new reading topics, and starvation protection so repeatedly postponed topics eventually get read.
 
-## [0.12.1] — 2026-10-09
+## [0.12.1] - 2026-10-09
 
 ### Changed
 
@@ -199,7 +163,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   control (Mercy, daily ceiling, priority protection), and an honest alpha
   status. Adds `docs/FORUM-SHOWCASE-DRAFT.md` for forum-style outreach.
 
-## [0.12.0] — 2026-10-09
+## [0.12.0] - 2026-10-09
 
 ### Added
 
@@ -209,22 +173,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and docks. Pure helpers in `src/ir/mobile-capture.ts` and
   `src/ir/mobile-review-logic.ts`.
 
-## [0.11.1] — 2026-10-08
+## [0.11.1] - 2026-10-08
 
 ### Fixed
 
 - **Collection priority controls** expose percentage placement and adjacent
   block moves in the tree (wired through the relative-priority planners).
 
-## [0.11.0] — 2026-10-08
+## [0.11.0] - 2026-10-08
 
 ### Changed
 
 - **Collection (Alt+I)** overhauls priority and Sources UX: clearer hierarchy,
-  move/drag flows, and README wording that matches “source-aware collection”
+  move/drag flows, and README wording that matches "source-aware collection"
   instead of a generic element tree label.
 
-## [0.10.0] — 2026-10-08
+## [0.10.0] - 2026-10-08
 
 ### Added
 
@@ -239,7 +203,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Position-aware and bulk priority planning** for adjacent moves, multiplier
   changes, Spread, and Adjust.
 
-## [0.9.1] — 2026-10-08
+## [0.9.1] - 2026-10-08
 
 ### Fixed
 
@@ -248,14 +212,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   elements; legacy duplicate priorities migrate newest-first, then by element
   id. Priority controls display and accept up to four decimal places.
 
-## [0.9.0] — 2026-10-08
+## [0.9.0] - 2026-10-08
 
 ### Changed
 
 - **Mercy and review deferral** can postpone child elements with the parent,
   with an expanded Mercy preview and modal flow.
 
-## [0.8.3] — 2026-09-28
+## [0.8.3] - 2026-09-28
 
 ### Fixed
 
@@ -263,7 +227,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   persistence and action safety match the store-backed queue (recovering cases
   where frontmatter-only dismiss could drift from `.ir/`).
 
-## [0.8.2] — 2026-09-27
+## [0.8.2] - 2026-09-27
 
 ### Fixed
 
@@ -294,7 +258,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI enforces the browser layout gate and release-version alignment alongside
   the production type-check, build, and zero-network gate.
 
-## [0.8.1] — 2026-09-22
+## [0.8.1] - 2026-09-22
 
 ### Fixed
 
@@ -307,7 +271,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Missing-source checks wait for the vault to finish loading, and the
   startup file scan no longer counts as notes being restored.
 
-## [0.8.0] — 2026-09-15
+## [0.8.0] - 2026-09-15
 
 Everything from 0.7.14 through 0.7.25 plus this release: the FSRS-6
 upgrade, the recorded review log, and the full local parameter
@@ -414,7 +378,7 @@ panel in stats), now verified in real-vault use.
   the review log and puts a markdown report on the clipboard: how many
   rated reviews are usable for training, what a fit could do with them
   today (full 21-parameter fit, initial-stability only, or nothing yet),
-  and a table of everything excluded with the reason and count — undone
+  and a table of everything excluded with the reason and count - undone
   reviews, reviews of deleted elements, sync duplicates, cards with
   fewer than two rated reviews, and reviews from before 0.7.15, which
   never recorded a rating. Read-only; it schedules and changes nothing.
@@ -556,7 +520,7 @@ panel in stats), now verified in real-vault use.
   `alias`, images and embeds to nothing.
 - **Extracting or clozing a span that crosses a link works at all.** The
   rendered selection `points at the anchor guide` could not be located in
-  the raw `points at [the anchor guide](https://…)`, so the command failed
+  the raw `points at [the anchor guide](https://...)`, so the command failed
   with "could not map that selection" and created nothing. The fuzzy
   locator now drops link chrome from the raw side and the mapper falls back
   to it.
@@ -659,7 +623,7 @@ panel in stats), now verified in real-vault use.
   back in and paints an accent-colored `::selection` so highlight →
   extract is visible before Alt+X.
 
-## [0.6.23] — 2026-08-21
+## [0.6.23] - 2026-08-21
 
 ### Fixed
 
@@ -667,7 +631,7 @@ panel in stats), now verified in real-vault use.
   Source edit, Escape was closing the IR review tab. It now exits edit
   first; a second Escape (or Escape in reading mode) leaves IR.
 
-## [0.6.22] — 2026-08-21
+## [0.6.22] - 2026-08-21
 
 ### Fixed
 
@@ -678,7 +642,7 @@ panel in stats), now verified in real-vault use.
   extractable). Ctrl/Cmd-click still jumps to Live Preview at the caret.
   The Edit button is unchanged.
 
-## [0.6.21] — 2026-08-20
+## [0.6.21] - 2026-08-20
 
 ### Fixed
 
@@ -687,7 +651,7 @@ panel in stats), now verified in real-vault use.
   `ir-type` on the files. Load now puts them back under their original
   ids (so parent links survive) instead of ignoring them.
 
-## [0.6.20] — 2026-08-20
+## [0.6.20] - 2026-08-20
 
 ### Fixed
 
@@ -700,29 +664,29 @@ panel in stats), now verified in real-vault use.
 - **Source-gone prompt: do this for all.** When several sources are
   missing at once, a checkbox applies the same choice to the rest.
 
-## [0.6.19] — 2026-08-20
+## [0.6.19] - 2026-08-20
 
 ### Fixed
 
 - **Reading position is shared across reader and editor.** Scroll, %
-  read, and resume use the same 0–1 progress in Live Preview and in
+  read, and resume use the same 0-1 progress in Live Preview and in
   the rendered card, so Escape and Edit land where you were.
 
-## [0.6.18] — 2026-08-20
+## [0.6.18] - 2026-08-20
 
 ### Fixed
 
 - **Preview after Escape keeps your place.** Leaving Live Preview no
   longer jumps the reader back to the top of the note.
 
-## [0.6.17] — 2026-08-20
+## [0.6.17] - 2026-08-20
 
 ### Fixed
 
 - **Review click-to-edit keeps your place.** The caret and viewport land
   on the text you clicked, instead of jumping to the start of the note.
 
-## [0.6.16] — 2026-08-20
+## [0.6.16] - 2026-08-20
 
 ### Fixed
 
@@ -730,7 +694,7 @@ panel in stats), now verified in real-vault use.
   without the note in view state, and the nested editor had no height.
   Edit keeps the file and fills the card.
 
-## [0.6.15] — 2026-08-20
+## [0.6.15] - 2026-08-20
 
 ### Changed
 
@@ -739,11 +703,11 @@ panel in stats), now verified in real-vault use.
   Obsidian's editing view in the card. **Source** still opens raw
   markdown. Phone and store-only extracts still use the textarea.
 
-## [0.6.14] — 2026-08-20
+## [0.6.14] - 2026-08-20
 
 ### Added
 
-- **Folder → Mark folder notes as IR topics:** right-click a folder in
+- **Folder → Mark folder notes as IR topics** right-click a folder in
   the file explorer (or the command palette while a note in that folder
   is open). Nested markdown and PDFs are included; notes already in IR
   are skipped. Confirms above 10 files, or for the vault root.
@@ -754,45 +718,45 @@ panel in stats), now verified in real-vault use.
   and dropped extract highlights. If the viewer is already open, the
   button reveals it and turns the page in place.
 
-## [0.6.13] — 2026-08-19
+## [0.6.13] - 2026-08-19
 
 ### Fixed
 
-- **PDF review focus:** a PDF card splits the built-in viewer beside
+- **PDF review focus** a PDF card splits the built-in viewer beside
   review and focuses it so you can select text immediately. Extract
   (Alt+X) still records the highlight if the click onto review cleared
   the selection. Yellow marks paint on the text layer after extract.
 
-## [0.6.12] — 2026-08-19
+## [0.6.12] - 2026-08-19
 
 ### Added
 
-- **PDF topics and extracts:** Alt+T on an open PDF queues it as a
+- **PDF topics and extracts.** Alt+T on an open PDF queues it as a
   store-only topic (PDFs have no YAML). Alt+X on a text selection in the
   built-in viewer creates an anchored extract (page + selection fragment).
   Highlights paint in the viewer from the store; the PDF file is never
   written. Review opens the PDF at that page. Cloze stays markdown-only
   (extract first). Scanned pages with no text layer cannot be extracted.
 
-- **Space after cloze reveal:** in review, the first Space still shows the
+- **Space after cloze reveal** in review, the first Space still shows the
   answer; the next Space grades Good by default. Settings → Review can
   point it at Again / Hard / Easy, or turn it off (reveal only). Reading
   cards keep Space as Next.
 
 - **Already-clozed spans** on a topic paint as a green underline
   (`ir-cloze-source`) beside extract highlights, using the existing editor /
-  reading-view / review decoration pipeline — not a second viewer.
+  reading-view / review decoration pipeline - not a second viewer.
 
 ### Fixed
 
-- **Alt+T on a PDF:** the core PDF viewer often has no `getActiveFile()`,
+- **Alt+T on a PDF** the core PDF viewer often has no `getActiveFile()`,
   so the command now reads the file from the active PDF leaf.
 
-## [0.6.11] — 2026-08-14
+## [0.6.11] - 2026-08-14
 
 ### Added
 
-- **Source gone prompt:** deleting a source note (or finding it missing on
+- **Source gone prompt** deleting a source note (or finding it missing on
   launch) asks once: make orphan highlights into notes, keep them as
   review cards only, or undo (tree unchanged). A Notice Undo reverses
   make-notes / keep-without-notes and trashes notes the plugin created.
@@ -801,14 +765,14 @@ panel in stats), now verified in real-vault use.
 
 ### Changed
 
-- **FAB during review:** the radial wheel keeps **Start IR review** on the
+- **FAB during review** the radial wheel keeps **Start IR review** on the
   ring (with the tree and Go neural), so the phone entry still starts
   today's due queue mid-session.
 - Docs no longer sell Obsidian Graph view as a product goal. Anchored
   extracts stay the default so a session of highlights does not mint a
   file per span.
 
-## [0.6.10] — 2026-08-14
+## [0.6.10] - 2026-08-14
 
 ### Added
 
@@ -816,52 +780,51 @@ panel in stats), now verified in real-vault use.
   and text field back to a new vault's values. Notes and review history
   are untouched.
 
-## [0.6.9] — 2026-08-14
+## [0.6.9] - 2026-08-14
 
 ### Changed
 
 - **Settings** are grouped the way people think: Review, Extracts, Topics,
   Overload, Anki export, Danger zone. Mercy ceiling sits under Overload,
   not next to the Anki deck name.
-- **Empty vault:** Start review opens a one-leaf pane
-  (“Mark a note as a topic (Alt+T), then start review (Alt+R)”) instead of
+- **Empty vault.** Start review opens a one-leaf pane
+  ("Mark a note as a topic (Alt+T), then start review (Alt+R)") instead of
   a Notice.
 - **Deleted source comes back** (trash/Sync/git restore): a prompt lists
   extracts from that source. Re-link restores provenance; leave detached
   forgets the offer. Never re-links silently.
 - **Frontmatter dual-write** failures after a successful store write are
-  logged once. No “see the developer console” toast — the store still has
+  logged once. No "see the developer console" toast - the store still has
   the change.
 
-## [0.6.8] — 2026-08-14
+## [0.6.8] - 2026-08-14
 
 ### Changed
 
 - **Neural is a mode.** Session bar chip is Neural vs Due (no `Neuro=`
   prefix). Escape when not editing ends the neural pass and offers
   **Start outstanding (Alt+R)** instead of closing the tab.
-- **Why this card:** a muted line on neural cards —
-  `via wikilink ← Foo`, `via child of Bar`, or `via tag #dogs`.
+- **Why this card** a muted line on neural cards - `via wikilink ← Foo`, `via child of Bar`, or `via tag #dogs`.
 - **Empty neural** tells you what to do: add wikilinks, extract children,
   or mark linked notes. A seed with nothing related no longer opens a
   one-card session.
 
-## [0.6.7] — 2026-08-14
+## [0.6.7] - 2026-08-14
 
 ### Changed
 
 - **Editor cloze hint is the same inline bar as review**, not a modal.
   Enter confirms (empty = no hint), Esc cancels.
 - **Preview extract/cloze that cannot map onto markdown** switches to
-  Edit and keeps the selection when it can: “Switch to Edit to extract
-  the exact markdown.”
+  Edit and keeps the selection when it can: "Switch to Edit to extract
+  the exact markdown."
 - **Reading view** marks each occurrence of a duplicate quote instead of
   collapsing them to one highlight. Spans that cross formatting
   boundaries are still a known gap.
-- **Glossary:** anchored extract vs standalone note. Menus and Settings
-  no longer say “child note.”
+- **Glossary** anchored extract vs standalone note. Menus and Settings
+  no longer say "child note."
 
-## [0.6.6] — 2026-08-14
+## [0.6.6] - 2026-08-14
 
 ### Changed
 
@@ -869,13 +832,13 @@ panel in stats), now verified in real-vault use.
   last due-changing event is mercy and the due is still in the future.
   Later-today stays in the tooltip, split by topic / extract / item.
 - **Stats leaf** drops Refresh and redraws with the status bar. Empty
-  vault: “Mark a note as a topic (Alt+T) to start.” A 14-day grade spark
+  vault: "Mark a note as a topic (Alt+T) to start." A 14-day grade spark
   sits under the five numbers.
 - **Session log is this review**, stamped when Alt+R / Alt+N actually
   opens a queue, not at plugin load. Click a row to jump that card in the
   open review, or open the note.
 
-## [0.6.5] — 2026-08-13
+## [0.6.5] - 2026-08-13
 
 ### Changed
 
@@ -888,7 +851,7 @@ panel in stats), now verified in real-vault use.
 - **Needs-reanchor banner on the review card** with Re-anchor / Detach /
   Open source, instead of only a tree context-menu item.
 
-## [0.6.4] — 2026-08-13
+## [0.6.4] - 2026-08-13
 
 ### Fixed
 
@@ -900,7 +863,7 @@ panel in stats), now verified in real-vault use.
   topic first; the command, hub petal, and status-bar item stay hidden
   until then.
 
-## [0.6.3] — 2026-08-13
+## [0.6.3] - 2026-08-13
 
 ### Fixed
 
@@ -912,7 +875,7 @@ panel in stats), now verified in real-vault use.
   a plain note). Plugin load no longer waits on `.ir/` IO, so a hung hidden
   folder on iOS cannot register zero commands.
 
-## [0.6.2] — 2026-08-13
+## [0.6.2] - 2026-08-13
 
 ### Changed
 
@@ -927,7 +890,7 @@ panel in stats), now verified in real-vault use.
 - **Resume chrome.** Reading cards with a saved position show **Resumed from
   last time** and **From the top**.
 
-## [0.6.1] — 2026-08-13
+## [0.6.1] - 2026-08-13
 
 ### Changed
 
@@ -949,7 +912,7 @@ panel in stats), now verified in real-vault use.
   with no session now rebuilds today's due queue, or detaches if nothing is
   due, instead of showing a dead "Close this tab then Alt+R" pane.
 
-## [0.6.0] — 2026-08-13
+## [0.6.0] - 2026-08-13
 
 ### Added
 
@@ -966,11 +929,11 @@ panel in stats), now verified in real-vault use.
   a note once; `Alt+Shift+P` promotes the current anchored extract
   (review card or tree selection). The tree context-menu action was
   already there.
-- **Parent metadata on new IR notes:** promoted extracts and cloze item
+- **Parent metadata on new IR notes** promoted extracts and cloze item
   notes copy `tags` / `aliases` / `cssclasses` and `source` / `url` from
   the parent, and promoted extracts now set `ir-parent`.
 
-## [0.3.9] — 2026-05-24
+## [0.3.9] - 2026-05-24
 
 ### Fixed
 
@@ -989,14 +952,14 @@ panel in stats), now verified in real-vault use.
 - **Edit topbar pill nudged in from the right edge** (0.85rem of inset
   instead of 0.5rem) so it no longer crowds Obsidian's three-dot view
   menu.
-- **Compact edit topbar in landscape:** pill height 38→32px and smaller
+- **Compact edit topbar in landscape** pill height 38→32px and smaller
   vertical padding, since every line of textarea visibility counts when
   the keyboard is open in landscape.
-- **Dock buttons nudged clear of Android's nav area:** portrait dock
+- **Dock buttons nudged clear of Android's nav area** portrait dock
   bottom padding 4rem → 5rem, landscape 3.5rem → 4rem. Added a 0.25rem
   margin-bottom on the buttons grid for a visible floor.
 
-## [0.3.8] — 2026-05-24
+## [0.3.8] - 2026-05-24
 
 ### Changed
 
@@ -1022,7 +985,7 @@ panel in stats), now verified in real-vault use.
   devices where the WebView does not shrink `visualViewport.height`
   on IME open.
 
-## [0.3.7] — 2026-05-24
+## [0.3.7] - 2026-05-24
 
 ### Fixed
 
@@ -1035,7 +998,7 @@ panel in stats), now verified in real-vault use.
   padding only while the card host is pinned to the visible viewport
   (keyboard open), so the textarea still gets max space while typing.
 
-## [0.3.6] — 2026-05-24
+## [0.3.6] - 2026-05-24
 
 ### Fixed
 
@@ -1057,28 +1020,26 @@ panel in stats), now verified in real-vault use.
   Added `min-height: 18vh` to the main column so the card body always
   shows at least a few lines regardless of dock or source size.
 
-## [0.3.5] — 2026-05-24
+## [0.3.5] - 2026-05-24
 
 ### Fixed
 
-- **Mobile review, portrait source column collapsed to header height:**
-  The context column had `flex: 0 0 auto`, but its scroll child has
+- **Mobile review, portrait source column collapsed to header height.** The context column had `flex: 0 0 auto`, but its scroll child has
   `flex: 1 1 0` + `overflow: auto` so the column basis collapsed to just
   the header. Switched to an explicit `flex: 0 0 40vh` (and `0 0 75vh`
   when the user taps the header to expand). The source body now actually
   shows alongside the card again.
-- **Mobile review, landscape dock clipped by Obsidian's bottom nav bar:**
-  The landscape rule had dropped the dock's bottom-nav padding to
+- **Mobile review, landscape dock clipped by Obsidian's bottom nav bar.** The landscape rule had dropped the dock's bottom-nav padding to
   ~0.5rem, on the assumption that Obsidian hides its nav strip in
   landscape. It does not (the strip with back/forward/search/etc. still
   sits over the dock). Bumped to ~3.5rem so Previous, Later today, and
   Dismiss are no longer covered.
 
-## [0.3.4] — 2026-05-24
+## [0.3.4] - 2026-05-24
 
 ### Changed
 
-- **Mobile review dock, landscape layout:** Dropped the `@media
+- **Mobile review dock, landscape layout.** Dropped the `@media
   (orientation: landscape) and (max-height: ...)` gate that wasn't firing
   reliably inside the Obsidian webview, and switched to a JS-driven
   `.ir-review--landscape` class applied whenever `window.innerWidth >
@@ -1089,183 +1050,183 @@ panel in stats), now verified in real-vault use.
   the buttons grid; the long hint copy ("0 = most important", "interval
   multiplier") is hidden in landscape. Dock no longer scrolls internally so
   every button is reachable without a sub-scroll.
-- **Mobile review dock, portrait:** Trimmed vertical padding on the dock and
+- **Mobile review dock, portrait.** Trimmed vertical padding on the dock and
   controls so a short card body stays visible above the dock. Swipe legend
   dismisses itself after the first swipe (remembered across sessions via
   localStorage).
-- **Mobile review, tap to expand the source column:** The "Source ..." header
+- **Mobile review, tap to expand the source column.** The "Source ..." header
   is now a button. Tap once to expand the parent column to ~75% of the
   viewport (portrait) or ~68% width (landscape) for long parents; tap again
   to collapse back to the default cap.
-- **Workspace IR FAB:** Hides automatically while the on-screen keyboard is
+- **Workspace IR FAB.** Hides automatically while the on-screen keyboard is
   open so it no longer floats over the IME on iOS/Android.
 
-## [0.0.24] — 2026-05-24
+## [0.0.24] - 2026-05-24
 
 ### Changed
 
-- **IR quick actions:** Replaced the list modal with a **radial wheel** (ring of buttons around a center help card). The wheel **always opens** from the ribbon, **Alt+Shift+U**, menus, or review **Quick actions** so the gesture is predictable; when nothing applies, the center explains which context unlocks each action. The ring is **centered on the active workspace pane** (not the cursor). Command palette name is **IR quick actions (radial wheel)**; ribbon and menus use clearer copy.
+- **IR quick actions.** Replaced the list modal with a **radial wheel** (ring of buttons around a center help card). The wheel **always opens** from the ribbon, **Alt+Shift+U**, menus, or review **Quick actions** so the gesture is predictable; when nothing applies, the center explains which context unlocks each action. The ring is **centered on the active workspace pane** (not the cursor). Command palette name is **IR quick actions (radial wheel)**; ribbon and menus use clearer copy.
 
 ### Notes for testers (BRAT)
 
-- Installs use **GitHub Releases** assets (`main.js`, `manifest.json`, `styles.css`) built by `.github/workflows/release.yml` when a semver tag is pushed — not the bare git tree.
+- Installs use **GitHub Releases** assets (`main.js`, `manifest.json`, `styles.css`) built by `.github/workflows/release.yml` when a semver tag is pushed - not the bare git tree.
 
-## [0.0.23] — 2026-05-23
+## [0.0.23] - 2026-05-23
 
 ### Added
 
-- **IR actions hub** — Ribbon icon, command palette entry (**Open IR actions hub**), editor/file (IR) menus, mobile file menu, and an **IR actions…** button in the review dock. Lists contextual actions so the main chrome stays uncluttered.
-- **New cloze card (separate item)** — Command + hub + editor menu: on an IR **item** note, creates a sibling item under `ir-parent` instead of adding `{{cN::}}` in place. Default hotkey **Alt+Shift+Z** (distinct from **Alt+Z** cloze).
-- **Split cloze into separate IR item notes** — Hub + command: one new graded note per `{{cN::…}}` group (original unchanged). Assign a hotkey in Settings if desired.
-- **Fork extract** — IR tree context menu on extracts; hub when a promoted extract note is active. Store-only extracts get a second reading element; promoted extracts are forked by copying the markdown file.
-- **IR review: Previous** — Button and **`[`** hotkey (left bracket; `BracketLeft` for non-US layouts) move to the prior element in the **current session** only. Schedules you already advanced past are not rolled back; use this to revisit a reading card for another extract/cloze or to re-read a cloze before grading.
+- **IR actions hub** - Ribbon icon, command palette entry (**Open IR actions hub**), editor/file (IR) menus, mobile file menu, and an **IR actions...** button in the review dock. Lists contextual actions so the main chrome stays uncluttered.
+- **New cloze card (separate item)** - Command + hub + editor menu: on an IR **item** note, creates a sibling item under `ir-parent` instead of adding `{{cN::}}` in place. Default hotkey **Alt+Shift+Z** (distinct from **Alt+Z** cloze).
+- **Split cloze into separate IR item notes** - Hub + command: one new graded note per `{{cN::...}}` group (original unchanged). Assign a hotkey in Settings if desired.
+- **Fork extract** - IR tree context menu on extracts; hub when a promoted extract note is active. Store-only extracts get a second reading element; promoted extracts are forked by copying the markdown file.
+- **IR review: Previous** - Button and **`[`** hotkey (left bracket; `BracketLeft` for non-US layouts) move to the prior element in the **current session** only. Schedules you already advanced past are not rolled back; use this to revisit a reading card for another extract/cloze or to re-read a cloze before grading.
 
-## [0.0.22] — 2026-05-23
-
-### Fixed
-
-- **Review: extract/cloze from anchored (store-only) extracts:** `canMakeChild` no longer requires `slot.file`. The view walks the ancestor chain for a vault `notePath` (or `anchor.sourcePath`) for provenance, finds a vault-backed topic/extract for cloze placement, wraps highlights in the store body when there is no file, and reparents cloze items created under a store-backed card.
-
-## [0.0.21] — 2026-05-23
+## [0.0.22] - 2026-05-23
 
 ### Fixed
 
-- **Extract: truncated stored text after highlight wrap:** `buildExtractEvent` was slicing selection offsets against the post-wrap note body, so `quote.exact` and `element.text` were cut off mid-passage (often after the opening `<mark class="ir-extract-source">`). Anchors now use the pre-wrap body plus an explicit `persistedExtractMark` flag so the stored extract matches the full selection.
+- **Review: extract/cloze from anchored (store-only) extracts.** `canMakeChild` no longer requires `slot.file`. The view walks the ancestor chain for a vault `notePath` (or `anchor.sourcePath`) for provenance, finds a vault-backed topic/extract for cloze placement, wraps highlights in the store body when there is no file, and reparents cloze items created under a store-backed card.
 
-## [0.0.16] — 2026-05-22
+## [0.0.21] - 2026-05-23
+
+### Fixed
+
+- **Extract: truncated stored text after highlight wrap.** `buildExtractEvent` was slicing selection offsets against the post-wrap note body, so `quote.exact` and `element.text` were cut off mid-passage (often after the opening `<mark class="ir-extract-source">`). Anchors now use the pre-wrap body plus an explicit `persistedExtractMark` flag so the stored extract matches the full selection.
+
+## [0.0.16] - 2026-05-22
 
 ### Changed
 
-- **Extract: block-anchored by default:** Review and Alt+X extract no longer create a separate vault note per selection. Extracts are stored in `.ir/` with an anchor into the source note, so the Obsidian graph stays clean until you **Promote to standalone note** in the tree.
+- **Extract: block-anchored by default.** Review and Alt+X extract no longer create a separate vault note per selection. Extracts are stored in `.ir/` with an anchor into the source note, so the Obsidian graph stays clean until you **Promote to standalone note** in the tree.
 
-## [0.0.15] — 2026-05-22
-
-### Fixed
-
-- **Cloze: multi-line selections:** Review preview and the editor now keep full line context when a cloze spans multiple lines (not just the line with the cursor).
-- **Extract highlights:** Extracted text is marked with `<mark class="ir-extract-source">` in the source note and ancestor topics (via `ir-parent`), with styles so highlights show in Reading view and IR review.
-
-## [0.0.14] — 2026-05-22
-
-### Added
-
-- **Extract: source highlight:** Creating an extract wraps the selected span in the parent topic/extract with Obsidian `==highlight==` so you can see what was already pulled out.
+## [0.0.15] - 2026-05-22
 
 ### Fixed
 
-- **Review: Escape in edit mode:** Escape leaves the textarea and returns to preview instead of closing the whole review session.
-- **Review: duplicate front matter after extract:** Reloading the card after extract/cloze no longer injects YAML into the edit buffer; selections that accidentally include front matter are stripped before creating a child note.
+- **Cloze: multi-line selections.** Review preview and the editor now keep full line context when a cloze spans multiple lines (not just the line with the cursor).
+- **Extract highlights.** Extracted text is marked with `<mark class="ir-extract-source">` in the source note and ancestor topics (via `ir-parent`), with styles so highlights show in Reading view and IR review.
 
-## [0.0.13] — 2026-05-22
+## [0.0.14] - 2026-05-22
 
 ### Added
 
-- **Tree view: search/filter:** Type-to-filter input in the tree header narrows the tree to matching elements plus their ancestors. All nodes auto-expand during filtering.
-- **Tree view: drag-to-reparent (UI commitment #5):** Drag any row onto another to make it a child. Cycle detection prevents dropping a parent onto its own descendant. A root drop zone appears during drag to promote elements to root level.
-- **Tree view: element deletion:** "Delete element" in the context menu reparents children to the deleted element's parent, with a confirmation dialog.
-- **Tree view: promote extract:** "Promote to standalone note" context menu item for extracts that don't yet have a note path. Creates the note on disk and emits a `promoted` event.
-- **Tree view: anchor state badges:** Warning triangle icon for `needs-reanchor` elements, unlink icon for `detached` elements. Visual feedback for drifted anchors.
-- **Tree view: re-anchor action:** "Re-anchor to source" context menu item for drifted extracts. Re-resolves the anchor against the current source text and emits an `anchor-repaired` event on success.
-- **Review: visual progress bar:** Thin accent-colored bar above the card showing session completion. Queue composition breakdown in the progress text (e.g. "3 topics, 8 items left").
-- **Review: per-element A-Factor editing:** Reading elements (topics/extracts) now show an A-Factor input in the review dock, next to priority. Adjusting the interval multiplier writes a `topic-advanced` event.
-- **Review: queue composition notice:** Starting a review session shows a Notice with the breakdown (e.g. "Starting review: 3 topics, 5 items (8 total)").
-- **Review: divergence picker (DESIGN.md Section 5):** When FSRS and SM-2 predict significantly different next intervals after grading, an inline picker bar appears so the user can choose which interval to use. SM-2 state is approximated from the FSRS card.
+- **Extract: source highlight.** Creating an extract wraps the selected span in the parent topic/extract with Obsidian `==highlight==` so you can see what was already pulled out.
+
+### Fixed
+
+- **Review: Escape in edit mode.** Escape leaves the textarea and returns to preview instead of closing the whole review session.
+- **Review: duplicate front matter after extract.** Reloading the card after extract/cloze no longer injects YAML into the edit buffer; selections that accidentally include front matter are stripped before creating a child note.
+
+## [0.0.13] - 2026-05-22
+
+### Added
+
+- **Tree view: search/filter.** Type-to-filter input in the tree header narrows the tree to matching elements plus their ancestors. All nodes auto-expand during filtering.
+- **Tree view: drag-to-reparent (UI commitment #5).** Drag any row onto another to make it a child. Cycle detection prevents dropping a parent onto its own descendant. A root drop zone appears during drag to promote elements to root level.
+- **Tree view: element deletion.** "Delete element" in the context menu reparents children to the deleted element's parent, with a confirmation dialog.
+- **Tree view: promote extract.** "Promote to standalone note" context menu item for extracts that don't yet have a note path. Creates the note on disk and emits a `promoted` event.
+- **Tree view: anchor state badges.** Warning triangle icon for `needs-reanchor` elements, unlink icon for `detached` elements. Visual feedback for drifted anchors.
+- **Tree view: re-anchor action.** "Re-anchor to source" context menu item for drifted extracts. Re-resolves the anchor against the current source text and emits an `anchor-repaired` event on success.
+- **Review: visual progress bar.** Thin accent-colored bar above the card showing session completion. Queue composition breakdown in the progress text (e.g. "3 topics, 8 items left").
+- **Review: per-element A-Factor editing.** Reading elements (topics/extracts) now show an A-Factor input in the review dock, next to priority. Adjusting the interval multiplier writes a `topic-advanced` event.
+- **Review: queue composition notice.** Starting a review session shows a Notice with the breakdown (e.g. "Starting review: 3 topics, 5 items (8 total)").
+- **Review: divergence picker (DESIGN.md Section 5).** When FSRS and SM-2 predict significantly different next intervals after grading, an inline picker bar appears so the user can choose which interval to use. SM-2 state is approximated from the FSRS card.
 
 ### Changed
 
-- **Review: Escape exits editing:** Pressing Escape in the textarea returns to preview mode. "Next" button always shows "Space" since Escape then Space is the natural flow.
-- **Review: focus management:** `ensureFocus()` restores keyboard focus to the review view after every card render, cloze/extract creation, and grading, so hotkeys work without clicking first.
-- **Code cleanup:** Deduplicated `IrType`, `PRIORITY_MIN/MAX`, `clampPriority` across `src/types.ts`, `src/ir/model.ts`, `src/ir-note.ts`. Extracted `stripFrontmatter`/`saveBody` into `src/ir/frontmatter-body.ts`. Removed dead code from `src/review.ts`.
+- **Review: Escape exits editing.** Pressing Escape in the textarea returns to preview mode. "Next" button always shows "Space" since Escape then Space is the natural flow.
+- **Review: focus management.** `ensureFocus()` restores keyboard focus to the review view after every card render, cloze/extract creation, and grading, so hotkeys work without clicking first.
+- **Code cleanup.** Deduplicated `IrType`, `PRIORITY_MIN/MAX`, `clampPriority` across `src/types.ts`, `src/ir/model.ts`, `src/ir-note.ts`. Extracted `stripFrontmatter`/`saveBody` into `src/ir/frontmatter-body.ts`. Removed dead code from `src/review.ts`.
 
 ### Fixed
 
-- **Review: inline hint bar steals hotkeys:** The cloze hint input now blocks keyboard shortcuts while typing (broadened `isTypingInInput` to cover `HTMLInputElement`, not just `HTMLTextAreaElement`). Typing "d" in the hint input no longer triggers dismiss.
-- **Review: Alt+X / Alt+Z broken in review view:** Extract and cloze commands used `editorCheckCallback` which only fires in a MarkdownView. Switched to `checkCallback` with review view priority so the hotkey works in the IR review ItemView.
-- **Review: 1-4 grading hotkeys broken on revealed cloze:** Removed the `isTypingInTextarea` guard for grade keys on revealed cloze cards. Grading is the primary action and should work regardless of textarea focus.
-- **Review: Ctrl+Enter for Next:** Added a contentEl-level Ctrl+Enter handler so Next works even when focus is not on the textarea.
+- **Review: inline hint bar steals hotkeys.** The cloze hint input now blocks keyboard shortcuts while typing (broadened `isTypingInInput` to cover `HTMLInputElement`, not just `HTMLTextAreaElement`). Typing "d" in the hint input no longer triggers dismiss.
+- **Review: Alt+X / Alt+Z broken in review view.** Extract and cloze commands used `editorCheckCallback` which only fires in a MarkdownView. Switched to `checkCallback` with review view priority so the hotkey works in the IR review ItemView.
+- **Review: 1-4 grading hotkeys broken on revealed cloze.** Removed the `isTypingInTextarea` guard for grade keys on revealed cloze cards. Grading is the primary action and should work regardless of textarea focus.
+- **Review: Ctrl+Enter for Next.** Added a contentEl-level Ctrl+Enter handler so Next works even when focus is not on the textarea.
 
-## [0.0.12] — 2026-05-21
+## [0.0.12] - 2026-05-21
 
 ### Fixed
 
-- **Review hotkeys broken by textarea/input focus guards:** 1-4 grade keys, Alt+X/Z extract/cloze, Ctrl+Enter for Next, and inline hint bar input all fixed (see Unreleased for details of each fix that shipped in 0.0.12).
+- **Review hotkeys broken by textarea/input focus guards.** 1-4 grade keys, Alt+X/Z extract/cloze, Ctrl+Enter for Next, and inline hint bar input all fixed (see Unreleased for details of each fix that shipped in 0.0.12).
 
-## [0.0.11] — 2026-05-21
+## [0.0.11] - 2026-05-21
 
 ### Added
 
-- **Tree view: context menu:** Right-click any tree row for a native Obsidian context menu with Open note, Dismiss/Restore, and Postpone (1/3/7/14/30 days). Postpone writes a `mercy-postponed` event without corrupting scheduler state.
-- **Review: inline cloze hint bar (UI commitment #6 partial reversal):** Cloze hint entry in the review view is now an inline bar in the dock instead of a modal dialog. The editor path (Alt+Z) still uses the modal. Updated `docs/UI-COMMITMENTS.md` to reflect the partial reversal.
-- **Tree view: dismiss/restore action:** Dismissed elements in the tree have a Restore button that writes a `dismiss-set` event and updates frontmatter.
-- **Extract highlighting in source column:** When reviewing an extract, the parent note body highlights the exact range the extract was pulled from.
+- **Tree view: context menu.** Right-click any tree row for a native Obsidian context menu with Open note, Dismiss/Restore, and Postpone (1/3/7/14/30 days). Postpone writes a `mercy-postponed` event without corrupting scheduler state.
+- **Review: inline cloze hint bar (UI commitment #6 partial reversal).** Cloze hint entry in the review view is now an inline bar in the dock instead of a modal dialog. The editor path (Alt+Z) still uses the modal. Updated `docs/UI-COMMITMENTS.md` to reflect the partial reversal.
+- **Tree view: dismiss/restore action.** Dismissed elements in the tree have a Restore button that writes a `dismiss-set` event and updates frontmatter.
+- **Extract highlighting in source column.** When reviewing an extract, the parent note body highlights the exact range the extract was pulled from.
 - **Tree view: expand/collapse all, due-date badges, dismissed toggle.**
 - **Reading position bookmarks** persisted to `.ir/bookmarks.json`.
-- **Bulk import (Alt+B):** Import clipboard text as an IR topic.
+- **Bulk import (Alt+B).** Import clipboard text as an IR topic.
 - **Release automation** via `.github/workflows/release.yml`.
 
 ### Changed
 
 - **`findExtractRange` and `formatDueLabel` extracted to pure modules** (`src/ir/extract-range.ts`, `src/ir/due-label.ts`) for direct unit testing.
-- **`formatDueLabel`:** Added year-scale support (365+ days shows "Ny").
+- **`formatDueLabel`.** Added year-scale support (365+ days shows "Ny").
 
-## [0.0.10] — 2026-05-21
+## [0.0.10] - 2026-05-21
 
 ### Added
 
-- **Cloze hints (SuperMemo-style):** Optional hint using Anki-compatible `{{cN::answer::hint}}`. Creating a cloze from the note editor or IR review opens a short prompt (leave blank for none); in review, the hint appears in muted parentheses next to the hidden gap. You can also type the syntax by hand; answers may contain `::`, but hints cannot.
+- **Cloze hints (SuperMemo-style).** Optional hint using Anki-compatible `{{cN::answer::hint}}`. Creating a cloze from the note editor or IR review opens a short prompt (leave blank for none); in review, the hint appears in muted parentheses next to the hidden gap. You can also type the syntax by hand; answers may contain `::`, but hints cannot.
 
 ### Changed
 
-- **IR review reading pane:** Topics and extracts open in **rendered** markdown (wikilinks, emphasis, like preview). **Click the card body** (outside links and embedded controls) to switch to the source editor; **Edit** / **Preview** still toggles explicitly. Use **Edit** when extract/cloze selection must map exactly to raw markdown.
-- **IR review cloze cards:** Hidden and revealed cloze deletions use a SuperMemo-style highlight band (theme `text-highlight-bg`); hidden gaps use a dashed outline and `[ ... ]` inside the mark.
+- **IR review reading pane.** Topics and extracts open in **rendered** markdown (wikilinks, emphasis, like preview). **Click the card body** (outside links and embedded controls) to switch to the source editor; **Edit** / **Preview** still toggles explicitly. Use **Edit** when extract/cloze selection must map exactly to raw markdown.
+- **IR review cloze cards.** Hidden and revealed cloze deletions use a SuperMemo-style highlight band (theme `text-highlight-bg`); hidden gaps use a dashed outline and `[ ... ]` inside the mark.
 
 ### Fixed
 
-- **IR review:** Extract/Cloze clicks no longer move focus off the textarea before the handler runs (selection + "click into the editor first" bug). **Alt+X** / **Alt+Z** use `KeyboardEvent.code` so layouts where Alt changes `key` still work; while editing a reading body, **Ctrl+Enter** ( **Cmd+Enter** on macOS) runs **Next** and the Next button label reflects that.
+- **IR review.** Extract/Cloze clicks no longer move focus off the textarea before the handler runs (selection + "click into the editor first" bug). **Alt+X** / **Alt+Z** use `KeyboardEvent.code` so layouts where Alt changes `key` still work; while editing a reading body, **Ctrl+Enter** ( **Cmd+Enter** on macOS) runs **Next** and the Next button label reflects that.
 
-## [0.0.9] — 2026-05-20
+## [0.0.9] - 2026-05-20
 
 ### Fixed
 
-- **Mobile IR review:** Do not autofocus the reading textarea on phones; the soft keyboard no longer opens until you tap the note body, so controls and text stay visible when a topic or extract loads.
+- **Mobile IR review.** Do not autofocus the reading textarea on phones; the soft keyboard no longer opens until you tap the note body, so controls and text stay visible when a topic or extract loads.
 
-## [0.0.8] — 2026-05-20
+## [0.0.8] - 2026-05-20
 
 ### Added
 
-- **`version-bump.mjs`:** `npm version patch` syncs `manifest.json` and `versions.json` with `package.json` for BRAT installs.
+- **`version-bump.mjs`.** `npm version patch` syncs `manifest.json` and `versions.json` with `package.json` for BRAT installs.
 - **Cursor rule** `.cursor/rules/brat-version-on-commit.mdc`: agents bump the plugin version whenever they commit shipped plugin changes.
 
 ### Fixed
 
-- **Mobile IR review dock:** Extra bottom padding on the review control bar so buttons sit above Obsidian's floating mobile navigation instead of underneath it.
+- **Mobile IR review dock.** Extra bottom padding on the review control bar so buttons sit above Obsidian's floating mobile navigation instead of underneath it.
 
 ### Changed
 
-- **IR review reading pane:** Topics and extracts open in the body editor by default (no required **Edit** click). **Preview** switches to rendered markdown; **Edit** returns to the editor. Cloze review cards are unchanged (still start rendered until you choose **Edit**).
-- **Docs:** README BRAT blurb points at `manifest.json` for the current version string; modal-removal doc references the version script again.
+- **IR review reading pane.** Topics and extracts open in the body editor by default (no required **Edit** click). **Preview** switches to rendered markdown; **Edit** returns to the editor. Cloze review cards are unchanged (still start rendered until you choose **Edit**).
+- **Docs.** README BRAT blurb points at `manifest.json` for the current version string; modal-removal doc references the version script again.
 
-## [0.0.6] — 2026-05-20
+## [0.0.6] - 2026-05-20
 
 ### Fixed
 
-- **Review "session not prepared":** `startReview` cleared the pending queue in a `finally` after `await setViewState`, but the workspace can construct the `ItemView` after that await settles, so the factory sometimes saw `null` and threw. Session payload now lives on the plugin instance and is consumed only inside the `registerView` factory; opening failures clear it in `catch`. If a review leaf is restored from an older workspace with no payload, the view opens with an empty queue and explains how to start again instead of throwing.
+- **Review "session not prepared".** `startReview` cleared the pending queue in a `finally` after `await setViewState`, but the workspace can construct the `ItemView` after that await settles, so the factory sometimes saw `null` and threw. Session payload now lives on the plugin instance and is consumed only inside the `registerView` factory; opening failures clear it in `catch`. If a review leaf is restored from an older workspace with no payload, the view opens with an empty queue and explains how to start again instead of throwing.
 
-## [0.0.5] — 2026-05-20
+## [0.0.5] - 2026-05-20
 
 ### Added
 
-- **In-tree priority edit (v0.3 / modal-removal phase B1):** In the IR element tree, click the `pNN` priority badge (or focus it and press Enter/Space) to edit inline. Commits append a `priority-set` store event and dual-write `ir-priority` on the note, same as the review pane. The status-bar *Set IR priority* path (Alt+P / file menu) now also updates the store so the queue cannot drift behind frontmatter-only edits.
-- **Alt+P tree focus:** When the active markdown note is an IR element, **Set IR priority** reveals the element tree and opens the inline `pNN` field for that row; otherwise the status-bar prompt is used.
-- **Review source column (UI commitment #2):** During review, when the current element has a parent, the parent's note body (or stored text) renders in a scrollable column beside the card in the same `ItemView` (no modal).
-- **Mobile file menu (parity):** On Obsidian mobile, the note file menu gains the same IR commands that desktop users reach via hotkeys or the ribbon: start review, open element tree, session log, stats, mercy postpone, and Anki TSV export (after *Mark as IR topic* or the IR priority/dismiss entries).
-- **Mobile tree tap targets:** The element tree view uses larger rows, chevrons, and priority controls when `Platform.isMobile` so expand/collapse and inline priority editing are easier to hit with a thumb.
+- **In-tree priority edit (v0.3 / modal-removal phase B1).** In the IR element tree, click the `pNN` priority badge (or focus it and press Enter/Space) to edit inline. Commits append a `priority-set` store event and dual-write `ir-priority` on the note, same as the review pane. The status-bar *Set IR priority* path (Alt+P / file menu) now also updates the store so the queue cannot drift behind frontmatter-only edits.
+- **Alt+P tree focus.** When the active markdown note is an IR element, **Set IR priority** reveals the element tree and opens the inline `pNN` field for that row; otherwise the status-bar prompt is used.
+- **Review source column (UI commitment #2).** During review, when the current element has a parent, the parent's note body (or stored text) renders in a scrollable column beside the card in the same `ItemView` (no modal).
+- **Mobile file menu (parity).** On Obsidian mobile, the note file menu gains the same IR commands that desktop users reach via hotkeys or the ribbon: start review, open element tree, session log, stats, mercy postpone, and Anki TSV export (after *Mark as IR topic* or the IR priority/dismiss entries).
+- **Mobile tree tap targets.** The element tree view uses larger rows, chevrons, and priority controls when `Platform.isMobile` so expand/collapse and inline priority editing are easier to hit with a thumb.
 
 ### Fixed
 
-- **Priority hotkey vs queue:** Changing priority via the status-bar prompt previously wrote only frontmatter while the folded store kept the old value until some other review event ran; queue order now stays consistent.
+- **Priority hotkey vs queue.** Changing priority via the status-bar prompt previously wrote only frontmatter while the folded store kept the old value until some other review event ran; queue order now stays consistent.
 
-## [0.0.2] — 2026-05-19
+## [0.0.2] - 2026-05-19
 
 ### Added
 - **Element tree view** (v0.2 roadmap): right-pane *IR element tree* view, ribbon action, and command *Open IR element tree*. Surfaces the parent/extract/cloze hierarchy from the v0.2 store via the existing `buildTree` pure core, with an icon and priority badge per node and click-to-open for elements that are backed by a vault note. Read-only in 0.0.2; future versions will add inline actions (priority, dismiss, postpone).
@@ -1273,13 +1234,13 @@ panel in stats), now verified in real-vault use.
 ### Changed
 - Manifest marks the plugin mobile-eligible (`isDesktopOnly: false`). The bundle has no Node-only imports, but iOS/Android Obsidian is not yet tested end-to-end.
 
-## [0.0.1] — 2026-05-19
+## [0.0.1] - 2026-05-19
 
 First BRAT-installable pre-release. Bundles the v0.1 MVP (topic mark, extract, cloze, review, interleaved queue, dismiss, priority slider) and the v0.2 storage substrate (per-element state files + per-device append-only log shards under `<vault>/.ir/`, migration from frontmatter on first load, dual-write fallback). Seven v0.2 pure cores (extract/promote, mercy, tree, deletion, SM-2+divergence, anki-export, stats) are landed but not yet wired to commands or UI; subsequent releases will surface them.
 
 ### Added
 - **SuperMemo topic scheduling** (`src/topic.ts`): reading elements (topics and extracts) are no longer graded. The review modal shows **Next** / **Later today** / **Dismiss** instead of Again/Hard/Good/Easy. Next stretches the interval by a per-element A-Factor (first interval then `interval *= A-Factor`, capped at a max); Later today postpones without advancing. State is plain hand-editable frontmatter (`ir-interval`, `ir-a-factor`, shared `ir-due`). Items (cloze) still use FSRS unchanged. Settings gain First interval / Default A-Factor / Max interval.
-- **Editable priority**: inline 0-100 priority control on every element in the review modal, plus a *"Set IR priority of current element"* command, since reordering the queue is a core part of the SuperMemo flow.
+- **Editable priority** inline 0-100 priority control on every element in the review modal, plus a *"Set IR priority of current element"* command, since reordering the queue is a core part of the SuperMemo flow.
 - Headless test suite (`npm test`, `node:test` + `tsx`), now 35 tests wired into CI, runs without Obsidian. Covers cloze offset math, FSRS frontmatter round-trip, queue interleave/ordering, the full extract/cloze/dismiss/topic-mark file flows via an in-memory fake App and Editor (`test/fake-obsidian.ts`), and the topic scheduler (first/grow/cap/override/migration).
 
 ### Changed
@@ -1299,7 +1260,8 @@ First BRAT-installable pre-release. Bundles the v0.1 MVP (topic mark, extract, c
 - Frontmatter/FSRS serialization layer (`src/fsrs.ts`, `src/ir-note.ts`, `src/types.ts`), the shared foundation later IR features build on.
 - Initial repository scaffold: Obsidian plugin skeleton, TypeScript + esbuild build pipeline, `ts-fsrs` dependency for scheduling, MIT license, CI build workflow, issue templates.
 
-[Unreleased]: https://github.com/RecursiveFunctions/obsidian-incremental-reading/compare/0.8.2...HEAD
+[Unreleased]: https://github.com/RecursiveFunctions/obsidian-incremental-reading/compare/0.18.0...HEAD
+[0.18.0]: https://github.com/RecursiveFunctions/obsidian-incremental-reading/compare/0.17.1...0.18.0
 [0.8.2]: https://github.com/RecursiveFunctions/obsidian-incremental-reading/compare/0.8.1...0.8.2
 [0.8.1]: https://github.com/RecursiveFunctions/obsidian-incremental-reading/compare/0.8.0...0.8.1
 [0.8.0]: https://github.com/RecursiveFunctions/obsidian-incremental-reading/compare/0.7.25...0.8.0

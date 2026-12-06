@@ -1,45 +1,58 @@
-# Incremental reading in Obsidian: read in parallel, extract what matters, review on a spaced schedule
+# Incremental Reading for Obsidian: read in parallel, keep what matters, review without backlog burnout
 
-You probably have a pile of articles, notes, and PDFs you have meant to get through. The problem is not reading speed — it is that you read many things at once, the interesting passages get buried, and the parts worth remembering fade before you ever revisit them.
+[![Release](https://img.shields.io/github/v/release/RecursiveFunctions/obsidian-incremental-reading?label=release)](https://github.com/RecursiveFunctions/obsidian-incremental-reading/releases/latest)
+[![Obsidian 1.7.2+](https://img.shields.io/badge/Obsidian-1.7.2%2B-7c3aed)](https://obsidian.md)
+[![Zero network calls](https://img.shields.io/badge/network-zero%20requests-16a34a)](../SECURITY.md)
 
-Incremental Reading for Obsidian is a complete incremental-reading workflow built for that situation. You mark your existing notes and PDFs as topics, read them from a single prioritized queue, extract the passages worth keeping as you go, turn durable knowledge into cloze and image-occlusion cards, and come back to everything on a spaced schedule — without leaving Obsidian.
+Most of us have a graveyard of half-read articles, papers, PDFs, and lecture tabs we meant to finish. Reading speed is rarely the bottleneck. What actually goes wrong is reading ten things at once, losing track of where you stopped, and forgetting the best parts a month later.
 
-## How a session looks
+**Incremental Reading for Obsidian** brings Piotr Wozniak's SuperMemo workflow directly into your vault so you can read in short passes, pull out passages worth keeping, turn key facts into flashcards, and stay on top of a huge reading list without leaving Obsidian.
 
-1. Open a markdown note or a PDF and mark it as a topic (`Alt+T`), or pick an explicit placement priority / evenly space a batch of folders and files from the side panel.
-2. Start review (`Alt+R`, the ribbon icon, or a click on the status bar). Reading cards remember where you stopped, and the source note sits beside the card.
-3. When a passage is worth keeping, extract it (`Alt+X`, or with an explicit priority for urgent passages). Extracts stay linked to their source, and you can build one extract from several spans across pages.
-4. When a fact is worth remembering, cloze it (`Alt+Z`) or make an image-occlusion card from a figure. New cards join the current session right away.
-5. Open Collection (`Alt+I`) to see the whole tree: every topic, the extracts cut from it, and the items cut from those extracts.
+---
 
-## Vault-native by design
+## How a daily session feels
 
-The plugin is vault-native: your topics, extracts, and items live in your existing markdown files, in the places you already put them. There is no copied content library and no external database. The scheduling and review metadata the plugin needs to run — due dates, review history, anchors — is stored inside the vault under `.ir/`, so everything that belongs to your knowledge base stays in one place you can open, inspect, and move.
+```mermaid
+flowchart LR
+    A[Mark a note, PDF, book, or video<br/>Alt+T] --> B[Read in Review<br/>Alt+R remembers your scroll spot]
+    B -->|Alt+X| C[Extract key passages<br/>Stays linked to source]
+    C -->|Alt+Z / Alt+O| D[Cloze, quiz, or image mask<br/>Scheduled by SM-20 or FSRS-6]
+```
 
-## Staying ahead of overload
+1. Mark any Markdown note, PDF, EPUB, audio/video file, or batch of research tabs (via the companion **IR Capture** browser extension) as a topic with a `0-100` priority.
+2. Press `Alt+R` (or tap the floating brain button on mobile) to start reviewing; reading cards open right where you left off.
+3. Highlight a paragraph and press `Alt+X` to extract it, or `Alt+Z` to turn a phrase into a fill-in-the-blank card.
+4. Press `Space` whenever your attention dips and you want to switch topics. The scheduler spaces the rest out automatically.
 
-The status bar shows three numbers at a glance: how many elements are due now, how many are currently postponed, and how many new elements landed in the last seven days. That third number tells you when you are importing faster than you can process.
+---
 
-When the queue runs away, Mercy (`Alt+M`) previews a fix before applying it: it keeps the work that matters most due today (a priority cutoff protects it), and spreads the lower-priority overflow across future days that have free capacity. Postponing is not reviewing — Mercy records no review and does not change FSRS stability or reading A-Factor, so the scheduler state stays exactly as your grades left it. The latest Mercy batch can be undone.
+## Highlights
 
-## What it does
+| Area | What is included |
+| :--- | :--- |
+| **Vault-native files** | Your notes stay in their normal folders. Source highlights paint dynamically without cluttering your Markdown files, while scheduling history lives under `.ir/`. |
+| **Rich formats & cards** | Markdown, text-layer PDFs, EPUB/HTML books, timestamped video/audio clips, fill-in-the-blank clozes, typed spelling checks, multiple-choice and ordering quizzes, and rectangle/polygon image masks (including single-card click-to-reveal). |
+| **Overload protection** | Priority cutoffs protect your top material on busy days, **Mercy** (`Alt+M`) spreads overdue piles across free future days without penalizing card intervals, and a **3-year simulator** in Stats forecasts your workload. |
+| **SuperMemo 20 & FSRS-6** | Ships with both SuperMemo 20's multi-model scheduler and FSRS-6 (with a local optimizer), `1-4` or `0-5` grading, same-day Final Drill, and **Go neural** (`Alt+N`) link/tag graph walks. |
+| **Built for phones too** | One-row thumb docks, swipe grading with a one-tap **Undo** pill, a touch priority slider that does not pop up the keyboard, and bottom sheets that lift cleanly above the portrait keyboard. |
+| **Verifiably offline** | Zero network calls in `main.js` (enforced by CI on every release). Optional bug reports copy to your clipboard for you to inspect before pasting on GitHub. |
 
-- Element tree with source → extract → item lineage in Collection, plus inline numeric range filters, Spread Priorities, subset search-and-replace, Concept Groups, and two-way SuperMemo `.xml` / Q&A `.txt` / binary import & export
-- Priority queue (0 to 100, lower is more important) with global and nested views, plus non-modal placement-priority panels for marking, bulk staging, and extracting
-- Inherited Concept Groups and source citations (`ir_concept`, `ir_ref`) synced between YAML frontmatter and `.ir/`
-- Mercy with load visibility: due, postponed, and seven-day inflow in the status bar
-- Calm progressive disclosure across desktop, tablet, and phone (with an on-demand `Element Info (I)` forgetting-curve drawer, 4-tab Stats with a 3-year Workload Simulator, unified Mobile Hub FAB, and Touch Selection Bar)
-- Markdown, PDF, EPUB/HTML, and local/streamed audio & video topics (`mp4`, `mp3`, timestamped clip extracts), plus cloze, typed Spell-Pad (`{{c1:=...}}`), multiple-choice (`ir-mcq`), sequence-ordering (`ir-order`), and rectangle/polygon image-occlusion cards
-- SuperMemo 20 default item scheduling (5-model Algorithm Arena across `SM-2`, `SM-15`, `SM-19`, `SM-20`, and `FSRS`, optional `0–5` grading) alongside FSRS-6 with a local parameter optimizer that fits to your own review log, plus same-day Final Drill and spreading-activation Neural Review (`Alt+N`)
-- Offline operation: no network calls in plugin code, no telemetry, one runtime dependency
+---
 
-## Honest limitations
+## Current limitations
 
-- Alpha software. Expect breaking changes between updates.
-- PDF support covers text-layer PDFs. Scanned PDFs with no text layer cannot be extracted.
-- Cloze creation is limited to markdown: to cloze something from a PDF, extract the passage first, then cloze the extract.
+> [!WARNING]
+> **Alpha notes**
+> - Still in active alpha (install via BRAT); keep regular vault backups.
+> - Text extracts from PDFs require selectable text. Scanned image-only PDFs need OCR first, though image-region crops (`Alt+Shift+I`) work on any PDF page.
+> - To make a cloze card from a PDF passage, extract the passage first (`Alt+X`) and then cloze the extract (`Alt+Z`).
+
+---
 
 ## Links
 
-- Repository and current installation instructions: [README](https://github.com/RecursiveFunctions/obsidian-incremental-reading)
-- Bug reports and feedback: [GitHub Issues](https://github.com/RecursiveFunctions/obsidian-incremental-reading/issues)
+| Resource | URL |
+| :--- | :--- |
+| **Repository & BRAT setup** | `https://github.com/RecursiveFunctions/obsidian-incremental-reading` |
+| **Companion browser clipper** | `https://github.com/RecursiveFunctions/obsidian-ir-capture` |
+| **Feedback & bug reports** | `https://github.com/RecursiveFunctions/obsidian-incremental-reading/issues` |

@@ -41,7 +41,7 @@ if (!versionMatch) {
   const today = new Date().toISOString().slice(0, 10);
   changelog = changelog.replace(
     unreleasedRe,
-    `## [Unreleased]\n\n## [${version}] — ${today}\n\n${unBody}\n\n`,
+    `## [Unreleased]\n\n## [${version}] - ${today}\n\n${unBody}\n\n`,
   );
   writeFileSync(changelogPath, changelog);
   versionMatch = changelog.match(versionRe);
