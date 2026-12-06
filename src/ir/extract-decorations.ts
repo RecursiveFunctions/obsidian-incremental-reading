@@ -30,7 +30,8 @@ import {
 } from "@codemirror/state";
 import type { IrLedger } from "./ledger";
 import type { LogState } from "./log";
-import type { Anchor, IrElement } from "./model";
+import type { Anchor, IrElement, IrEvent } from "./model";
+import { newEventId, type ElementId } from "./ids";
 import { resolveAnchor } from "./anchor";
 import {
   occurrenceIndexInSource,
@@ -41,7 +42,7 @@ import {
   clozeRangesInBody,
   type SourceMarkKind,
 } from "./cloze-marks";
-import { FRONTMATTER_RE } from "./frontmatter-body";
+import { FRONTMATTER_RE, stripExtractMarks } from "./frontmatter-body";
 
 export { paintIrSourceMarksInElement } from "./extract-reading-marks";
 
@@ -141,7 +142,7 @@ export async function refreshIrDecorationCache(
   const state = loadedState ?? await ledger.load();
   const byPath = new Map<
     string,
-    Array<{ anchor: Anchor; text: string }>
+    Array<{ id: ElementId; anchorState: IrElement["anchorState"]; anchor: Anchor }>
   >();
   for (const [, el] of state.elements) {
     if (el.type !== "extract") continue;
@@ -152,7 +153,7 @@ export async function refreshIrDecorationCache(
     if (el.anchor.pdf) continue; // painted by pdf-decorations, not CM6
     if (el.anchorState === "detached") continue;
     const bucket = byPath.get(el.anchor.sourcePath) ?? [];
-    bucket.push({ anchor: el.anchor, text: el.text });
+    bucket.push({ id: el.id, anchorState: el.anchorState, anchor: el.anchor });
     byPath.set(el.anchor.sourcePath, bucket);
   }
 
@@ -180,6 +181,10 @@ export async function refreshIrDecorationCache(
   }
 
   const next = new Map<string, CachedAnchor[]>();
+  const pendingStateTransitions: Array<
+    | { id: ElementId; kind: "anchor-needs-reanchor" }
+    | { id: ElementId; kind: "anchor-repaired"; anchor: Anchor }
+  > = [];
   for (const path of paths) {
     const file = app.vault.getAbstractFileByPath(path);
     if (!file || !("extension" in file) || file.extension !== "md") continue;
@@ -188,10 +193,7 @@ export async function refreshIrDecorationCache(
       (await app.vault.cachedRead(file as TFile));
     const body = stripFrontmatterPlain(full);
     const ranges: CachedAnchor[] = [];
-    for (const { anchor, text } of byPath.get(path) ?? []) {
-      // A Ctrl multi-selection records every span it covered. Resolve each
-      // one so all of them paint, not just the span the top-level quote
-      // duplicates. Elements written before `spans` existed have none.
+    for (const { id, anchorState, anchor } of byPath.get(path) ?? []) {
       const parts =
         anchor.spans && anchor.spans.length > 1
           ? anchor.spans.map((sp) => ({
@@ -200,16 +202,38 @@ export async function refreshIrDecorationCache(
               ...(sp.position ? { position: sp.position } : {}),
             }))
           : [anchor];
-      for (const part of parts) {
+      let anyFailed = false;
+      let primaryResolved: { start: number; end: number } | null = null;
+      for (let pIdx = 0; pIdx < parts.length; pIdx += 1) {
+        const part = parts[pIdx]!;
         const r = resolveAnchor(part, body);
-        if (r.status !== "ok") continue;
+        if (r.status !== "ok") {
+          anyFailed = true;
+          continue;
+        }
+        if (pIdx === 0) {
+          primaryResolved = { start: r.start, end: r.end };
+        }
         ranges.push({
           start: r.start,
           end: r.end,
-          // Per-span marks carry their own slice; a single-span extract
-          // keeps the element text (chrome already stripped).
-          text: parts.length > 1 ? part.quote.exact : text,
+          // Always match against the source quote (stripped of legacy <mark>
+          // chrome) rather than `el.text` so editing an extract's text in
+          // Review never breaks Reading-mode source highlights.
+          text: stripExtractMarks(part.quote.exact),
           kind: "extract",
+        });
+      }
+      if (anyFailed && anchorState === "ok") {
+        pendingStateTransitions.push({ id, kind: "anchor-needs-reanchor" });
+      } else if (!anyFailed && anchorState === "needs-reanchor" && primaryResolved) {
+        pendingStateTransitions.push({
+          id,
+          kind: "anchor-repaired",
+          anchor: {
+            ...anchor,
+            position: primaryResolved,
+          },
         });
       }
     }
@@ -217,6 +241,26 @@ export async function refreshIrDecorationCache(
     if (ranges.length > 0) next.set(path, ranges);
   }
   cache.set(next);
+
+  if (pendingStateTransitions.length > 0) {
+    try {
+      const now = Date.now();
+      let lamport = await ledger.nextLamport();
+      const device = await ledger.getDeviceId();
+      const events: IrEvent[] = pendingStateTransitions.map((tr) => ({
+        id: newEventId(),
+        ts: now,
+        lamport: lamport++,
+        device,
+        kind: tr.kind,
+        target: tr.id,
+        payload: tr.kind === "anchor-repaired" ? { anchor: tr.anchor } : {},
+      }));
+      await ledger.appendEvents(events);
+    } catch {
+      // Decoration cache refresh is non-fatal if ledger is mid-init or read-only.
+    }
+  }
 }
 
 /** Inline copy of frontmatter-body.stripFrontmatter, kept here for isolation. */
@@ -426,17 +470,24 @@ export function createIrExtractMarkdownPostProcessor(
     const block = blockBodyRange(ctx.getSectionInfo?.(el) ?? null);
     const ranges = block
       ? all
-          .filter((r) => r.start >= block.start && r.start < block.end)
+          .filter((r) => r.end > block.start && r.start < block.end)
           .map((r) => {
             const blockSlice = block.body.slice(block.start, block.end);
-            const relStart = r.start - block.start;
-            const relEnd = Math.min(blockSlice.length, r.end - block.start);
+            const clampedStart = Math.max(r.start, block.start);
+            const clampedEnd = Math.min(r.end, block.end);
+            const relStart = clampedStart - block.start;
+            const relEnd = Math.min(blockSlice.length, clampedEnd - block.start);
+            const sliceText =
+              r.start < block.start || r.end > block.end
+                ? stripExtractMarks(blockSlice.slice(relStart, relEnd))
+                : r.text;
             return {
               ...r,
+              text: sliceText,
               occurrence: occurrenceIndexInSource(
                 blockSlice,
                 relStart,
-                r.text,
+                sliceText,
               ),
               ...sourceMarkContext(blockSlice, relStart, relEnd),
             };

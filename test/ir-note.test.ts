@@ -276,8 +276,8 @@ test("createExtract blends child A-Factor, decays parent A-Factor by 0.95, and s
   assert.ok(r.file, r.error);
   const childFm = app.frontmatterOf(r.file!.path)!;
   const parentFm = app.frontmatterOf("src/Topic.md")!;
-  // Parent A-Factor decayed from 2.0 to (2.0 - 1.01) * 0.95 + 1.01 = 1.9505
-  assert.ok(Math.abs((parentFm[IR_KEYS.aFactor] as number) - 1.9505) < 1e-6);
+  // Source note stays 100% untouched on disk (parent A-Factor decay lives in .ir/ ledger).
+  assert.equal(parentFm[IR_KEYS.aFactor], 2);
   assert.equal(typeof childFm[IR_KEYS.aFactor], "number");
   assert.ok((childFm[IR_KEYS.aFactor] as number) >= 1.2 && (childFm[IR_KEYS.aFactor] as number) <= 2.0);
   assert.notEqual(childFm[IR_KEYS.priority], 30);

@@ -39,6 +39,24 @@ export interface ExtractInput {
   placement?: PriorityPlacement;
 }
 
+function safeContextPrefix(text: string, selStart: number, contextLen: number): string {
+  let from = Math.max(0, selStart - contextLen);
+  if (from > 0) {
+    const code = text.charCodeAt(from);
+    if (code >= 0xdc00 && code <= 0xdfff) from += 1;
+  }
+  return text.slice(from, selStart);
+}
+
+function safeContextSuffix(text: string, selEnd: number, contextLen: number): string {
+  let to = Math.min(text.length, selEnd + contextLen);
+  if (to < text.length && to > selEnd) {
+    const prevCode = text.charCodeAt(to - 1);
+    if (prevCode >= 0xd800 && prevCode <= 0xdbff) to -= 1;
+  }
+  return text.slice(selEnd, to);
+}
+
 export function buildExtractEvent(input: ExtractInput): IrEvent {
   const contextLen = input.contextLen ?? 64;
   // Legacy notes can still hold `<mark class="ir-extract-source">` chrome
@@ -50,19 +68,13 @@ export function buildExtractEvent(input: ExtractInput): IrEvent {
     input.textOverride !== undefined
       ? input.textOverride
       : stripExtractMarks(rawSlice);
-  const prefix = input.sourceText.slice(
-    Math.max(0, input.selStart - contextLen),
-    input.selStart,
-  );
-  const suffix = input.sourceText.slice(
-    input.selEnd,
-    input.selEnd + contextLen,
-  );
+  const prefix = safeContextPrefix(input.sourceText, input.selStart, contextLen);
+  const suffix = safeContextSuffix(input.sourceText, input.selEnd, contextLen);
 
   const quoteAt = (start: number, end: number) => ({
     exact: input.sourceText.slice(start, end),
-    prefix: input.sourceText.slice(Math.max(0, start - contextLen), start),
-    suffix: input.sourceText.slice(end, end + contextLen),
+    prefix: safeContextPrefix(input.sourceText, start, contextLen),
+    suffix: safeContextSuffix(input.sourceText, end, contextLen),
   });
 
   const extraSpans = (input.spans ?? []).filter((s) => s.end > s.start);

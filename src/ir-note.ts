@@ -12,7 +12,7 @@
 import type { App, Editor, TFile } from "obsidian";
 import { IR_KEYS } from "./types";
 import { flattenLinksForMatch } from "./ir/extract-reading-marks";
-import { clampPriority, type IrType, PRIORITY_MAX, PRIORITY_MIN } from "./ir/model";
+import { clampPriority, type IrElement, type IrType, PRIORITY_MAX, PRIORITY_MIN } from "./ir/model";
 import { newCard, writeCardToFrontmatter } from "./fsrs";
 import {
   TopicScheduleSettings,
@@ -91,6 +91,8 @@ export interface IrNoteSettings extends TopicScheduleSettings {
   extractPriorityRng?: () => number;
   /** Optional Concept Group registry for targetFolder / defaultPriority / template routing. */
   conceptRegistry?: ConceptRegistryState;
+  /** Optional ledger-backed parent element so ledger-only source notes need no ir-type YAML. */
+  parentElement?: Pick<IrElement, "type" | "priority" | "schedule" | "conceptId" | "reference">;
 }
 
 /**
@@ -273,19 +275,32 @@ async function createChildNote(
   nameFrom: string,
   settings: IrNoteSettings,
 ): Promise<IrNoteResult> {
-  const sourceType = getIrType(app, source);
+  const sourceType = settings.parentElement?.type ?? getIrType(app, source);
   if (sourceType !== "topic" && sourceType !== "extract") {
     return {
       error: `"${source.basename}" is not an IR topic. Mark it as a topic first.`,
     };
   }
 
-  const sourceFm = app.metadataCache.getFileCache(source)?.frontmatter;
+  const rawSourceFm = app.metadataCache.getFileCache(source)?.frontmatter;
+  const sourceFm =
+    settings.parentElement && (settings.parentElement.conceptId || settings.parentElement.reference)
+      ? {
+          ...(rawSourceFm ?? {}),
+          ...(settings.parentElement.conceptId && !rawSourceFm?.ir_concept
+            ? { ir_concept: settings.parentElement.conceptId }
+            : {}),
+          ...(settings.parentElement.reference && !rawSourceFm?.ir_ref
+            ? { ir_ref: settings.parentElement.reference }
+            : {}),
+        }
+      : rawSourceFm;
   const baseFolder = generatedNoteBaseFolder(
     settings.extractFolder,
     source.parent?.path,
   );
-  const parentPriority = getPriority(app, source, settings.defaultPriority);
+  const parentPriority =
+    settings.parentElement?.priority ?? getPriority(app, source, settings.defaultPriority);
   const routed = resolveChildConceptRouting(
     sourceFm,
     settings.conceptRegistry,
@@ -310,11 +325,13 @@ async function createChildNote(
   const file = await app.vault.create(path, finalBody + "\n");
 
   const inheritedMeta = inheritableFrontmatter(sourceFm);
-  const parentTopicState = readTopicFromFrontmatter(sourceFm, settings);
+  const parentAFactor =
+    settings.parentElement?.schedule?.aFactor ??
+    readTopicFromFrontmatter(sourceFm, settings).aFactor;
   const cleanBodyLen = finalBody.length;
   const extractAfPair =
     type === "extract"
-      ? computeExtractAFactorPair(parentTopicState.aFactor, cleanBodyLen)
+      ? computeExtractAFactorPair(parentAFactor, cleanBodyLen)
       : null;
   const basePriority = routed.priority;
   const childPriority =
@@ -338,12 +355,8 @@ async function createChildNote(
     applyInheritedFrontmatter(fm, inheritedMeta);
   });
 
-  if (extractAfPair && typeof sourceFm?.[IR_KEYS.aFactor] === "number") {
-    await app.fileManager.processFrontMatter(source, (fm) => {
-      fm[IR_KEYS.aFactor] = extractAfPair.parentAFactorAfter;
-    });
-  }
-
+  // Source notes stay 100% untouched on disk; parent aFactor decay is recorded
+  // strictly in the .ir/ ledger by the caller.
   return { file };
 }
 

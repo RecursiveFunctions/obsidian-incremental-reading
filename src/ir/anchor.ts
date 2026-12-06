@@ -15,7 +15,7 @@ export function normalizeForMatch(s: string): string {
       continue;
     }
     
-    if (c === " " || c === "\t" || c === "\n" || c === "\r") {
+    if (c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\u00a0") {
       if (!inWhitespace) {
         result += " ";
         inWhitespace = true;
@@ -98,20 +98,62 @@ export function resolveAnchor(anchor: Anchor, sourceText: string): AnchorResolut
     }
     
     const maxScore = Math.max(...scores);
-    const maxIndices = scores.filter(s => s === maxScore);
+    const maxCandidates = exactIndices.filter((_, idx) => scores[idx] === maxScore);
+    const contextNonWs = (prefix + suffix).replace(/\s+/g, "").length;
+    const maxNonWsScore = Math.max(
+      ...maxCandidates.map((idx) => {
+        const pLen = (() => {
+          let k = 0;
+          for (let j = 1; j <= prefix.length; j++) {
+            if (sourceText.slice(idx - j, idx) === prefix.slice(prefix.length - j)) k = j;
+            else break;
+          }
+          return k;
+        })();
+        const sLen = (() => {
+          let k = 0;
+          for (let j = 1; j <= suffix.length; j++) {
+            if (sourceText.slice(idx + exact.length, idx + exact.length + j) === suffix.slice(0, j)) k = j;
+            else break;
+          }
+          return k;
+        })();
+        const matched =
+          sourceText.slice(idx - pLen, idx) +
+          sourceText.slice(idx + exact.length, idx + exact.length + sLen);
+        return matched.replace(/\s+/g, "").length;
+      }),
+    );
+    const meaningfulContextMatch = contextNonWs === 0 ? maxScore > 0 : maxNonWsScore > 0;
     
-    if (maxIndices.length === 1) {
-      const idx = exactIndices[scores.indexOf(maxScore)];
+    if (maxCandidates.length === 1 && (meaningfulContextMatch || prefix.length + suffix.length === 0)) {
+      const idx = maxCandidates[0]!;
       return { status: "ok", start: idx, end: idx + exact.length, repaired: true };
     }
     
+    // Only fall back to nearest stale position when no surrounding context was
+    // recorded on the anchor (e.g. position-only selectors) or among candidates
+    // that tied with meaningful non-whitespace context overlap, and only when nearest is unique.
     const pos = anchor.position;
-    if (pos) {
-      const closest = exactIndices.reduce((prev, curr) => 
-        Math.abs(curr - pos.start) < Math.abs(prev - pos.start) ? curr : prev
-      );
-      return { status: "ok", start: closest, end: closest + exact.length, repaired: true };
+    const hasRecordedContext = prefix.length + suffix.length > 0;
+    if (pos && (!hasRecordedContext || meaningfulContextMatch)) {
+      const pool = meaningfulContextMatch ? maxCandidates : exactIndices;
+      let minDist = Number.POSITIVE_INFINITY;
+      let best: number[] = [];
+      for (const cand of pool) {
+        const d = Math.abs(cand - pos.start);
+        if (d < minDist) {
+          minDist = d;
+          best = [cand];
+        } else if (d === minDist) {
+          best.push(cand);
+        }
+      }
+      if (best.length === 1) {
+        return { status: "ok", start: best[0]!, end: best[0]! + exact.length, repaired: true };
+      }
     }
+    return { status: "needs-reanchor" };
   }
   
   const normalizedSource = normalizeForMatch(sourceText);
@@ -135,8 +177,46 @@ export function resolveAnchor(anchor: Anchor, sourceText: string): AnchorResolut
     }
   }
   
-  if (normIndices.length === 1) {
-    const normIdx = normIndices[0];
+  if (normIndices.length >= 1) {
+    let chosenNormIdx: number | null = null;
+    if (normIndices.length === 1) {
+      chosenNormIdx = normIndices[0]!;
+    } else {
+      const rawNormP = normalizeForMatch(prefix);
+      const rawNormS = normalizeForMatch(suffix);
+      const normPrefix = rawNormP && /\s$/.test(prefix) ? `${rawNormP} ` : rawNormP;
+      const normSuffix = rawNormS && /^\s/.test(suffix) ? ` ${rawNormS}` : rawNormS;
+      if (normPrefix.length + normSuffix.length > 0) {
+        const scores = normIndices.map((normIdx) => {
+          let pScore = 0;
+          for (let j = 1; j <= normPrefix.length; j++) {
+            if (normalizedSource.slice(normIdx - j, normIdx) === normPrefix.slice(normPrefix.length - j)) {
+              pScore = j;
+            } else {
+              break;
+            }
+          }
+          let sScore = 0;
+          const afterIdx = normIdx + normalizedExact.length;
+          for (let j = 1; j <= normSuffix.length; j++) {
+            if (normalizedSource.slice(afterIdx, afterIdx + j) === normSuffix.slice(0, j)) {
+              sScore = j;
+            } else {
+              break;
+            }
+          }
+          return pScore + sScore;
+        });
+        const maxScore = Math.max(...scores);
+        const winners = normIndices.filter((_, i) => scores[i] === maxScore);
+        if (maxScore > 0 && winners.length === 1) {
+          chosenNormIdx = winners[0]!;
+        }
+      }
+    }
+    if (chosenNormIdx === null) {
+      return { status: "needs-reanchor" };
+    }
     const map: number[] = [];
     let inWhitespace = false;
     
@@ -145,7 +225,7 @@ export function resolveAnchor(anchor: Anchor, sourceText: string): AnchorResolut
       if (c === "*" || c === "_" || c === "`" || c === "~" || c === "#") {
         continue;
       }
-      if (c === " " || c === "\t" || c === "\n" || c === "\r") {
+      if (c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\u00a0") {
         if (map.length > 0 && !inWhitespace) {
           map.push(i);
           inWhitespace = true;
@@ -160,8 +240,8 @@ export function resolveAnchor(anchor: Anchor, sourceText: string): AnchorResolut
       map.pop();
     }
     
-    const mStart = normIdx;
-    const mEnd = normIdx + normalizedExact.length;
+    const mStart = chosenNormIdx;
+    const mEnd = chosenNormIdx + normalizedExact.length;
     
     if (mStart < 0 || mEnd > map.length) {
       return { status: "needs-reanchor" };
