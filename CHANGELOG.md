@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.0] — 2026-12-06
+
 ### Added
 
 - **Click-to-reveal single-card image occlusion & browser capture inbox**: Image occlusion adds **Click to reveal (single card)** alongside *Hide all* and *Hide one* — draw rectangles (`R`) or polygons (`P`) on one card and tap or press `1`–`9` to uncover masks in any order before pressing `Space` to reveal the rest and grade. Also imports pending clips from `<vault>/.ir/inbox` and `obsidian://ir-capture` links from the **IR Capture** browser extension (multi-tab priority spreading, extracts/clozes, and video timestamps).
