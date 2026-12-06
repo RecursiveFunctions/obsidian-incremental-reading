@@ -170,38 +170,75 @@
 }
 
 /* Extract markers painted into reading view / IR review (decoration-only).
- * Use a yellow mix that stays visible even when a theme sets
- * --text-highlight-bg to transparent or near-background. */
+ * Explicitly set `color: var(--text-normal)` and beat `.theme-dark .markdown-rendered mark`
+ * specificity — otherwise UA `mark { color: marktext }` and dark themes force black text
+ * over our translucent tint. */
 .ir-review-body mark.ir-extract-source,
 .ir-review-context-markdown mark.ir-extract-source,
 .markdown-source-view mark.ir-extract-source,
-.markdown-preview-view mark.ir-extract-source {
+.markdown-preview-view mark.ir-extract-source,
+.markdown-rendered mark.ir-extract-source,
+.cm-s-obsidian mark.ir-extract-source {
   background: color-mix(
     in srgb,
-    var(--color-yellow, #e6b800) 42%,
+    var(--color-yellow, #e6b800) 34%,
     transparent
   );
+  color: var(--text-normal);
   border-radius: 2px;
   padding: 0 1px;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
 }
 
+.theme-dark .ir-review-body mark.ir-extract-source,
+.theme-dark .ir-review-context-markdown mark.ir-extract-source,
+.theme-dark .markdown-source-view mark.ir-extract-source,
+.theme-dark .markdown-preview-view mark.ir-extract-source,
+.theme-dark .markdown-rendered mark.ir-extract-source,
+.theme-dark .cm-s-obsidian mark.ir-extract-source {
+  background: color-mix(
+    in srgb,
+    var(--color-yellow, #e6b800) 24%,
+    transparent
+  );
+  color: var(--text-normal);
+}
+
 /* SuperMemo-style: already-clozed spans on the source (decoration-only). */
 .ir-review-body mark.ir-cloze-source,
 .ir-review-context-markdown mark.ir-cloze-source,
 .markdown-source-view mark.ir-cloze-source,
-.markdown-preview-view mark.ir-cloze-source {
+.markdown-preview-view mark.ir-cloze-source,
+.markdown-rendered mark.ir-cloze-source,
+.cm-s-obsidian mark.ir-cloze-source {
   background: color-mix(
     in srgb,
-    var(--color-green, #4caf50) 28%,
+    var(--color-green, #4caf50) 24%,
     transparent
   );
+  color: var(--text-normal);
   border-radius: 2px;
   padding: 0 1px;
   text-decoration: underline;
   text-decoration-color: var(--color-green, #4caf50);
   text-underline-offset: 2px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.theme-dark .ir-review-body mark.ir-cloze-source,
+.theme-dark .ir-review-context-markdown mark.ir-cloze-source,
+.theme-dark .markdown-source-view mark.ir-cloze-source,
+.theme-dark .markdown-preview-view mark.ir-cloze-source,
+.theme-dark .markdown-rendered mark.ir-cloze-source,
+.theme-dark .cm-s-obsidian mark.ir-cloze-source {
+  background: color-mix(
+    in srgb,
+    var(--color-green, #4caf50) 20%,
+    transparent
+  );
+  color: var(--text-normal);
 }
 
 /* Figures cannot carry a <mark>, so an extract / cloze whose span is an
@@ -223,16 +260,37 @@ img.ir-source-image.ir-cloze-source {
 
 /* Extract highlight in the source column: marks where the current extract
  * was pulled from in the parent note (uses resolveAnchor or text search). */
-.ir-extract-highlight {
+.ir-extract-highlight,
+.ir-review-context-markdown mark.ir-extract-highlight,
+.markdown-rendered mark.ir-extract-highlight {
   background: color-mix(
     in srgb,
-    var(--color-yellow, #e6b800) 55%,
+    var(--color-yellow, #e6b800) 48%,
     transparent
   );
+  color: var(--text-normal);
   border-radius: 2px;
   padding: 0.05em 0;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
+}
+
+.theme-dark .ir-extract-highlight,
+.theme-dark .ir-review-context-markdown mark.ir-extract-highlight,
+.theme-dark .markdown-rendered mark.ir-extract-highlight {
+  background: color-mix(
+    in srgb,
+    var(--color-yellow, #e6b800) 32%,
+    transparent
+  );
+  color: var(--text-normal);
+  border-bottom: 1px solid color-mix(in srgb, var(--color-yellow, #e6b800) 70%, transparent);
+}
+
+mark.ir-extract-source a,
+mark.ir-cloze-source a,
+mark.ir-extract-highlight a {
+  color: var(--link-color, var(--text-accent));
 }
 
 @keyframes ir-extract-pulse {
@@ -905,11 +963,25 @@ img.ir-source-image.ir-cloze-source {
  * show a padded elision marker; revealed answers keep the same fill. */
 .ir-cloze-elision,
 .ir-cloze-answer {
-  background: var(--text-highlight-bg, rgba(255, 208, 0, 0.35));
+  background: color-mix(
+    in srgb,
+    var(--color-yellow, #e6b800) 32%,
+    transparent
+  );
   color: var(--text-normal);
   padding: 0.05em 0.25em;
   border-radius: 2px;
   font-weight: 600;
+}
+
+.theme-dark .ir-cloze-elision,
+.theme-dark .ir-cloze-answer {
+  background: color-mix(
+    in srgb,
+    var(--color-yellow, #e6b800) 24%,
+    transparent
+  );
+  color: var(--text-normal);
 }
 
 .ir-cloze-elision {
@@ -3112,7 +3184,8 @@ img.ir-source-image.ir-cloze-source {
 
 /* Held spans (markdown surfaces): make them as loud as a real extract mark. */
 ::highlight(ir-held-selection) {
-  background-color: color-mix(in srgb, var(--color-yellow, #e6b800) 55%, transparent);
+  background-color: color-mix(in srgb, var(--color-yellow, #e6b800) 32%, transparent);
+  color: var(--text-normal);
 }
 
 /* PDF: highlights live on their own layer between canvas and text layer. */

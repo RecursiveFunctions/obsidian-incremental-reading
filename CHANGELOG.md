@@ -14,9 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Sharp, accurate PDF source highlights**: PDF highlights and region crops now line up with the text instead of sitting slightly down and to the right, highlight only the characters you selected rather than the whole line, paint every overlapping extract on the same line, keep their highlight when promoted to a standalone note, and stop painting stale marks if a source PDF was deleted.
-- **Extract across formatted lists & short or repeated phrases**: Selecting multiple bulleted, numbered, or task list items with bold, code, or links now extracts cleanly by matching line boundaries, and short or repeated selections in Reading mode use surrounding context automatically instead of asking you to re-select.
-- **Cleaner mobile portrait keyboard & consistent Extract / Cloze buttons**: Portrait keyboards in Review and Quick Capture now slim inactive dock rows and lift sheets above the keyboard, the floating brain button hides while typing unless text is selected, duplicate Extract/Cloze popups above the Review dock are gone, and boundary drags, notes (Editing & Reading), PDFs, and *Extract with priority* keep your selection reliably.
+- **Sharp, accurate PDF source highlights**: PDF highlights and region crops now line up with the text instead of sitting down and right, highlight only selected characters rather than whole lines, paint overlapping extracts on the same line, keep marks when promoted to a note, and clear stale marks if a source PDF was deleted.
+- **Extract across formatted lists & short or repeated phrases**: Selecting bulleted, numbered, or task list items with bold, code, or links now extracts cleanly along line boundaries, and short or repeated Reading-mode selections use surrounding context automatically.
+- **Mobile portrait keyboard, Extract / Cloze bars, & dark-mode highlights**: Portrait keyboards in Review and Quick Capture slim inactive dock rows and lift sheets above the keyboard, the floating brain button hides while typing unless text is selected, duplicate Extract/Cloze popups above the Review dock are gone, boundary drags, notes, PDFs, and *Extract with priority* keep selections reliably, and extract/cloze highlights keep readable light text in dark mode instead of turning black.
 
 ## [0.17.1] — 2026-11-27
 

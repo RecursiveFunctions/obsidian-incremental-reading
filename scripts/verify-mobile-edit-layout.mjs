@@ -399,6 +399,125 @@ async function main() {
         assert.ok(Math.round(phoneTouch.closeHeight) >= 44, `[${engName}] 360px drawer close button height ${phoneTouch.closeHeight}px < 44px`);
         assert.ok(Math.round(phoneTouch.chkWidth) >= 22, `[${engName}] checkbox size ${phoneTouch.chkWidth}px < 22px`);
         assert.equal(phoneTouch.touchAction, "none", `[${engName}] occlusion stage must set touch-action: none`);
+
+        // Dark-mode & light-mode WCAG contrast check for extract/cloze <mark> & spans
+        // (including adversarial Obsidian/community dark-theme `mark { color: #000 }` rules).
+        for (const theme of [
+          { cls: "theme-dark", bg: "rgb(30, 30, 30)", fg: "rgb(220, 221, 222)" },
+          { cls: "theme-light", bg: "rgb(255, 255, 255)", fg: "rgb(34, 34, 34)" },
+        ]) {
+          await p.setContent(`<!doctype html><html><head><style>
+            body.${theme.cls} {
+              --background-primary: ${theme.bg};
+              --text-normal: ${theme.fg};
+              --text-muted: ${theme.cls === "theme-dark" ? "rgb(166, 168, 171)" : "rgb(92, 92, 92)"};
+              --color-yellow: #e6b800;
+              --color-green: #4caf50;
+              --text-highlight-bg: #ffeb3b;
+              background: var(--background-primary);
+              color: var(--text-normal);
+            }
+            /* Simulate Obsidian / community dark theme rule assuming opaque bright yellow mark */
+            .theme-dark .markdown-rendered mark,
+            .theme-dark .cm-s-obsidian mark {
+              background-color: var(--text-highlight-bg);
+              color: #000000;
+            }
+          </style></head><body class="${theme.cls}">
+            <div class="markdown-preview-view markdown-rendered">
+              <p><mark class="ir-extract-source" id="m-ext-prev">Extracted passage</mark></p>
+              <p><mark class="ir-cloze-source" id="m-clz-prev">Clozed passage</mark></p>
+            </div>
+            <div class="markdown-source-view cm-s-obsidian">
+              <div class="cm-line"><mark class="ir-extract-source" id="m-ext-src">Live preview extract</mark></div>
+              <div class="cm-line"><mark class="ir-cloze-source" id="m-clz-src">Live preview cloze</mark></div>
+            </div>
+            <div class="ir-review-body markdown-rendered">
+              <p><mark class="ir-extract-source" id="m-ext-rev">Review extract</mark></p>
+              <p><mark class="ir-cloze-source" id="m-clz-rev">Review cloze</mark></p>
+              <p><span class="ir-cloze-answer" id="s-clz-ans">Revealed answer</span></p>
+            </div>
+            <div class="ir-review-context-markdown markdown-rendered">
+              <p><mark class="ir-extract-highlight" id="m-ext-hi">Focused extract</mark></p>
+            </div>
+          </body></html>`);
+          await p.addStyleTag({ path: stylesPath });
+
+          const ratios = await p.evaluate(() => {
+            function parseRgba(str) {
+              const m = str.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,/\s]+([\d.]+))?\s*\)/i);
+              if (m) {
+                return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])];
+              }
+              const srgb = str.match(/color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\)/i);
+              if (srgb) {
+                return [
+                  Number(srgb[1]) * 255,
+                  Number(srgb[2]) * 255,
+                  Number(srgb[3]) * 255,
+                  srgb[4] === undefined ? 1 : Number(srgb[4]),
+                ];
+              }
+              throw new Error("Unrecognized CSS color: " + str);
+            }
+            function compositeOver(fg, bg) {
+              const a = fg[3];
+              return [
+                fg[0] * a + bg[0] * (1 - a),
+                fg[1] * a + bg[1] * (1 - a),
+                fg[2] * a + bg[2] * (1 - a),
+                1,
+              ];
+            }
+            function relLum([r, g, b]) {
+              const chan = (v) => {
+                const s = v / 255;
+                return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+              };
+              return 0.2126 * chan(r) + 0.7152 * chan(g) + 0.0722 * chan(b);
+            }
+            function contrastRatio(rgb1, rgb2) {
+              const l1 = relLum(rgb1);
+              const l2 = relLum(rgb2);
+              const hi = Math.max(l1, l2);
+              const lo = Math.min(l1, l2);
+              return (hi + 0.05) / (lo + 0.05);
+            }
+
+            const baseBg = parseRgba(getComputedStyle(document.body).backgroundColor);
+            const ids = [
+              "m-ext-prev",
+              "m-clz-prev",
+              "m-ext-src",
+              "m-clz-src",
+              "m-ext-rev",
+              "m-clz-rev",
+              "s-clz-ans",
+              "m-ext-hi",
+            ];
+            const out = {};
+            for (const id of ids) {
+              const el = document.getElementById(id);
+              const cs = getComputedStyle(el);
+              const fg = compositeOver(parseRgba(cs.color), baseBg);
+              const bg = compositeOver(parseRgba(cs.backgroundColor), baseBg);
+              out[id] = {
+                ratio: Number(contrastRatio(fg, bg).toFixed(2)),
+                color: cs.color,
+                bg: cs.backgroundColor,
+              };
+            }
+            return out;
+          });
+
+          for (const [id, info] of Object.entries(ratios)) {
+            const minRatio = id === "m-ext-hi" ? 5.5 : 6.5;
+            assert.ok(
+              info.ratio >= minRatio,
+              `[${engName} ${theme.cls}] #${id} contrast ${info.ratio}:1 < ${minRatio}:1 (color=${info.color}, bg=${info.bg})`,
+            );
+          }
+        }
       }
     } finally {
       if (wkBrowser) await wkBrowser.close();
