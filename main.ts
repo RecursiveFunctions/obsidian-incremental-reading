@@ -1381,6 +1381,14 @@ export default class IncrementalReadingPlugin extends Plugin {
           if (!checking) {
             void (async () => {
               try {
+                // The keymap runs this command in document capture phase; a
+                // focused Review view's own handler commits the same Alt+X at
+                // target/bubble. Stand down when the view already drove it,
+                // instead of hitting the busy guard and showing a spurious
+                // "already being committed" Notice. A keypress the view does
+                // not handle still commits from here.
+                const rv = this.getFocusedReviewView();
+                if (rv?.takeBundleCommitDispatch()) return;
                 await this.commitCart(await this.activeLiveHeld());
               } catch (e) {
                 console.error("Incremental Reading: Alt+X commit failed", e);

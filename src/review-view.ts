@@ -1636,6 +1636,8 @@ export class IrReviewView extends ItemView {
    * card body, not a vault note.
    */
   multiSelect?: MultiSelectController;
+  /** True while this view's own Alt+X handler owns the bundle commit. */
+  private bundleCommitDispatched = false;
 
   private heldKey(slot: ReviewSlot): string {
     return `slot:${slot.id}`;
@@ -6510,6 +6512,10 @@ export class IrReviewView extends ItemView {
   /** Commit the bundle when it has items; otherwise do a single extract. */
   private extractOrCommitBundle(opts?: { promote?: boolean }): void {
     if ((this.multiSelect?.pending.size ?? 0) > 0 && this.commitBundleHost) {
+      // Mark the dispatch: Obsidian's keymap runs the global `extract-selection`
+      // command in document capture phase for the same Alt+X this handler is
+      // about to commit, and the command stands down on this marker.
+      this.bundleCommitDispatched = true;
       void this.commitBundleHost(this.reviewLiveHeld(), opts).catch((e) => {
         console.error("Incremental Reading: bundle commit failed", e);
         new Notice("Incremental Reading: could not commit the bundle.");
@@ -6517,6 +6523,23 @@ export class IrReviewView extends ItemView {
       return;
     }
     void this.handleExtract(opts);
+  }
+
+  /**
+   * Read and clear the "this view already committed the current Alt+X" marker.
+   *
+   * The global `extract-selection` command resolves in Obsidian's keymap
+   * (document capture phase) while this view's own handler commits at
+   * target/bubble for the same keypress. The command consumes this marker
+   * after its first await and returns instead of driving a second commit,
+   * which used to surface as a spurious "already being committed" Notice.
+   * A genuine re-press still reaches `commitCart`'s busy guard and keeps its
+   * Notice, so the flag only ever absorbs one duplicate dispatch.
+   */
+  public takeBundleCommitDispatch(): boolean {
+    const dispatched = this.bundleCommitDispatched;
+    this.bundleCommitDispatched = false;
+    return dispatched;
   }
 
   public async handleExtract(opts?: {
