@@ -51,6 +51,11 @@ import {
   IrPlacementPriorityView,
 } from "./src/placement-priority-view";
 import {
+  cloneDomRange,
+  commitStagedPriorityExtract,
+  type StagedPriorityExtractTarget,
+} from "./src/ir/priority-extract-target";
+import {
   IR_BULK_MARK_VIEW_TYPE,
   IrBulkMarkView,
 } from "./src/bulk-mark-view";
@@ -2749,6 +2754,9 @@ export default class IncrementalReadingPlugin extends Plugin {
 
   private markdownViewHasSelection(mv: MarkdownView): boolean {
     if (mv.editor.getSelection().trim()) return true;
+    if (mv.file && this.multiSelect.pending.body(mv.file.path).length > 0) {
+      return true;
+    }
     return this.previewSelectionRange(mv) !== null;
   }
 
@@ -8051,19 +8059,14 @@ export default class IncrementalReadingPlugin extends Plugin {
   }
 
   private async openExtractWithPriority(): Promise<void> {
-    const computed = await this.previewExtractChildPriority();
-    if (!computed) {
+    // Stage the exact target view and a cloned DOM range BEFORE opening the
+    // priority panel: focusing the panel input makes it the active leaf and
+    // clears any reading-view or review-card DOM selection.
+    const staged = await this.stagePriorityExtractTarget();
+    if (!staged) {
       new Notice("Incremental Reading: nothing selected to extract.");
       return;
     }
-    // Capture the selection now. Opening the priority panel focuses its input,
-    // which makes the panel the active leaf and clears the reading-view DOM
-    // selection, so both must be captured before the panel is revealed.
-    const markdownView =
-      this.app.workspace.getActiveViewOfType(MarkdownView) ?? null;
-    const capturedRange = markdownView
-      ? this.previewSelectionRange(markdownView)
-      : null;
     const view = await this.openRightView(
       IR_PLACEMENT_PRIORITY_VIEW_TYPE,
       (v): v is IrPlacementPriorityView => v instanceof IrPlacementPriorityView,
@@ -8073,15 +8076,15 @@ export default class IncrementalReadingPlugin extends Plugin {
       displayText: "Extract with priority",
       icon: "scissors",
       initial: this.settings.defaultPriority,
-      title: `Extract “${computed.label}” with priority`,
+      title: `Extract “${staged.computed.label}” with priority`,
       commitLabel: "Extract",
       useDefaultLabel: "Use default",
       useComputed: {
-        label: `Use computed (${formatPriority(computed.priority)})`,
-        value: computed.priority,
+        label: `Use computed (${formatPriority(staged.computed.priority)})`,
+        value: staged.computed.priority,
       },
       onCommit: (priority) =>
-        void this.runExtractWithPriority(priority, markdownView, capturedRange),
+        void this.runExtractWithPriority(priority, staged),
     });
   }
 
@@ -8107,72 +8110,92 @@ export default class IncrementalReadingPlugin extends Plugin {
     };
   }
 
-  private async previewExtractChildPriority(): Promise<{
-    priority: number;
-    label: string;
-  } | null> {
+  private async stagePriorityExtractTarget(): Promise<
+    StagedPriorityExtractTarget<
+      PdfTextSelection,
+      IrReviewView,
+      MarkdownView,
+      Range
+    > | null
+  > {
     const pdfSel = this.activePdfSelection();
     const pdfFile = pdfSel?.file ?? this.heldPdfFile();
     if (pdfFile) {
-      return this.previewSourceExtractPriority(
+      const computed = await this.previewSourceExtractPriority(
         pdfFile,
         pdfSel?.text ?? "",
         this.settings.defaultPriority,
       );
+      return { kind: "pdf", selection: pdfSel, computed };
     }
     const rv = this.getFocusedReviewView();
     if (rv) {
-      const preview = rv.previewExtractChildPriority();
-      if (preview) return preview;
+      const stagedReview = rv.stageExtractWithPriority();
+      if (stagedReview) {
+        return {
+          kind: "review",
+          view: rv,
+          elementId: stagedReview.elementId,
+          capturedSelection: stagedReview.capturedSelection,
+          computed: stagedReview.computed,
+        };
+      }
     }
     const mv = this.app.workspace.getActiveViewOfType(MarkdownView);
     if (!mv?.file || !this.markdownViewHasSelection(mv)) return null;
+    const capturedRange = cloneDomRange(this.previewSelectionRange(mv));
+    const held = this.multiSelect.pending.body(mv.file.path);
     const sel =
       mv.editor.getSelection().trim() ||
-      (this.previewSelectionRange(mv)?.toString().trim() ?? "");
-    return this.previewSourceExtractPriority(
+      (capturedRange?.toString().trim() ?? "") ||
+      held.map((h) => h.text).join(" ").trim();
+    const computed = await this.previewSourceExtractPriority(
       mv.file,
       sel,
       getPriority(this.app, mv.file, this.settings.defaultPriority),
     );
+    return {
+      kind: "markdown",
+      view: mv,
+      filePath: mv.file.path,
+      capturedRange,
+      hadSelection: true,
+      computed,
+    };
   }
 
   /**
-   * Run a priority-scoped extract.
-   *
-   * `markdownView` and `capturedRange` are captured when the prompt opened.
-   * They must be passed in rather than resolved here: the prompt takes focus,
-   * the panel becomes the active leaf, and `getActiveViewOfType(MarkdownView)`
-   * then returns null — re-resolving silently drops the extract. The captured
-   * range matters because a reading-view selection is DOM state that the
-   * focused prompt clears. Omitting both falls back to live resolution for
-   * callers that never opened a prompt.
+   * Run a priority-scoped extract against the target staged when the prompt
+   * opened (falling back to live resolution for callers that never opened a
+   * prompt).
    */
   private async runExtractWithPriority(
     priority: number,
-    markdownView?: MarkdownView | null,
-    capturedRange?: Range | null,
+    staged?: StagedPriorityExtractTarget<
+      PdfTextSelection,
+      IrReviewView,
+      MarkdownView,
+      Range
+    > | null,
   ): Promise<void> {
-    const opts = { priorityOverride: priority } as const;
-    const pdfSel = this.activePdfSelection();
-    if (pdfSel || this.heldPdfFile()) {
-      await this.extractFromPdfSelection(pdfSel, opts);
+    const target = staged ?? (await this.stagePriorityExtractTarget());
+    if (!target) {
+      new Notice("Incremental Reading: nothing selected to extract.");
       return;
     }
-    const rv = this.getFocusedReviewView();
-    if (rv) {
-      await rv.handleExtract(opts);
-      return;
-    }
-    const mv = markdownView ?? this.app.workspace
-      .getActiveViewOfType(MarkdownView);
-    if (!mv?.file) return;
-    // A captured range is proof a selection existed when the prompt opened;
-    // `markdownViewHasSelection` cannot see it because the focused prompt
-    // cleared the reading-view DOM selection.
-    if (capturedRange ?? this.markdownViewHasSelection(mv)) {
-      await this.extractFromMarkdownView(mv, opts, capturedRange);
-    }
+    await commitStagedPriorityExtract(priority, target, {
+      extractPdf: (sel, opts) => this.extractFromPdfSelection(sel, opts),
+      currentReviewElementId: (rv) => rv.getCurrentElementId(),
+      extractReview: (rv, opts) => rv.handleExtract(opts),
+      markdownCurrentFilePath: (mv) =>
+        mv.containerEl.isConnected ? (mv.file?.path ?? null) : null,
+      markdownHasLiveOrHeldSelection: (mv) => this.markdownViewHasSelection(mv),
+      extractMarkdown: (mv, opts, range) =>
+        this.extractFromMarkdownView(mv, opts, range),
+      onStaleTarget: (msg) => {
+        new Notice(msg);
+      },
+    });
   }
 
   /* ----------------------------------------------------------------- */

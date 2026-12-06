@@ -42,6 +42,7 @@ import {
   transformTypedClozes,
 } from "./ir/interactive-items";
 import { fuzzyLocateInBody } from "./ir/fuzzy-text";
+import type { CapturedReviewSelection } from "./ir/priority-extract-target";
 import type { MultiSelectController } from "./ir/multi-select-dom";
 import {
   formatHeldSelectionConflictNotice,
@@ -5850,6 +5851,7 @@ export class IrReviewView extends ItemView {
     silent?: boolean;
     promote?: boolean;
     priorityOverride?: number;
+    capturedSelection?: CapturedReviewSelection;
   }): Promise<IrElement | undefined> {
     return this.runAction(() => this.handleExtractNow(opts));
   }
@@ -5858,19 +5860,21 @@ export class IrReviewView extends ItemView {
     silent?: boolean;
     promote?: boolean;
     priorityOverride?: number;
+    capturedSelection?: CapturedReviewSelection;
   }): Promise<IrElement | undefined> {
     const slot = this.current;
     if (!slot || !this.canMakeChild()) return;
+    const preResolved = opts?.capturedSelection;
     // A PDF-sourced card: if the user selected text *on the card* (the
     // extract's own text), extract from that like any other card. Only a
     // selection in the PDF viewer goes through the PDF path.
     const cardHasSelection =
       !slot.file &&
-      (this.resolveSelection().ok ||
+      ((preResolved ? preResolved.ok : this.resolveSelection().ok) ||
         (this.multiSelect?.pending.body(this.heldKey(slot)).length ?? 0) > 0);
     const slotMedia = this.mediaSelectorForSlot(slot);
     const hasCardBodySelection =
-      this.resolveSelection().ok ||
+      (preResolved ? preResolved.ok : this.resolveSelection().ok) ||
       (this.multiSelect?.pending.body(this.heldKey(slot)).length ?? 0) > 0;
     if (slotMedia && !hasCardBodySelection) {
       const noteInput = this.contentEl.querySelector<HTMLInputElement>(
@@ -5911,7 +5915,8 @@ export class IrReviewView extends ItemView {
       return;
     }
     const held = this.multiSelect?.pending.body(this.heldKey(slot)) ?? [];
-    const liveRes = this.resolveSelection({ includeHeadingPrefix: true });
+    const liveRes =
+      preResolved ?? this.resolveSelection({ includeHeadingPrefix: true });
     let live: BodyHeldSelection | null = liveRes.ok
       ? {
           kind: "body",
@@ -6044,26 +6049,48 @@ export class IrReviewView extends ItemView {
     return created;
   }
 
-  public previewExtractChildPriority(): {
-    priority: number;
-    label: string;
+  public stageExtractWithPriority(): {
+    elementId: ElementId;
+    capturedSelection: CapturedReviewSelection;
+    computed: { priority: number; label: string };
   } | null {
     const slot = this.current;
     if (!slot || !this.canMakeChild()) return null;
-    const liveRes = this.resolveSelection();
-    const text = liveRes.ok
-      ? liveRes.text
-      : (liveRes.renderedText ?? "").trim();
-    if (!text && (this.multiSelect?.pending.body(this.heldKey(slot)).length ?? 0) === 0) {
+    const capturedSelection = this.resolveSelection({
+      includeHeadingPrefix: true,
+    });
+    const held = this.multiSelect?.pending.body(this.heldKey(slot)) ?? [];
+    const media = this.mediaSelectorForSlot(slot);
+    const text = capturedSelection.ok
+      ? capturedSelection.text
+      : (capturedSelection.renderedText ?? "").trim() ||
+        held.map((h) => h.text).join(" ").trim();
+    if (!text && held.length === 0 && !media) {
       return null;
     }
     const len = text.length || 100;
     return {
-      priority: clampPriority(
-        spreadExtractPriority(slot.element.priority, len),
-      ),
-      label: (text || slot.element.notePath || "extract").slice(0, 40),
+      elementId: slot.id,
+      capturedSelection,
+      computed: {
+        priority: clampPriority(
+          spreadExtractPriority(slot.element.priority, len),
+        ),
+        label: (
+          text ||
+          slot.file?.basename ||
+          slot.element.notePath ||
+          "extract"
+        ).slice(0, 40),
+      },
     };
+  }
+
+  public previewExtractChildPriority(): {
+    priority: number;
+    label: string;
+  } | null {
+    return this.stageExtractWithPriority()?.computed ?? null;
   }
 
   private prepareExtractScheduleAndPriority(

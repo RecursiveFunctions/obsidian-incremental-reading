@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Sharp, accurate PDF source highlights**: PDF highlights and region crops now line up with the text instead of sitting slightly down and to the right, highlight only the characters you selected rather than the whole line, paint every overlapping extract on the same line, keep their highlight when promoted to a standalone note, and stop painting stale marks if a source PDF was deleted.
 - **Extract across formatted lists & short or repeated phrases**: Selecting multiple bulleted, numbered, or task list items with bold, code, or links now extracts cleanly by matching line boundaries, and short or repeated selections in Reading mode use surrounding context automatically instead of asking you to re-select.
+- **Extract with priority keeps your selection**: Setting a priority in the side panel now extracts reliably from notes (Editing and Reading views) and Review cards.
 
 ## [0.17.1] — 2026-11-27
 
