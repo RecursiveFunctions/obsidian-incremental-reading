@@ -75,6 +75,12 @@ export interface IrSettings {
    * are grandfathered on — see resolveShowDivergencePicker.
    */
   showDivergencePicker: boolean;
+  /** SuperMemo 20 Interval Alert minimum interval (`Length`, default 14 days). */
+  intervalAlertMinDays: number;
+  /** SuperMemo 20 Interval Alert model discrepancy percentage (`Difference`, default 40%). */
+  intervalAlertDiffPct: number;
+  /** SuperMemo 20 Interval Alert jump factor vs previous interval (`Factor`, default 2.5x). */
+  intervalAlertFactor: number;
   /**
    * After a cloze answer is revealed, Space grades this rating (Anki/SM
    * muscle memory). First Space still reveals. Reading cards keep Space
@@ -265,6 +271,9 @@ export const DEFAULT_SETTINGS: IrSettings = {
   makeNotesWhenSourceDeleted: true,
   interleaveSimilarPriority: true,
   showDivergencePicker: false,
+  intervalAlertMinDays: 14,
+  intervalAlertDiffPct: 40,
+  intervalAlertFactor: 2.5,
   spaceAfterReveal: "good",
   occlusionDefaultMode: "hide-all",
   desiredRetention: 0.9,

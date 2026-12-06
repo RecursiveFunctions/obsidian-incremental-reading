@@ -1,3 +1,5 @@
+import { compareCodeUnit } from "./model";
+
 export interface SchedulerMember {
   id: string;
   intervalDays: number;
@@ -57,7 +59,7 @@ export function buildDivergenceModal(input: BuildDivergenceModalInput): Divergen
 
   // Build config
   const primaryInterval = primary.intervalDays;
-  const sortedMembers = [...usable].sort((a, b) => a.id.localeCompare(b.id));
+  const sortedMembers = [...usable].sort((a, b) => compareCodeUnit(a.id, b.id));
 
   const config: DivergenceModalConfig = {
     primaryId: primaryId,

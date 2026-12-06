@@ -158,21 +158,19 @@ export function sanitizeCard(card: Card): Card {
   card.stability = fin(card.stability, base.stability);
   card.difficulty = fin(card.difficulty, base.difficulty);
   card.elapsed_days = int0(card.elapsed_days, base.elapsed_days);
-  card.scheduled_days = fin(card.scheduled_days, base.scheduled_days);
+  card.scheduled_days = int0(card.scheduled_days, base.scheduled_days);
   card.reps = int0(card.reps, base.reps);
   card.lapses = int0(card.lapses, base.lapses);
   card.learning_steps = int0(card.learning_steps ?? 0, base.learning_steps);
   if (![State.New, State.Learning, State.Review, State.Relearning].includes(card.state)) {
     card.state = base.state;
   }
-  if (
-    card.state !== State.New &&
-    (card.difficulty < 1 ||
-      card.difficulty > 10 ||
-      card.stability < S_MIN ||
-      card.stability > S_MAX)
-  ) {
-    return base;
+  if (card.state !== State.New) {
+    if (card.stability <= 0 || card.difficulty <= 0) {
+      return base;
+    }
+    card.stability = Math.min(S_MAX, Math.max(S_MIN, card.stability));
+    card.difficulty = Math.min(10, Math.max(1, card.difficulty));
   }
   return card;
 }

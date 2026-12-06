@@ -362,17 +362,62 @@ export class IrSettingTab extends PluginSettingTab {
     }
 
     new Setting(advBody)
-      .setName("Show scheduler divergence picker")
+      .setName("Show scheduler interval alerts")
       .setDesc(
         "Off (default for new vaults): grades follow your primary scheduler with no extra " +
-          "prompt. On: when SM-20, FSRS-6, DSR, and SM-2 disagree enough on the next " +
-          "interval, an inline picker lets you choose.",
+          "bar. On: when the 5 Arena models (SM-2, SM-15, SM-19, SM-20, FSRS) diverge " +
+          "or jump past the alert thresholds below, an inline bar lets you choose or relax alerts.",
       )
       .addToggle((toggle) =>
         toggle
           .setValue(this.plugin.settings.showDivergencePicker)
           .onChange(async (value) => {
             this.plugin.settings.showDivergencePicker = value;
+            await this.plugin.saveSettings();
+          }),
+      );
+
+    new Setting(advBody)
+      .setName("Interval alert: minimum days")
+      .setDesc("Suppress comparison alerts when proposed intervals stay at or below this floor (SM-20 default: 14 days).")
+      .addText((text) =>
+        text
+          .setPlaceholder("14")
+          .setValue(String(this.plugin.settings.intervalAlertMinDays))
+          .onChange(async (raw) => {
+            const parsed = Number(raw);
+            if (!Number.isFinite(parsed) || parsed < 1) return;
+            this.plugin.settings.intervalAlertMinDays = Math.min(3650, Math.round(parsed));
+            await this.plugin.saveSettings();
+          }),
+      );
+
+    new Setting(advBody)
+      .setName("Interval alert: model difference (%)")
+      .setDesc("Trigger an alert when SM-19, SM-20, FSRS, or SM-15 differ by more than this percentage (SM-20 default: 40%).")
+      .addText((text) =>
+        text
+          .setPlaceholder("40")
+          .setValue(String(this.plugin.settings.intervalAlertDiffPct))
+          .onChange(async (raw) => {
+            const parsed = Number(raw);
+            if (!Number.isFinite(parsed) || parsed < 5) return;
+            this.plugin.settings.intervalAlertDiffPct = Math.min(500, Math.round(parsed * 10) / 10);
+            await this.plugin.saveSettings();
+          }),
+      );
+
+    new Setting(advBody)
+      .setName("Interval alert: jump factor (x)")
+      .setDesc("Trigger an alert when a proposed interval jumps past this multiple of the card's previous interval (SM-20 default: 2.5x).")
+      .addText((text) =>
+        text
+          .setPlaceholder("2.5")
+          .setValue(String(this.plugin.settings.intervalAlertFactor))
+          .onChange(async (raw) => {
+            const parsed = Number(raw);
+            if (!Number.isFinite(parsed) || parsed < 1.05) return;
+            this.plugin.settings.intervalAlertFactor = Math.min(50, Math.round(parsed * 100) / 100);
             await this.plugin.saveSettings();
           }),
       );

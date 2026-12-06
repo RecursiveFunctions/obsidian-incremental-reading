@@ -5,6 +5,7 @@ import {
 } from "./settings-data";
 import { normalizeLeechPolicy } from "./leech";
 import { normalizeOcclusionMode } from "./occlusion";
+import { isSafeVaultRelativePath } from "./source-paths";
 
 /**
  * Settings keys that need a one-time grandfather when introduced.
@@ -148,6 +149,32 @@ export function resolveSettings(saved: Partial<IrSettings> | null | undefined): 
   result.neuralDueOnly = saved.neuralDueOnly === true;
   result.occlusionDefaultMode = normalizeOcclusionMode(saved.occlusionDefaultMode);
   result.debugLogging = saved.debugLogging === true;
+  result.intervalAlertMinDays = Math.round(
+    finite(saved.intervalAlertMinDays, defaults.intervalAlertMinDays, 1, 3650),
+  );
+  result.intervalAlertDiffPct = finite(
+    saved.intervalAlertDiffPct,
+    defaults.intervalAlertDiffPct,
+    5,
+    500,
+  );
+  result.intervalAlertFactor = finite(
+    saved.intervalAlertFactor,
+    defaults.intervalAlertFactor,
+    1.05,
+    50,
+  );
+  if (typeof saved.extractFolder === "string") {
+    const cleanFolder = saved.extractFolder
+      .replace(/\\/g, "/")
+      .replace(/\/{2,}/g, "/")
+      .replace(/^\/+|\/+$/g, "")
+      .trim();
+    result.extractFolder =
+      cleanFolder && isSafeVaultRelativePath(cleanFolder) ? cleanFolder : "";
+  } else {
+    result.extractFolder = "";
+  }
   return result;
 }
 

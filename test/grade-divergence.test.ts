@@ -43,7 +43,7 @@ test("checkGradeDivergence: returns null when max interval stays below custom fl
   assert.equal(result, null);
 });
 
-test("checkGradeDivergence: includes all 4 ensemble members (SM-20, FSRS, DSR, SM-2)", () => {
+test("checkGradeDivergence: includes all 5 Arena ensemble members (FSRS, SM-15, SM-19, SM-2, SM-20)", () => {
   const card = makeCard({ scheduledDays: 6, reps: 1, difficulty: 5 });
   const fsrsNext = makeCard({
     due: NOW + 60 * MS_PER_DAY,
@@ -54,15 +54,16 @@ test("checkGradeDivergence: includes all 4 ensemble members (SM-20, FSRS, DSR, S
     assert.fail("Expected divergence to be detected");
   }
   assert.equal(result.config.primaryId, "FSRS");
-  assert.equal(result.config.members.length, 4);
+  assert.equal(result.config.members.length, 5);
   assert.deepEqual(
     result.config.members.map((m) => m.id),
-    ["DSR", "FSRS", "SM-2", "SM-20"],
+    ["FSRS", "SM-15", "SM-19", "SM-2", "SM-20"],
   );
   assert.equal(result.fsrsIntervalDays, 60);
   assert.ok(result.sm20IntervalDays > 0);
   assert.ok(result.sm2IntervalDays > 0);
-  assert.ok(result.dsrIntervalDays > 0);
+  assert.ok(result.sm15IntervalDays > 0);
+  assert.ok(result.sm19IntervalDays > 0);
 });
 
 test("checkGradeDivergence: uses SM-20 as primaryId when primaryScheduler === 'sm20'", () => {
@@ -98,7 +99,7 @@ test("checkGradeDivergence: config message includes spread info and due timestam
   assert.ok(result.sm2Due > NOW);
 });
 
-test("checkGradeDivergence: DSR uses analytical SM-20 (cases=0) while SM-20 uses adaptive matrix", () => {
+test("checkGradeDivergence: SM-19 uses 3D SInc matrix while SM-20 blends the 5-model Arena", () => {
   const card = makeCard({
     scheduledDays: 10,
     stability: 10,
@@ -119,17 +120,14 @@ test("checkGradeDivergence: DSR uses analytical SM-20 (cases=0) while SM-20 uses
     }
   }
   const sm20Next = scheduleSm20Item(card, "good", NOW, 0.9, matrix);
-  const dsrNext = scheduleSm20Item(card, "good", NOW, 0.9);
-  assert.ok(sm20Next.scheduledDays > dsrNext.scheduledDays);
-
   const result = checkGradeDivergence(card, sm20Next, "good", NOW, 1.05, 1, 33, {
     primaryScheduler: "sm20",
     effectiveRetention: 0.9,
     sm20Matrix: matrix,
   });
   if (!result) {
-    assert.fail("Expected divergence between adaptive SM-20 and analytical DSR");
+    assert.fail("Expected divergence across the 5 Arena models");
   }
   assert.equal(result.sm20IntervalDays, sm20Next.scheduledDays);
-  assert.equal(result.dsrIntervalDays, dsrNext.scheduledDays);
+  assert.ok(result.sm19IntervalDays > result.sm2IntervalDays);
 });

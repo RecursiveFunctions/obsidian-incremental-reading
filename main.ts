@@ -34,6 +34,7 @@ import {
   consumeInboxFilesWithPort,
   decodeCaptureProtocolPayload,
   formatCapturedClozeBody,
+  sanitizeCapturedMarkdown,
   sanitizeCaptureStem,
   type CaptureReference,
   type InboxFsPort,
@@ -165,7 +166,13 @@ import {
   type SmGrade,
 } from "./src/ir/sm20-scheduler";
 import type { Grade } from "./src/fsrs";
-import type { StoredCard } from "./src/ir/model";
+import {
+  compareCodeUnit,
+  compareEventOrder,
+  isSafeLedgerId,
+  type IrType,
+  type StoredCard,
+} from "./src/ir/model";
 import {
   computeLoad,
   computeUpcoming,
@@ -538,7 +545,40 @@ export default class IncrementalReadingPlugin extends Plugin {
   private ledger?: IrLedger;
   private sm20Matrix?: Sm20Matrix;
   private readonly quizStore = new QuizSessionStore();
-  private sm20MatrixMeta?: Pick<Sm20MatrixFileV1, "baseline" | "baselineCursorEventId" | "headEventId" | "eventCount">;
+  private sm20MatrixMeta?: Pick<Sm20MatrixFileV1, "baseline" | "baselineCursorEventId" | "headEventId" | "eventCount" | "fastSignature">;
+  /** In-memory cache of `notePath -> IrType` from folded ledger state so ledger-only source notes need no YAML frontmatter. */
+  private readonly irLedgerTypeByPath = new Map<string, IrType>();
+
+  private loadLocalDeviceId(): string | null {
+    try {
+      const appWithLocal = this.app as unknown as {
+        loadLocalStorage?: (key: string) => unknown;
+      };
+      const raw = appWithLocal.loadLocalStorage?.("ir-device-id");
+      if (typeof raw === "string" && isSafeLedgerId(raw)) {
+        return raw;
+      }
+    } catch {
+      // Fall back to ledger device resolution if localStorage is unavailable.
+    }
+    return null;
+  }
+
+  private saveLocalDeviceId(id: string): void {
+    if (!isSafeLedgerId(id)) return;
+    try {
+      const appWithLocal = this.app as unknown as {
+        saveLocalStorage?: (key: string, data: unknown) => void;
+      };
+      appWithLocal.saveLocalStorage?.("ir-device-id", id);
+    } catch {
+      // Best-effort device-local persistence.
+    }
+  }
+
+  private effectiveIrType(file: TFile): IrType | null {
+    return this.irLedgerTypeByPath.get(file.path) ?? getIrType(this.app, file);
+  }
 
   /**
    * Ledger init / first-run migration. Started from onload but not awaited
@@ -641,7 +681,10 @@ export default class IncrementalReadingPlugin extends Plugin {
     const fs = new ObsidianVaultFs(
       this.app.vault.adapter as unknown as ObsidianDataAdapter,
     );
-    const ledger = new IrLedger(fs, { conflict: "clock-order" });
+    const ledger = new IrLedger(fs, {
+      conflict: "clock-order",
+      deviceId: this.loadLocalDeviceId(),
+    });
     this.ledger = ledger;
     const ledgerInit = this.runMigrationIfOwed(fs);
     this.ledgerInit = ledgerInit;
@@ -1184,7 +1227,7 @@ export default class IncrementalReadingPlugin extends Plugin {
       hotkeys: [{ modifiers: ["Alt"], key: "p" }],
       checkCallback: (checking) => {
         const file = this.app.workspace.getActiveFile();
-        if (!file || file.extension !== "md" || !getIrType(this.app, file)) {
+        if (!file || file.extension !== "md" || !this.effectiveIrType(file)) {
           return false;
         }
         if (!checking) {
@@ -1286,7 +1329,7 @@ export default class IncrementalReadingPlugin extends Plugin {
       hotkeys: [{ modifiers: ["Alt"], key: "d" }],
       checkCallback: (checking) => {
         const file = this.app.workspace.getActiveFile();
-        if (!file || file.extension !== "md" || !getIrType(this.app, file)) {
+        if (!file || file.extension !== "md" || !this.effectiveIrType(file)) {
           return false;
         }
         if (!checking) void this.toggleDismiss(file);
@@ -1670,6 +1713,13 @@ export default class IncrementalReadingPlugin extends Plugin {
       name: "Wrap selection as typed cloze (Spell-Pad)",
       icon: "keyboard",
       editorCallback: (editor) => {
+        const active = this.app.workspace.getActiveFile();
+        if (active && this.effectiveIrType(active) === "topic") {
+          new Notice(
+            "Incremental Reading: create a flashcard child note first (Alt+Z) so source notes stay untouched.",
+          );
+          return;
+        }
         const sel = editor.getSelection();
         if (!sel.trim()) {
           new Notice("Incremental Reading: select answer text first.");
@@ -1684,6 +1734,13 @@ export default class IncrementalReadingPlugin extends Plugin {
       name: "Insert multiple-choice quiz (ir-mcq)",
       icon: "list-checks",
       editorCallback: (editor) => {
+        const active = this.app.workspace.getActiveFile();
+        if (active && this.effectiveIrType(active) === "topic") {
+          new Notice(
+            "Incremental Reading: open a flashcard item note first so source notes stay untouched.",
+          );
+          return;
+        }
         editor.replaceSelection(buildMcqAuthoringBlock(editor.getSelection()));
       },
     });
@@ -1693,6 +1750,13 @@ export default class IncrementalReadingPlugin extends Plugin {
       name: "Insert sequence-ordering quiz (ir-order)",
       icon: "list-ordered",
       editorCallback: (editor) => {
+        const active = this.app.workspace.getActiveFile();
+        if (active && this.effectiveIrType(active) === "topic") {
+          new Notice(
+            "Incremental Reading: open a flashcard item note first so source notes stay untouched.",
+          );
+          return;
+        }
         editor.replaceSelection(buildOrderAuthoringBlock(editor.getSelection()));
       },
     });
@@ -2126,7 +2190,7 @@ export default class IncrementalReadingPlugin extends Plugin {
 
   private async allocLamport(now = Date.now()): Promise<number> {
     if (!this.ledger) return now;
-    return Math.max(now, await this.ledger.nextLamport());
+    return this.ledger.nextLamport();
   }
 
   private async flushEditorToVault(editor: Editor, file: TFile): Promise<string> {
@@ -2226,6 +2290,12 @@ export default class IncrementalReadingPlugin extends Plugin {
     if (!this.ledger) return;
     try {
       const { state, recentEvents, lastDueChange, createdTimestamps } = await this.ledger.loadView();
+      this.irLedgerTypeByPath.clear();
+      for (const el of state.elements.values()) {
+        if (el.notePath) {
+          this.irLedgerTypeByPath.set(el.notePath, el.type);
+        }
+      }
       const load = computeLoad(
         state.elements.values(),
         recentEvents,
@@ -2284,12 +2354,36 @@ export default class IncrementalReadingPlugin extends Plugin {
       this.sm20Matrix = this.sm20Matrix ?? createEmptySm20Matrix();
       return this.sm20Matrix;
     }
+    const [cached, fastSig] = await Promise.all([
+      this.ledger.readSm20Matrix(),
+      this.ledger.peekFastHeadSignature(),
+    ]);
+    if (
+      cached &&
+      cached.schemaVersion === SM20_MATRIX_SCHEMA_VERSION &&
+      fastSig &&
+      cached.fastSignature === fastSig
+    ) {
+      try {
+        this.sm20Matrix = restoreSm20Matrix(cached.matrix);
+        this.sm20MatrixMeta = {
+          baseline: cached.baseline,
+          baselineCursorEventId: cached.baselineCursorEventId ?? null,
+          headEventId: cached.headEventId,
+          eventCount: cached.eventCount,
+          fastSignature: fastSig,
+        };
+        return this.sm20Matrix;
+      } catch {
+        // Fall through to full rebuild
+      }
+    }
+
     const events = await this.ledger.loadEvents();
-    const sorted = [...events].sort((a, b) => a.lamport - b.lamport || a.id.localeCompare(b.id));
+    const sorted = [...events].sort(compareEventOrder);
     const headEventId = sorted.length > 0 ? sorted[sorted.length - 1]!.id : null;
     const eventCount = sorted.length;
 
-    const cached = await this.ledger.readSm20Matrix();
     if (
       cached &&
       cached.schemaVersion === SM20_MATRIX_SCHEMA_VERSION &&
@@ -2303,21 +2397,37 @@ export default class IncrementalReadingPlugin extends Plugin {
           baselineCursorEventId: cached.baselineCursorEventId ?? null,
           headEventId,
           eventCount,
+          ...(fastSig ? { fastSignature: fastSig } : {}),
         };
+        if (fastSig && cached.fastSignature !== fastSig) {
+          void this.ledger.writeSm20Matrix({
+            ...cached,
+            fastSignature: fastSig,
+          }).catch(() => undefined);
+        }
         return this.sm20Matrix;
       } catch {
         // Fall through to rebuild
       }
     }
 
-    const baseline = cached?.baseline;
-    const baselineCursorEventId = cached?.baselineCursorEventId ?? null;
+    const baselineRec = cached?.baseline
+      ? { baseline: cached.baseline, cursorEventId: cached.baselineCursorEventId ?? null }
+      : await this.ledger.readSm20Baseline();
+    const baseline = baselineRec?.baseline;
+    const baselineCursorEventId = baselineRec?.cursorEventId ?? null;
     const matrix = foldSm20MatrixFromEvents(sorted, {
       ...(baseline ? { baseline } : {}),
       ...(baselineCursorEventId ? { afterEventId: baselineCursorEventId } : {}),
     });
     this.sm20Matrix = matrix;
-    this.sm20MatrixMeta = { baseline, baselineCursorEventId, headEventId, eventCount };
+    this.sm20MatrixMeta = {
+      baseline,
+      baselineCursorEventId,
+      headEventId,
+      eventCount,
+      ...(fastSig ? { fastSignature: fastSig } : {}),
+    };
     await this.ledger.writeSm20Matrix({
       schemaVersion: SM20_MATRIX_SCHEMA_VERSION,
       matrix: snapshotSm20Matrix(matrix),
@@ -2325,6 +2435,7 @@ export default class IncrementalReadingPlugin extends Plugin {
       ...(baselineCursorEventId !== null ? { baselineCursorEventId } : {}),
       headEventId,
       eventCount,
+      ...(fastSig ? { fastSignature: fastSig } : {}),
     }).catch((e) => {
       console.warn("Incremental Reading: could not persist SM-20 matrix cache", e);
     });
@@ -2351,6 +2462,7 @@ export default class IncrementalReadingPlugin extends Plugin {
     }
     if (!this.ledger) return;
     const prevCount = this.sm20MatrixMeta?.eventCount ?? 0;
+    const fastSig = await this.ledger.peekFastHeadSignature();
     const meta: Sm20MatrixFileV1 = {
       schemaVersion: SM20_MATRIX_SCHEMA_VERSION,
       matrix: snapshotSm20Matrix(matrix),
@@ -2360,26 +2472,33 @@ export default class IncrementalReadingPlugin extends Plugin {
         : {}),
       headEventId: eventId,
       eventCount: prevCount + 1,
+      ...(fastSig ? { fastSignature: fastSig } : {}),
     };
     this.sm20MatrixMeta = {
       baseline: meta.baseline,
       baselineCursorEventId: meta.baselineCursorEventId ?? null,
       headEventId: meta.headEventId,
       eventCount: meta.eventCount,
+      fastSignature: meta.fastSignature,
     };
     await this.ledger.writeSm20Matrix(meta);
   }
 
   public async rebuildSm20MatrixFromHistory(notify = false): Promise<void> {
     if (!this.ledger) return;
-    const [events, state] = await Promise.all([
+    const [events, state, baselineRec] = await Promise.all([
       this.ledger.loadEvents(),
       this.ledger.load(),
+      this.ledger.readSm20Baseline(),
     ]);
-    const sorted = [...events].sort((a, b) => a.lamport - b.lamport || a.id.localeCompare(b.id));
-    const headEventId = sorted.length > 0 ? sorted[sorted.length - 1]!.id : null;
-    const eventCount = sorted.length;
-    const matrix = foldSm20MatrixFromEvents(sorted);
+    const sorted = [...events].sort(compareEventOrder);
+    const baseline = this.sm20MatrixMeta?.baseline ?? baselineRec?.baseline;
+    const baselineCursorEventId =
+      this.sm20MatrixMeta?.baselineCursorEventId ?? baselineRec?.cursorEventId ?? null;
+    const matrix = foldSm20MatrixFromEvents(sorted, {
+      ...(baseline ? { baseline } : {}),
+      ...(baselineCursorEventId ? { afterEventId: baselineCursorEventId } : {}),
+    });
 
     // Replay full item history to refresh (stability, difficulty) while preserving card due dates
     if (this.settings.primaryScheduler === "sm20") {
@@ -2407,6 +2526,7 @@ export default class IncrementalReadingPlugin extends Plugin {
             kind: "mercy-postponed",
             target: elId,
             payload: {
+              newDue: nextCard.due,
               operation: "manual-reschedule",
               card: nextCard, // due date preserved identically from curCard!
             },
@@ -2415,21 +2535,29 @@ export default class IncrementalReadingPlugin extends Plugin {
       }
       if (refreshEvents.length > 0) {
         await this.ledger.appendEvents(refreshEvents);
+        sorted.push(...refreshEvents);
       }
     }
 
+    const headEventId = sorted.length > 0 ? sorted[sorted.length - 1]!.id : null;
+    const eventCount = sorted.length;
+    const fastSig = await this.ledger.peekFastHeadSignature();
     this.sm20Matrix = matrix;
     this.sm20MatrixMeta = {
-      baseline: undefined,
-      baselineCursorEventId: null,
+      baseline,
+      baselineCursorEventId,
       headEventId,
-      eventCount: sorted.length,
+      eventCount,
+      ...(fastSig ? { fastSignature: fastSig } : {}),
     };
     await this.ledger.writeSm20Matrix({
       schemaVersion: SM20_MATRIX_SCHEMA_VERSION,
       matrix: snapshotSm20Matrix(matrix),
+      ...(baseline ? { baseline } : {}),
+      ...(baselineCursorEventId !== null ? { baselineCursorEventId } : {}),
       headEventId,
-      eventCount: sorted.length,
+      eventCount,
+      ...(fastSig ? { fastSignature: fastSig } : {}),
     });
     this.refreshSchedulerViews();
     if (notify) {
@@ -3105,7 +3233,7 @@ export default class IncrementalReadingPlugin extends Plugin {
       new Notice("Incremental Reading: nothing selected.");
       return;
     }
-    const fullBefore = await this.flushEditorToVault(editor, source);
+    const fullBefore = editor.getValue();
     const offsets = bodyOffsetsFromFullOffsets(
       fullBefore,
       fromOffset + leadingWs,
@@ -3193,7 +3321,7 @@ export default class IncrementalReadingPlugin extends Plugin {
   ): Promise<void> {
     if (!this.ledger) return;
     const now = Date.now();
-    const lamport = Math.max(now, await this.ledger.nextLamport());
+    const lamport = await this.ledger.nextLamport();
     const baseSchedule =
       parentEl?.schedule ??
       topicStateToSchedule(newTopicState(this.settings, new Date(now)));
@@ -3213,13 +3341,6 @@ export default class IncrementalReadingPlugin extends Plugin {
         operation: "extract-parent-decay",
       },
     });
-    if (sourceFile && sourceFile.extension === "md") {
-      await quietFrontmatterWrite(async () => {
-        await this.app.fileManager.processFrontMatter(sourceFile, (fm) => {
-          fm[IR_KEYS.aFactor] = parentAFactorAfter;
-        });
-      }, "extract-parent-decay");
-    }
   }
 
   /**
@@ -3747,7 +3868,7 @@ export default class IncrementalReadingPlugin extends Plugin {
 
   private async clozeSelection(editor: Editor, source: TFile) {
     if (!(await this.ensureIrSource(source))) return;
-    if (getIrType(this.app, source) === "item") {
+    if (this.effectiveIrType(source) === "item") {
       await this.addClozeInPlace(editor, source);
       return;
     }
@@ -3756,15 +3877,22 @@ export default class IncrementalReadingPlugin extends Plugin {
     const hintR = await promptClozeHintInline(this.clozeHintHost());
     if (!hintR.ok) return;
     editor.setSelection(fromPos, toPos);
-    const fullBefore = await this.flushEditorToVault(editor, source);
+    const fullBefore = editor.getValue();
     const body = stripFrontmatter(fullBefore);
     const off = this.bodyOffsetsForEditorSelection(editor);
-    const conceptRegistry = this.ledger ? await this.ledger.readConcepts() : undefined;
+    const [conceptRegistry, parentId, state] = this.ledger
+      ? await Promise.all([
+          this.ledger.readConcepts(),
+          this.resolveElementIdForFile(source),
+          this.ledger.load(),
+        ])
+      : [undefined, null, null];
+    const parentElement = parentId && state ? state.elements.get(parentId) : undefined;
     const result = await createCloze(
       this.app,
       source,
       editor,
-      { ...this.settings, conceptRegistry },
+      { ...this.settings, conceptRegistry, parentElement },
       hintR.hint,
     );
     await this.openResult(result, "Cloze item created:");
@@ -3857,7 +3985,9 @@ export default class IncrementalReadingPlugin extends Plugin {
       await this.markPdfAsTopic(source, { silentIfExists: true });
       return true;
     }
-    if (getIrType(this.app, source)) return true;
+    if (this.effectiveIrType(source) || (await this.resolveElementIdForFile(source))) {
+      return true;
+    }
     if (!this.settings.autoMarkSourceAsTopic) {
       new Notice(
         `"${source.basename}" is not an IR topic. ` +
@@ -3865,22 +3995,15 @@ export default class IncrementalReadingPlugin extends Plugin {
       );
       return false;
     }
-    const marked = await markAsTopic(this.app, source, this.settings);
-    if (marked) await this.recordElement(source);
-    return true;
+    return this.markMarkdownNoteAsLedgerTopic(source, { silent: true });
   }
 
-  /**
-   * Go neural is subset review of the IR graph. It is available only on an
-   * existing IR element (review card, or a note already in the collection).
-   * Auto-marking a plain note and walking from that singleton is not useful.
-   */
   private canGoNeuralFromContext(): boolean {
     if (this.getActiveReviewView()?.getCurrentElementId()) return true;
     const file = activeIrFile(this.app);
     if (!file) return false;
     if (file.extension === "pdf") return this.irPdfPaths.has(file.path);
-    return file.extension === "md" && !!getIrType(this.app, file);
+    return file.extension === "md" && !!this.effectiveIrType(file);
   }
 
   private async startNeuralReviewFromActiveNote() {
@@ -3895,7 +4018,7 @@ export default class IncrementalReadingPlugin extends Plugin {
       return;
     }
     if (
-      (active.extension === "md" && !getIrType(this.app, active)) ||
+      (active.extension === "md" && !this.effectiveIrType(active)) ||
       (active.extension === "pdf" && !this.irPdfPaths.has(active.path))
     ) {
       new Notice(
@@ -4198,14 +4321,10 @@ export default class IncrementalReadingPlugin extends Plugin {
                   return abs instanceof TFile ? abs : null;
                 })()
               : null);
-          if (targetFile && targetFile.extension === "md") {
+          if (targetFile && targetFile.extension === "md" && el.type === "item" && getIrType(this.app, targetFile) === "item") {
             await quietFrontmatterWrite(async () => {
               await this.app.fileManager.processFrontMatter(targetFile, (fm) => {
                 if (plan.card) writeCardToFrontmatter(fm, storedToCard(plan.card));
-                else if (plan.schedule) {
-                  const topicState = scheduleToTopicState(plan.schedule);
-                  if (topicState) writeTopicToFrontmatter(fm, topicState);
-                }
               });
             }, "jump-interval");
           }
@@ -4245,7 +4364,7 @@ export default class IncrementalReadingPlugin extends Plugin {
       return false;
     }
     const deviceId = await this.ledger.getDeviceId();
-    const lamportStart = Math.max(now, await this.ledger.nextLamport());
+    const lamportStart = await this.ledger.nextLamport();
     const batchId = `advance:${deviceId}:${now}`;
     const events = buildAdvanceEvents(entries, {
       nowMs: now,
@@ -4258,16 +4377,12 @@ export default class IncrementalReadingPlugin extends Plugin {
     await this.ledger.appendEvents(events);
     for (const entry of entries) {
       const el = state.elements.get(entry.elementId);
-      if (!el?.notePath) continue;
+      if (!el?.notePath || el.type !== "item") continue;
       const abs = this.app.vault.getAbstractFileByPath(el.notePath);
-      if (!(abs instanceof TFile) || abs.extension !== "md") continue;
+      if (!(abs instanceof TFile) || abs.extension !== "md" || getIrType(this.app, abs) !== "item") continue;
       await quietFrontmatterWrite(async () => {
         await this.app.fileManager.processFrontMatter(abs, (fm) => {
           if (entry.card) writeCardToFrontmatter(fm, storedToCard(entry.card));
-          else if (entry.schedule) {
-            const topicState = scheduleToTopicState(entry.schedule);
-            if (topicState) writeTopicToFrontmatter(fm, topicState);
-          }
         });
       }, "advance");
     }
@@ -4719,7 +4834,7 @@ export default class IncrementalReadingPlugin extends Plugin {
                 : null;
               if (abs instanceof TFile) file = abs;
             }
-            if (file?.extension === "md") {
+            if (file?.extension === "md" && getIrType(this.app, file) === "item") {
               await quietFrontmatterWrite(
                 () =>
                   setPriority(
@@ -4896,7 +5011,7 @@ export default class IncrementalReadingPlugin extends Plugin {
       [{ kind: "dismiss-set", target: elementId, payload: { dismissed } }],
       {
         beforeReconcile: async () => {
-          if (file && file.extension === "md") {
+          if (file && file.extension === "md" && getIrType(this.app, file) === "item") {
             await quietFrontmatterWrite(
               () => setDismissed(this.app, file, dismissed).then(() => undefined),
               "dismiss",
@@ -4944,14 +5059,10 @@ export default class IncrementalReadingPlugin extends Plugin {
                   return abs instanceof TFile ? abs : null;
                 })()
               : null);
-          if (targetFile && targetFile.extension === "md") {
+          if (targetFile && targetFile.extension === "md" && resetCard && getIrType(this.app, targetFile) === "item") {
             await quietFrontmatterWrite(async () => {
               await this.app.fileManager.processFrontMatter(targetFile, (fm) => {
-                if (resetCard) {
-                  writeCardToFrontmatter(fm, storedToCard(resetCard));
-                } else if (resetTopic) {
-                  writeTopicToFrontmatter(fm, resetTopic);
-                }
+                writeCardToFrontmatter(fm, storedToCard(resetCard!));
               });
             }, "reset");
           }
@@ -5163,6 +5274,7 @@ export default class IncrementalReadingPlugin extends Plugin {
       now,
       beforeReconcile: async () => {
         for (const [targetFile, newDue] of dueByFile) {
+          if (getIrType(this.app, targetFile) !== "item") continue;
           await quietFrontmatterWrite(async () => {
             await this.app.fileManager.processFrontMatter(targetFile, (fm) => {
               fm[IR_KEYS.due] = new Date(newDue).toISOString();
@@ -5381,7 +5493,7 @@ export default class IncrementalReadingPlugin extends Plugin {
   private async copyOptimizerDataReport(): Promise<void> {
     if (!this.ledger) return;
     await this.ledgerInit;
-    const events = await this.ledger.loadEvents();
+    const events = await this.ledger.loadReviewHistory();
     const state = await this.ledger.load();
     const revlog = extractRevlog(events, state);
     const text = formatDataReport(revlog, Date.now());
@@ -5408,9 +5520,11 @@ export default class IncrementalReadingPlugin extends Plugin {
 
   /** Create an extract from mobile capture text. */
   private async mobileCreateExtract(text: string): Promise<ElementId | null> {
+    const clean = sanitizeCapturedMarkdown(text);
+    if (!clean) return null;
     return this.mobileCreateScheduledElement({
       type: "extract",
-      text,
+      text: clean,
       schedule: topicStateToSchedule(
         newTopicState(this.settings, new Date()),
       ),
@@ -5419,16 +5533,20 @@ export default class IncrementalReadingPlugin extends Plugin {
 
   /** Create a cloze item from mobile capture text. */
   private async mobileCreateCloze(text: string, hint?: string): Promise<ElementId | null> {
+    const clean = sanitizeCapturedMarkdown(text);
+    if (!clean) return null;
+    const cleanHint = hint ? sanitizeCapturedMarkdown(hint).replace(/[\r\n}]+/g, " ").trim() : undefined;
     return this.mobileCreateScheduledElement({
       type: "item",
-      text: wrapCloze(text, 1, hint),
+      text: wrapCloze(clean, 1, cleanHint),
       card: cardToStored(newCard(new Date())),
     });
   }
 
   /** Create a topic from mobile capture text. */
   private async mobileCreateTopic(text: string, title: string): Promise<ElementId | null> {
-    const trimmed = text.trim();
+    const trimmed = sanitizeCapturedMarkdown(text);
+    if (!trimmed) return null;
     const index = await this.buildVaultDuplicateIndex();
     const dup = findDuplicateTopicOrExtract(index, { text: trimmed });
     if (dup) {
@@ -5446,7 +5564,8 @@ export default class IncrementalReadingPlugin extends Plugin {
   }
 
   private async createMobileTopicDirect(trimmedText: string, title: string): Promise<ElementId | null> {
-    const folder = this.settings.extractFolder.trim().replace(/^\/+|\/+$/g, "");
+    const rawFolder = this.settings.extractFolder.trim().replace(/^\/+|\/+$/g, "");
+    const folder = rawFolder && isSafeVaultRelativePath(rawFolder) ? rawFolder : "";
     const stem =
       title
         .replace(/[\\/:*?"<>|#^[\]]/g, " ")
@@ -5457,10 +5576,9 @@ export default class IncrementalReadingPlugin extends Plugin {
       await this.app.vault.createFolder(folder);
     }
     const path = uniqueMarkdownNotePath(this.app, folder, stem);
-    const file = await this.app.vault.create(path, trimmedText + "\n");
-    await markAsTopic(this.app, file, this.settings);
-    const created = await this.recordElement(file);
-    return created?.id ?? elementIdForPath(file.path);
+    const file = await this.app.vault.create(path, sanitizeCapturedMarkdown(trimmedText) + "\n");
+    await this.markMarkdownNoteAsLedgerTopic(file, { silent: true });
+    return (await this.resolveElementIdForFile(file)) ?? elementIdForPath(file.path);
   }
 
   private async buildVaultDuplicateIndex(): Promise<DuplicateIndex> {
@@ -5578,14 +5696,15 @@ export default class IncrementalReadingPlugin extends Plugin {
       return;
     }
 
-    if (!getIrType(this.app, af)) {
-      await markAsTopic(this.app, af, this.settings);
-      await this.recordElement(af);
+    if (!this.effectiveIrType(af)) {
+      await this.markMarkdownNoteAsLedgerTopic(af, { silent: true });
     }
 
+    const cleanTrimmed = sanitizeCapturedMarkdown(trimmed);
+    if (!cleanTrimmed) return;
     const oldBody = stripFrontmatter(await this.app.vault.read(af));
     const sep = oldBody.length > 0 ? "\n\n" : "";
-    const newBody = oldBody + sep + trimmed;
+    const newBody = oldBody + sep + cleanTrimmed;
     const selStart = oldBody.length + sep.length;
     const selEnd = newBody.length;
     await saveBody(this.app, af, newBody);
@@ -5604,14 +5723,14 @@ export default class IncrementalReadingPlugin extends Plugin {
       ).aFactor;
 
     const now = Date.now();
-    const lamport = Math.max(now, await this.ledger.nextLamport());
+    const lamport = await this.ledger.nextLamport();
     const device = await this.ledger.getDeviceId();
     const { childAFactor, parentAFactorAfter } = computeExtractAFactorPair(
       parentAf,
-      trimmed.length,
+      cleanTrimmed.length,
     );
     const childPriority = clampPriority(
-      spreadExtractPriority(parentPriority, trimmed.length),
+      spreadExtractPriority(parentPriority, cleanTrimmed.length),
     );
     const childState = newTopicState(this.settings, new Date(now));
     childState.aFactor = childAFactor;
@@ -5652,7 +5771,7 @@ export default class IncrementalReadingPlugin extends Plugin {
     if (!this.ledger) return null;
     const elementId = newElementId();
     const now = Date.now();
-    const lamport = Math.max(now, await this.ledger.nextLamport());
+    const lamport = await this.ledger.nextLamport();
     const device = await this.ledger.getDeviceId();
     const element: IrElement = {
       ...newElement({
@@ -5704,20 +5823,26 @@ export default class IncrementalReadingPlugin extends Plugin {
       return;
     }
 
+    const scrubbedText = sanitizeCapturedMarkdown(text);
+    if (!scrubbedText) {
+      new Notice("Incremental Reading: clipboard contained no importable text.");
+      return;
+    }
+
     const plan = planBulkImport({
-      text,
+      text: scrubbedText,
       defaultPriority: this.settings.defaultPriority,
       now: Date.now(),
     });
 
     const index = await this.buildVaultDuplicateIndex();
     const dup = findDuplicateTopicOrExtract(index, {
-      texts: [text.trim(), plan.body],
+      texts: [scrubbedText, plan.body],
     });
     if (dup) {
       this.showDuplicateImportNotice(dup, {
         title: plan.title,
-        body: plan.body.trim() || text.trim(),
+        body: plan.body.trim() || scrubbedText,
         onCreate: () => this.createBulkImportedTopic(plan),
       });
       return;
@@ -5727,33 +5852,24 @@ export default class IncrementalReadingPlugin extends Plugin {
   }
 
   private async createBulkImportedTopic(plan: BulkImportPlan): Promise<void> {
-    const folder = this.settings.extractFolder.trim().replace(/^\/+|\/+$/g, "");
+    const rawFolder = this.settings.extractFolder.trim().replace(/^\/+|\/+$/g, "");
+    const folder = rawFolder && isSafeVaultRelativePath(rawFolder) ? rawFolder : "";
     const stem = plan.title.replace(/[\\/:*?"<>|#^[\]]/g, " ").replace(/\s+/g, " ").trim().slice(0, 60) || "IR import";
-    const dir = folder ? `${folder}/` : "";
-    let path = `${dir}${stem}.md`;
-    let n = 2;
-    while (this.app.vault.getAbstractFileByPath(path)) {
-      path = `${dir}${stem} ${n}.md`;
-      n += 1;
-    }
+    const path = uniqueMarkdownNotePath(this.app, folder, stem);
 
     if (folder && !this.app.vault.getAbstractFileByPath(folder)) {
       await this.app.vault.createFolder(folder);
     }
 
-    const trimmedBody = plan.body.trim();
+    const trimmedBody = sanitizeCapturedMarkdown(plan.body);
     const file = await this.app.vault.create(path, trimmedBody + "\n");
-    await quietFrontmatterWrite(async () => {
-      await this.app.fileManager.processFrontMatter(file, (fm) => {
-        for (const [k, v] of Object.entries(plan.frontmatter)) fm[k] = v;
-        writeTopicToFrontmatter(
-          fm,
-          newTopicState(this.settings, new Date(), trimmedBody.length),
-        );
-      });
-    }, "bulkImport");
-
-    await this.recordElement(file);
+    await this.markMarkdownNoteAsLedgerTopic(file, {
+      silent: true,
+      priority:
+        typeof plan.frontmatter[IR_KEYS.priority] === "number"
+          ? (plan.frontmatter[IR_KEYS.priority] as number)
+          : this.settings.defaultPriority,
+    });
     new Notice(`Imported "${plan.title}" as an IR topic.`);
     await this.app.workspace.getLeaf(true).openFile(file);
   }
@@ -6565,9 +6681,9 @@ export default class IncrementalReadingPlugin extends Plugin {
       const reloaded = await this.ledger.load();
       for (const [elId, restoredDue] of restoredDueById) {
         const el = reloaded.elements.get(elId);
-        if (!el?.notePath) continue;
+        if (!el?.notePath || el.type !== "item") continue;
         const abs = this.app.vault.getAbstractFileByPath(el.notePath);
-        if (!(abs instanceof TFile) || abs.extension !== "md") continue;
+        if (!(abs instanceof TFile) || abs.extension !== "md" || getIrType(this.app, abs) !== "item") continue;
         await quietFrontmatterWrite(async () => {
           await this.app.fileManager.processFrontMatter(abs, (fm) => {
             fm[IR_KEYS.due] = new Date(restoredDue).toISOString();
@@ -6641,6 +6757,7 @@ export default class IncrementalReadingPlugin extends Plugin {
     notePath: string,
     el: IrElement,
   ): Promise<void> {
+    if (!isSafeVaultRelativePath(notePath)) return;
     if (await this.app.vault.adapter.exists(notePath)) return;
     const folder = notePath.includes("/")
       ? notePath.slice(0, notePath.lastIndexOf("/"))
@@ -7443,7 +7560,7 @@ export default class IncrementalReadingPlugin extends Plugin {
         hubFile?.extension === "md" || hubFile?.extension === "pdf",
       alreadyIr: !!(
         hubFile &&
-        ((hubFile.extension === "md" && getIrType(this.app, hubFile)) ||
+        ((hubFile.extension === "md" && this.effectiveIrType(hubFile)) ||
           (hubFile.extension === "pdf" && this.irPdfPaths.has(hubFile.path)))
       ),
     })) {
@@ -7667,7 +7784,7 @@ export default class IncrementalReadingPlugin extends Plugin {
     // is the gate — items don't extract from themselves, plain notes get
     // the mark-as-topic prompt elsewhere.
     if (editor && file?.extension === "md") {
-      const irType = getIrType(this.app, file);
+      const irType = this.effectiveIrType(file);
       if (irType === "topic" || irType === "extract") {
         out.push(...this.bulkExtractRadialEntries(editor, file, sel));
       }
@@ -8081,24 +8198,24 @@ export default class IncrementalReadingPlugin extends Plugin {
       return;
     }
 
-    const existing = getIrType(this.app, target);
+    const existing =
+      this.effectiveIrType(target) ??
+      ((await this.resolveElementIdForFile(target)) ? "topic" : null);
     if (existing === "topic") {
       new Notice(`"${target.basename}" is already an IR topic.`);
       return;
     }
 
-    const marked = await markAsTopic(this.app, target, this.settings, priority);
+    const marked = await this.markMarkdownNoteAsLedgerTopic(target, { priority });
     if (marked) {
-      await this.recordElement(target);
       new Notice(`Marked "${target.basename}" as an IR topic.`);
     }
   }
 
   private async openMarkWithPriority(file: TFile): Promise<void> {
     const alreadyIr =
-      (file.extension === "md" && Boolean(getIrType(this.app, file))) ||
-      ((file.extension === "pdf" || isMediaExtension(file.extension)) &&
-        Boolean(await this.resolveElementIdForFile(file)));
+      (file.extension === "md" && Boolean(this.effectiveIrType(file))) ||
+      Boolean(await this.resolveElementIdForFile(file));
     if (alreadyIr) {
       await this.openTreeAndFocusPriorityEditor(file);
       return;
@@ -8171,8 +8288,7 @@ export default class IncrementalReadingPlugin extends Plugin {
             failures.push(`${ref.path}: already IR or ledger unavailable`);
           }
         } else if (abs.extension === "md") {
-          if (await markAsTopic(this.app, abs, this.settings, priority)) {
-            await this.recordElement(abs, { skipReconcile: true });
+          if (await this.markMarkdownNoteAsLedgerTopic(abs, { silent: true, priority, skipReconcile: true })) {
             marked += 1;
           } else {
             failures.push(`${ref.path}: already IR`);
@@ -8596,7 +8712,7 @@ export default class IncrementalReadingPlugin extends Plugin {
     for (const emb of ordered) {
       const dest = this.app.metadataCache.getFirstLinkpathDest(emb.link, candidateFile.path);
       if (dest && isImageFile(dest)) {
-        const t = getIrType(this.app, candidateFile);
+        const t = this.effectiveIrType(candidateFile);
         const parent = t === "topic" || t === "extract" ? candidateFile : undefined;
         return { image: dest, parent };
       }
@@ -8610,16 +8726,16 @@ export default class IncrementalReadingPlugin extends Plugin {
     // otherwise make a topic note that embeds it and file the cards there.
     let parent = explicitParent ?? this.findIrNoteEmbedding(image);
     if (!parent) {
-      const folder = this.settings.extractFolder.trim()
+      const candidateFolder = this.settings.extractFolder.trim()
         ? normalizePathForFolder(this.settings.extractFolder)
         : (image.parent?.path ?? "");
+      const folder = candidateFolder && isSafeVaultRelativePath(candidateFolder) ? candidateFolder : "";
       if (folder && !this.app.vault.getAbstractFileByPath(folder)) {
         await this.app.vault.createFolder(folder);
       }
       const path = uniqueMarkdownNotePath(this.app, folder, image.basename);
       parent = await this.app.vault.create(path, `![[${image.path}]]\n`);
-      await markAsTopic(this.app, parent, this.settings);
-      await this.recordElement(parent);
+      await this.markMarkdownNoteAsLedgerTopic(parent, { silent: true });
     }
     await this.openOcclusionEditor(image, parent);
   }
@@ -8631,7 +8747,7 @@ export default class IncrementalReadingPlugin extends Plugin {
       if (!resolved[srcPath]?.[image.path]) continue;
       const af = this.app.vault.getAbstractFileByPath(srcPath);
       if (!(af instanceof TFile)) continue;
-      const t = getIrType(this.app, af);
+      const t = this.effectiveIrType(af);
       if (t === "topic" || t === "extract") return af;
     }
     return null;
@@ -8911,6 +9027,74 @@ export default class IncrementalReadingPlugin extends Plugin {
   }
 
   /**
+   * Record a Markdown note as an IR topic strictly in `.ir/` without mutating
+   * the source file's YAML frontmatter on disk.
+   */
+  private async markMarkdownNoteAsLedgerTopic(
+    file: TFile,
+    opts?: { silent?: boolean; priority?: number; skipReconcile?: boolean },
+  ): Promise<boolean> {
+    if (!this.ledger) {
+      if (!opts?.silent) {
+        new Notice("Incremental Reading: ledger is not ready.");
+      }
+      return false;
+    }
+    const existing = await this.resolveElementIdForFile(file);
+    if (existing) {
+      this.irLedgerTypeByPath.set(file.path, "topic");
+      return false;
+    }
+    let bodyLength: number | undefined;
+    try {
+      const raw = await this.app.vault.cachedRead(file);
+      const stripped = stripFrontmatter(raw);
+      if (stripped.length > 0) bodyLength = stripped.length;
+    } catch {
+      // Optional length hint for initial topic spacing.
+    }
+    const now = Date.now();
+    const snap = await this.ledger.loadSnapshot();
+    const baseId = elementIdForPath(file.path);
+    const idTaken =
+      snap.state.elements.has(baseId) ||
+      snap.coveredElementIds.has(baseId) ||
+      snap.events.some((ev) => ev.target === baseId);
+    const elementId = idTaken ? newElementId() : baseId;
+    const priority = clampPriority(opts?.priority ?? this.settings.defaultPriority);
+    const schedule = topicStateToSchedule(
+      newTopicState(this.settings, new Date(now), bodyLength),
+    );
+    const element: IrElement = {
+      ...newElement({
+        id: elementId,
+        type: "topic",
+        priority,
+        parentId: null,
+        notePath: file.path,
+        now,
+      }),
+      schedule,
+    };
+    const ev: IrEvent = {
+      id: newEventId(),
+      ts: now,
+      lamport: await this.allocLamport(now),
+      device: await this.ledger.getDeviceId(),
+      kind: "element-created",
+      target: elementId,
+      payload: { element },
+    };
+    await this.appendCreatedWithPlacement(ev);
+    this.irLedgerTypeByPath.set(file.path, "topic");
+    if (!opts?.skipReconcile) {
+      await this.ledger.reconcile();
+      void this.refreshStatusBar();
+    }
+    return true;
+  }
+
+  /**
    * PDFs have no frontmatter. Record a ledger-only topic whose `notePath` is
    * the PDF. Idempotent: the id is path-derived, same as migration.
    */
@@ -8934,9 +9118,16 @@ export default class IncrementalReadingPlugin extends Plugin {
     }
     const now = Date.now();
     try {
+      const snap = await this.ledger.loadSnapshot();
+      const baseId = elementIdForPath(file.path);
+      const idTaken =
+        snap.state.elements.has(baseId) ||
+        snap.coveredElementIds.has(baseId) ||
+        snap.events.some((ev) => ev.target === baseId);
+      const elementId = idTaken ? newElementId() : baseId;
       const ev = buildPdfTopicEvent({
         path: file.path,
-        elementId: elementIdForPath(file.path),
+        elementId,
         eventId: newEventId(),
         device: await this.ledger.getDeviceId(),
         lamport: await this.allocLamport(now),
@@ -8983,6 +9174,7 @@ export default class IncrementalReadingPlugin extends Plugin {
       const baseId = elementIdForPath(file.path);
       const idTaken =
         snap.state.elements.has(baseId) ||
+        snap.coveredElementIds.has(baseId) ||
         snap.events.some((ev) => ev.target === baseId);
       const elementId = idTaken ? newElementId() : baseId;
       const ev = buildMediaTopicEvent({
@@ -9027,13 +9219,12 @@ export default class IncrementalReadingPlugin extends Plugin {
       new Notice(`"${file.basename}" is already an IR topic.`);
       return false;
     }
-    const marked = await markAsTopic(this.app, file, this.settings, opts?.priority);
-    if (!marked) return false;
     const now = Date.now();
     const snap = await this.ledger.loadSnapshot();
     const baseId = elementIdForPath(file.path);
     const idTaken =
       snap.state.elements.has(baseId) ||
+      snap.coveredElementIds.has(baseId) ||
       snap.events.some((ev) => ev.target === baseId);
     const elementId = idTaken ? newElementId() : baseId;
     const ev = buildMediaTopicEvent({
@@ -9086,14 +9277,19 @@ export default class IncrementalReadingPlugin extends Plugin {
         {
           liveElements: snap.state.elements.values(),
           historicalEvents: snap.events,
+          coveredEventIds: snap.coveredEventDigests,
+          coveredElementIds: snap.coveredElementIds,
         },
       );
-      let lamport = Math.max(now, await this.ledger.nextLamport());
+      let lamport = await this.ledger.nextLamport();
       const device = await this.ledger.getDeviceId();
       for (const ev of recorded.events) {
         ev.lamport = lamport++;
         ev.device = device;
         await this.appendCreatedWithPlacement(ev);
+      }
+      if (recorded.element) {
+        this.irLedgerTypeByPath.set(file.path, recorded.element.type);
       }
       if (!opts?.skipReconcile) {
         await this.ledger.reconcile();
@@ -9158,13 +9354,15 @@ export default class IncrementalReadingPlugin extends Plugin {
         4000,
         "IrLedger.status",
       );
+      const localDeviceId = this.loadLocalDeviceId();
+      const deviceInitOpts = {
+        hostname,
+        localDeviceId,
+        onPersistLocalDeviceId: (id: string) => this.saveLocalDeviceId(id),
+      };
       if (status !== "absent") {
-        // Still call init() so the per-host device.json resolution runs and
-        // this machine's device id is stable for the session. init() is a
-        // no-op for META in the already-initialized branch; it only touches
-        // .ir/device.json.
         await withTimeout(
-          ledger.initDevice({ hostname }),
+          ledger.initDevice(deviceInitOpts),
           8000,
           "IrLedger.init",
         );
@@ -9172,7 +9370,7 @@ export default class IncrementalReadingPlugin extends Plugin {
       }
 
       await withTimeout(
-        ledger.initDevice({ hostname }),
+        ledger.initDevice(deviceInitOpts),
         8000,
         "IrLedger.initDevice",
       );
@@ -9415,6 +9613,14 @@ export default class IncrementalReadingPlugin extends Plugin {
   ): Promise<void> {
     const decoded = decodeCaptureProtocolPayload(params.payload);
     if (decoded.kind === "empty") {
+      const approvedScan = await promptConfirm(this.app, {
+        title: "Import pending browser captures?",
+        body: [
+          "An external obsidian://ir-capture link requested importing pending capture files from .ir/inbox.",
+        ],
+        ctaText: "Import",
+      });
+      if (!approvedScan) return;
       await this.consumeInboxDirectory({ silentIfEmpty: false });
       return;
     }
@@ -9427,11 +9633,25 @@ export default class IncrementalReadingPlugin extends Plugin {
       return;
     }
     const { envelope, firstItemSummary } = decoded;
+    const distinctHosts = new Set<string>();
+    for (const item of envelope.items) {
+      const u = "url" in item ? item.url : item.parentUrl;
+      try {
+        distinctHosts.add(new URL(u).host);
+      } catch {
+        // Ignore malformed host display.
+      }
+    }
+    const hostSummary =
+      distinctHosts.size > 1
+        ? `Sources (${distinctHosts.size} domains): ${[...distinctHosts].slice(0, 4).join(", ")}${distinctHosts.size > 4 ? "…" : ""}`
+        : null;
     const approved = await promptConfirm(this.app, {
       title: `Import ${envelope.items.length} captured item${envelope.items.length === 1 ? "" : "s"}?`,
       body: [
         `An external obsidian://ir-capture link requested importing ${envelope.items.length} item${envelope.items.length === 1 ? "" : "s"} into your vault.`,
         `First item: ${firstItemSummary}`,
+        ...(hostSummary ? [hostSummary] : []),
       ],
       ctaText: "Import",
     });
@@ -9496,9 +9716,11 @@ export default class IncrementalReadingPlugin extends Plugin {
       const af = this.app.vault.getAbstractFileByPath(existing.notePath);
       if (af instanceof TFile) return af;
     }
-    const folder = (opts.targetFolder ?? this.settings.extractFolder)
+    const candidateFolder = (opts.targetFolder ?? this.settings.extractFolder)
       .trim()
       .replace(/^\/+|\/+$/g, "");
+    const folder =
+      candidateFolder && isSafeVaultRelativePath(candidateFolder) ? candidateFolder : "";
     if (folder && !this.app.vault.getAbstractFileByPath(folder)) {
       await this.app.vault.createFolder(folder);
     }
@@ -9523,8 +9745,10 @@ export default class IncrementalReadingPlugin extends Plugin {
         { priority: opts.priority },
       );
     } else {
-      await markAsTopic(this.app, file, this.settings, opts.priority);
-      await this.recordElement(file);
+      await this.markMarkdownNoteAsLedgerTopic(file, {
+        silent: true,
+        priority: opts.priority,
+      });
     }
     const norm = normalizeUrlForDedupe(opts.url);
     if (norm) {
@@ -9576,10 +9800,21 @@ export default class IncrementalReadingPlugin extends Plugin {
             dupIndex,
           });
           if (!parentFile) continue;
+          const parentElId = this.ledger
+            ? await this.resolveElementIdForFile(parentFile)
+            : null;
+          const parentEl =
+            parentElId && this.ledger
+              ? (await this.ledger.load()).elements.get(parentElId)
+              : undefined;
           const noteSettings = {
             ...this.settings,
             defaultPriority: item.priority ?? this.settings.defaultPriority,
             conceptRegistry,
+            parentElement: parentEl ?? {
+              type: "topic" as const,
+              priority: item.priority ?? this.settings.defaultPriority,
+            },
           };
           if (item.kind === "extract") {
             const res = await createExtract(
@@ -10281,10 +10516,11 @@ export default class IncrementalReadingPlugin extends Plugin {
       await this.exportSm20BinaryToVault();
       return `SM20 Export ${new Date().toISOString().slice(0, 10)}`;
     }
-    const [state, concepts, matrix] = await Promise.all([
+    const [state, concepts, matrix, reviewEvents] = await Promise.all([
       this.ledger.load(),
       this.ledger.readConcepts(),
       this.ensureSm20Matrix(),
+      this.ledger.loadReviewHistory(),
     ]);
     const targetElements = options?.subsetIds
       ? [...state.elements.values()].filter((e) => options.subsetIds!.has(e.id))
@@ -10296,6 +10532,7 @@ export default class IncrementalReadingPlugin extends Plugin {
         elements: targetElements,
         concepts: concepts.concepts,
         matrix,
+        reviewEvents,
         nowMs: Date.now(),
       });
       const baseDir = `SM20 Subset Export ${dateStamp}`;
@@ -10322,7 +10559,7 @@ export default class IncrementalReadingPlugin extends Plugin {
 
     const content =
       format === "sm-xml"
-        ? exportSuperMemoXmlCollection(targetElements, concepts.concepts, Date.now())
+        ? exportSuperMemoXmlCollection(targetElements, concepts.concepts, Date.now(), reviewEvents)
         : exportSuperMemoQaText(targetElements);
     const defaultName =
       format === "sm-xml" ? `IR Export ${dateStamp}.xml` : `IR QA Export ${dateStamp}.txt`;
@@ -10337,11 +10574,17 @@ export default class IncrementalReadingPlugin extends Plugin {
 
   private async exportSuperMemoXmlToVault(): Promise<void> {
     if (!this.ledger) return;
-    const [state, concepts] = await Promise.all([
+    const [state, concepts, reviewEvents] = await Promise.all([
       this.ledger.load(),
       this.ledger.readConcepts(),
+      this.ledger.loadReviewHistory(),
     ]);
-    const xml = exportSuperMemoXmlCollection(state.elements.values(), concepts.concepts, Date.now());
+    const xml = exportSuperMemoXmlCollection(
+      state.elements.values(),
+      concepts.concepts,
+      Date.now(),
+      reviewEvents,
+    );
     const outPath = `IR Export ${new Date().toISOString().slice(0, 10)}.xml`;
     const existing = this.app.vault.getAbstractFileByPath(outPath);
     if (existing instanceof TFile) {
@@ -10368,15 +10611,17 @@ export default class IncrementalReadingPlugin extends Plugin {
 
   private async exportSm20BinaryToVault(): Promise<void> {
     if (!this.ledger) return;
-    const [state, concepts, matrix] = await Promise.all([
+    const [state, concepts, matrix, reviewEvents] = await Promise.all([
       this.ledger.load(),
       this.ledger.readConcepts(),
       this.ensureSm20Matrix(),
+      this.ledger.loadReviewHistory(),
     ]);
     const pkg = exportSm20BinaryPackage({
       elements: state.elements.values(),
       concepts: concepts.concepts,
       matrix,
+      reviewEvents,
       nowMs: Date.now(),
     });
     const baseDir = `SM20 Export ${new Date().toISOString().slice(0, 10)}`;

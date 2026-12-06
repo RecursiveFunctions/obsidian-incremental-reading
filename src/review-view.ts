@@ -203,7 +203,11 @@ import {
   type ReviewLiveEditor,
 } from "./ir/review-live-editor";
 import { promptClozeHintInline } from "./cloze-hint-bar";
-import { checkGradeDivergence, type DivergenceCheck } from "./ir/grade-divergence";
+import {
+  checkGradeDivergence,
+  relaxSm20AlertThresholds,
+  type DivergenceCheck,
+} from "./ir/grade-divergence";
 import {
   attachReviewSwipeGestures,
   reviewSwipeMode,
@@ -2433,7 +2437,9 @@ export class IrReviewView extends ItemView {
         const af = this.app.vault.getAbstractFileByPath(cur.notePath);
         if (af instanceof TFile) {
           const t = getIrType(this.app, af);
-          if (t === "topic" || t === "extract") return af;
+          if (cur.type === "topic" || cur.type === "extract" || t === "topic" || t === "extract") {
+            return af;
+          }
         }
       }
       if (!cur.parentId) break;
@@ -2442,8 +2448,8 @@ export class IrReviewView extends ItemView {
     return null;
   }
 
-  private async allocLamport(now = Date.now()): Promise<number> {
-    return Math.max(now, await this.ledger.nextLamport());
+  private async allocLamport(_now = Date.now()): Promise<number> {
+    return this.ledger.nextLamport();
   }
 
   /** Append a ledger event for the current element's state change. */
@@ -2928,7 +2934,7 @@ export class IrReviewView extends ItemView {
         schedule: newSchedule,
       };
       this.elementsById.set(slot.id, slot.element);
-      if (slot.file) {
+      if (slot.file && slot.element.type === "item" && getIrType(this.app, slot.file) === "item") {
         const topicState = scheduleToTopicState(newSchedule);
         if (topicState) {
           await quietFrontmatterWrite(async () => {
@@ -5485,7 +5491,7 @@ export class IrReviewView extends ItemView {
         const prior = scheduleToTopicState(restored.schedule);
         const undoEv = buildReversibleUndoEvent("later", restored);
         await this.emit(undoEv.kind, undo.slotId, undoEv.payload);
-        if (file && prior) {
+        if (file && restored.type === "item" && prior && getIrType(this.app, file) === "item") {
           await quietFrontmatterWrite(async () => {
             await this.app.fileManager.processFrontMatter(file, (f) => {
               writeTopicToFrontmatter(f, prior);
@@ -6118,7 +6124,7 @@ export class IrReviewView extends ItemView {
               });
               slot.element = { ...slot.element, schedule: newSchedule };
               this.elementsById.set(slot.id, slot.element);
-              if (slot.file) {
+              if (slot.file && slot.element.type === "item" && getIrType(this.app, slot.file) === "item") {
                 const topicState = scheduleToTopicState(newSchedule);
                 if (topicState) {
                   await quietFrontmatterWrite(async () => {
@@ -6159,7 +6165,7 @@ export class IrReviewView extends ItemView {
             ...(reference ? { reference } : { reference: undefined }),
           };
           this.elementsById.set(slot.id, slot.element);
-          if (slot.file) {
+          if (slot.file && slot.element.type === "item" && getIrType(this.app, slot.file) === "item") {
             await quietFrontmatterWrite(async () => {
               await this.app.fileManager.processFrontMatter(slot.file!, (f) => {
                 writeConceptToFrontmatter(f, conceptName);
@@ -6728,16 +6734,6 @@ export class IrReviewView extends ItemView {
     });
     slot.element = { ...slot.element, schedule: updatedParentSchedule };
     this.elementsById.set(slot.id, slot.element);
-    if (slot.file) {
-      const parentState = scheduleToTopicState(updatedParentSchedule);
-      if (parentState) {
-        await quietFrontmatterWrite(async () => {
-          await this.app.fileManager.processFrontMatter(slot.file!, (f) => {
-            writeTopicToFrontmatter(f, parentState);
-          });
-        }, "extract-parent-decay");
-      }
-    }
   }
 
   public async handleCloze() {
@@ -6959,13 +6955,19 @@ export class IrReviewView extends ItemView {
     }
     if (!(await this.flushEdits())) return;
     const conceptRegistry = await this.ledger.readConcepts();
+    const parentElement =
+      slot.element.type === "topic" || slot.element.type === "extract"
+        ? slot.element
+        : slot.element.parentId
+          ? this.elementsById.get(slot.element.parentId)
+          : undefined;
     const result = await createClozeFromText(
       this.app,
       placement,
       this.currentRaw,
       sel.start,
       sel.end,
-      { ...this.settings, conceptRegistry },
+      { ...this.settings, conceptRegistry, parentElement },
       hint,
     );
     const created = await this.afterChildCreated(result);
@@ -7138,13 +7140,14 @@ export class IrReviewView extends ItemView {
           liveElements: snap.state.elements.values(),
           historicalEvents: snap.events,
           coveredEventIds: snap.coveredEventDigests,
+          coveredElementIds: snap.coveredElementIds,
         },
       );
       if (recorded.events.length === 0 && recorded.element) {
         created = recorded.element;
         this.elementsById.set(created.id, created);
       }
-      let lamport = Math.max(now, await this.ledger.nextLamport());
+      let lamport = await this.ledger.nextLamport();
       const device = await this.ledger.getDeviceId();
       for (const ev of recorded.events) {
         ev.lamport = lamport++;
@@ -7308,6 +7311,27 @@ export class IrReviewView extends ItemView {
     return this.settings.primaryScheduler === "fsrs" ? "fsrs" : "sm20";
   }
 
+  private effectiveUndoRollCount(slotId: string): number {
+    const localCount = this.undoRollCountBySlot.get(slotId) ?? 0;
+    if (!this.cachedEvents || this.cachedEvents.length === 0) return localCount;
+    const undoneIds = new Set<string>();
+    let trailingUndos = 0;
+    for (const ev of this.cachedEvents) {
+      if (ev.kind === "grade-undone" && typeof ev.payload.eventId === "string") {
+        undoneIds.add(ev.payload.eventId);
+      }
+    }
+    for (const ev of this.cachedEvents) {
+      if (ev.target !== slotId) continue;
+      if (ev.kind === "grade-undone") {
+        trailingUndos += 1;
+      } else if ((ev.kind === "graded" && !undoneIds.has(ev.id)) || ev.kind === "card-reset") {
+        trailingUndos = 0;
+      }
+    }
+    return Math.max(localCount, trailingUndos);
+  }
+
   private itemGradePreview(slot: ReviewSlot): Record<Grade, string> | null {
     if (this.sessionPhase === "drill") {
       const mode = this.settings.finalDrillMode;
@@ -7335,7 +7359,7 @@ export class IrReviewView extends ItemView {
       this.getSm20Matrix?.(),
       {
         elementId: slot.id,
-        undoRollCount: this.undoRollCountBySlot.get(slot.id) ?? 0,
+        undoRollCount: this.effectiveUndoRollCount(slot.id),
         sm20ArenaWeights: this.settings.sm20ArenaWeights,
         sm20AutoAdaptArena: this.settings.sm20AutoAdaptArena,
       },
@@ -7371,7 +7395,7 @@ export class IrReviewView extends ItemView {
       this.getSm20Matrix?.(),
       {
         elementId: slot.id,
-        undoRollCount: this.undoRollCountBySlot.get(slot.id) ?? 0,
+        undoRollCount: this.effectiveUndoRollCount(slot.id),
         sm20ArenaWeights: this.settings.sm20ArenaWeights,
         sm20AutoAdaptArena: this.settings.sm20AutoAdaptArena,
       },
@@ -7505,7 +7529,7 @@ export class IrReviewView extends ItemView {
       requestRetention: effectiveRetention,
       sm20Matrix,
       elementId: slot.id,
-      undoRollCount: this.undoRollCountBySlot.get(slot.id) ?? 0,
+      undoRollCount: this.effectiveUndoRollCount(slot.id),
       sm20ArenaWeights: this.settings.sm20ArenaWeights,
       sm20AutoAdaptArena: this.settings.sm20AutoAdaptArena,
     });
@@ -7522,7 +7546,18 @@ export class IrReviewView extends ItemView {
             undefined,
             undefined,
             slot.element.priority,
-            { primaryScheduler, effectiveRetention, sm20Matrix },
+            {
+              primaryScheduler,
+              effectiveRetention,
+              sm20Matrix,
+              elementId: slot.id,
+              explicitSmGrade: smGrade,
+              sm20Alerts: {
+                minDays: this.settings.intervalAlertMinDays,
+                diffPct: this.settings.intervalAlertDiffPct,
+                factor: this.settings.intervalAlertFactor,
+              },
+            },
           )
         : null;
 
@@ -7768,13 +7803,19 @@ export class IrReviewView extends ItemView {
           due: div.minIntervalDue,
           scheduledDays: div.ensemble.minIntervalDays,
         };
-      } else if (id === "DSR") {
+      } else if (id === "SM-19" || id === "DSR") {
         overridden = {
           ...primaryStored,
-          due: div.dsrDue,
-          scheduledDays: div.dsrIntervalDays,
-          stability: div.dsrStability,
-          difficulty: div.dsrDifficulty,
+          due: div.sm19Due,
+          scheduledDays: div.sm19IntervalDays,
+          stability: div.sm19Stability,
+          difficulty: div.sm19Difficulty,
+        };
+      } else if (id === "SM-15") {
+        overridden = {
+          ...primaryStored,
+          due: div.sm15Due,
+          scheduledDays: div.sm15IntervalDays,
         };
       } else {
         overridden = {
@@ -7839,6 +7880,30 @@ export class IrReviewView extends ItemView {
     });
     mBtn.addEventListener("click", () => choose("MIN"));
 
+    const relaxAlerts = () => {
+      const relaxed = relaxSm20AlertThresholds({
+        minDays: this.settings.intervalAlertMinDays,
+        diffPct: this.settings.intervalAlertDiffPct,
+        factor: this.settings.intervalAlertFactor,
+      });
+      this.settings.intervalAlertMinDays = relaxed.minDays;
+      this.settings.intervalAlertDiffPct = relaxed.diffPct;
+      this.settings.intervalAlertFactor = relaxed.factor;
+      void this.saveSettings?.();
+      new Notice(
+        `Interval alerts relaxed: min ${relaxed.minDays}d, diff ${relaxed.diffPct}%, jump ${relaxed.factor}x (editable in Settings).`,
+      );
+      choose(div.config.primaryId);
+    };
+    const askLessBtn = btnRow.createEl("button", {
+      text: "A. Ask less",
+    });
+    askLessBtn.setAttribute(
+      "title",
+      "Relax SM-20 alert thresholds (min x1.65, diff x1.9, jump x1.25) and keep default interval",
+    );
+    askLessBtn.addEventListener("click", () => relaxAlerts());
+
     const cleanupKeys = () => {
       document.removeEventListener("keydown", onKey, true);
       if (this.divergenceKeyCleanup === cleanupKeys) this.divergenceKeyCleanup = null;
@@ -7848,11 +7913,22 @@ export class IrReviewView extends ItemView {
         cleanupKeys();
         return;
       }
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        choose(div.config.primaryId);
+        return;
+      }
       if (ev.key === "Escape") {
         ev.preventDefault();
         ev.stopPropagation();
-        cleanupKeys();
-        bar.remove();
+        choose(div.config.primaryId);
+        return;
+      }
+      if (ev.key === "a" || ev.key === "A") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        relaxAlerts();
         return;
       }
       if (ev.key === "w" || ev.key === "W") {
@@ -7941,7 +8017,11 @@ export class IrReviewView extends ItemView {
       priority: nextPriority,
     };
     this.elementsById.set(slot.id, slot.element);
-    if (slot.file && !isPdfPath(slot.file.path) && !isMediaPath(slot.file.path)) {
+    if (
+      slot.file &&
+      slot.element.type === "item" &&
+      getIrType(this.app, slot.file) === "item"
+    ) {
       await quietFrontmatterWrite(async () => {
         await this.app.fileManager.processFrontMatter(slot.file!, (f) => {
           writeTopicToFrontmatter(f, advanced);
@@ -7987,7 +8067,11 @@ export class IrReviewView extends ItemView {
       schedule: topicStateToSchedule(postponed),
     };
     this.elementsById.set(slot.id, slot.element);
-    if (slot.file && !isPdfPath(slot.file.path) && !isMediaPath(slot.file.path)) {
+    if (
+      slot.file &&
+      slot.element.type === "item" &&
+      getIrType(this.app, slot.file) === "item"
+    ) {
       await quietFrontmatterWrite(async () => {
         await this.app.fileManager.processFrontMatter(slot.file!, (f) => {
           writeTopicToFrontmatter(f, postponed);
@@ -8015,7 +8099,11 @@ export class IrReviewView extends ItemView {
     await this.emit("dismiss-set", slot.id, { dismissed: true });
     slot.element = { ...slot.element, dismissed: true };
     this.elementsById.set(slot.id, slot.element);
-    if (slot.file && !isPdfPath(slot.file.path) && !isMediaPath(slot.file.path)) {
+    if (
+      slot.file &&
+      slot.element.type === "item" &&
+      getIrType(this.app, slot.file) === "item"
+    ) {
       await quietFrontmatterWrite(
         () => setDismissed(this.app, slot.file!, true).then(() => undefined),
         "dismiss",
