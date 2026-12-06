@@ -2911,13 +2911,19 @@ export default class IncrementalReadingPlugin extends Plugin {
       new Notice("Incremental Reading: the bundle is already being committed.");
       return;
     }
+    // A snapshot: a hold landing mid-commit must not mutate the list the
+    // commit is building from.
     const held = this.multiSelect.pending.list();
     if (held.length === 0) return;
     this.cartCommitBusy = true;
+    // Gate holds for the commit's whole I/O window, so a late item is
+    // refused with a Notice instead of silently dropped by the clear.
+    this.multiSelect.setCommitBusy(true);
     try {
       await this.commitCartInner(held, live, opts);
     } finally {
       this.cartCommitBusy = false;
+      this.multiSelect.setCommitBusy(false);
     }
   }
 
@@ -9583,6 +9589,7 @@ export default class IncrementalReadingPlugin extends Plugin {
     this.noteRectCancel?.();
     this.noteRectCancel = startRectSelectOnElement(imgEl, {
       onDone: (rect) => {
+        this.noteRectCancel = null;
         void (async () => {
           try {
             await this.addNoteRegionToCart(source, image, rect, target);

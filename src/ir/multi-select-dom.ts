@@ -84,15 +84,29 @@ function newHighlight(): HighlightLike | null {
 
 export class MultiSelectController {
   readonly pending = new PendingSelections();
-  private ranges: Range[] = [];
+  /**
+   * Paint state, index-aligned with `pending`'s items: images, regions,
+   * and editor multi-selections hold no Range, so their slot is `null`.
+   * A `null` slot must not shift the ranges, or undoing a rangeless item
+   * steals an earlier text span's highlight.
+   */
+  private ranges: (Range | null)[] = [];
+  /** True while the host commits the cart: new holds wait for the commit. */
+  private commitBusy = false;
 
   constructor(private readonly onChange?: (count: number) => void) {}
 
+  /** Gate holds while a commit is in flight so nothing lands mid-commit. */
+  setCommitBusy(busy: boolean): void {
+    this.commitBusy = busy;
+  }
+
   /** Hold a span with structured rejection details; paints `range` on success. */
   holdWithResult(sel: HeldSelection, range: Range | null): HoldAttemptResult {
+    if (this.commitBusy) return { ok: false, reason: "busy" };
     const res = this.pending.tryAdd(sel);
     if (!res.ok) return res;
-    if (range) this.ranges.push(range.cloneRange());
+    this.ranges.push(range ? range.cloneRange() : null);
     this.repaint();
     this.onChange?.(this.pending.size);
     return res;
@@ -109,9 +123,10 @@ export class MultiSelectController {
     target: CartTarget,
     range: Range | null = null,
   ): HoldAttemptResult {
+    if (this.commitBusy) return { ok: false, reason: "busy" };
     const res = this.pending.tryAddWithTarget(sel, target);
     if (!res.ok) return res;
-    if (range) this.ranges.push(range.cloneRange());
+    this.ranges.push(range ? range.cloneRange() : null);
     this.repaint();
     this.onChange?.(this.pending.size);
     return res;
@@ -140,16 +155,19 @@ export class MultiSelectController {
   }
 
   private repaint(): void {
-    paintHeldPdfOverlays(this.ranges);
+    // One paint list per paint surface; the aligned `ranges` slots that are
+    // `null` (images, regions, editor multi-selections) hold no paint.
+    const live = this.ranges.filter((r): r is Range => r !== null);
+    paintHeldPdfOverlays(live);
     const reg = highlightRegistry();
     if (!reg) return;
-    if (this.ranges.length === 0) {
+    if (live.length === 0) {
       reg.delete(HELD_HIGHLIGHT_NAME);
       return;
     }
     const hl = newHighlight();
     if (!hl) return;
-    for (const r of this.ranges) {
+    for (const r of live) {
       // Collapsed ranges (the DOM they spanned was re-rendered) paint nothing.
       if (!r.collapsed) hl.add(r);
     }

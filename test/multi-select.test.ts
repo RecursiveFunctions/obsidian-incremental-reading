@@ -82,6 +82,20 @@ test("body selections key on path + offsets, and single-source constraint reject
   );
 });
 
+test("list() returns a snapshot: a hold taken during a commit does not mutate the list the commit is building from", () => {
+  const p = new PendingSelections();
+  p.add(pdfSel("one"));
+  const snapshot = p.list();
+  p.add(pdfSel("two"));
+  assert.equal(snapshot.length, 1);
+  assert.equal(p.list().length, 2);
+  // Dropping items rebinds the array, so an in-flight snapshot also survives
+  // a clear() that happens while the commit is still awaiting I/O.
+  p.clear();
+  assert.equal(snapshot.length, 1);
+  assert.equal(p.list().length, 0);
+});
+
 test("mergeWithLive appends the live span unless it duplicates a held one", () => {
   const held = [pdfSel("one")];
   assert.deepEqual(mergeWithLive(held, pdfSel("two")).map((s) => s.text), ["one", "two"]);

@@ -88,7 +88,7 @@ export type HoldAttemptResult =
   | { ok: true }
   | {
       ok: false;
-      reason: "empty" | "duplicate" | "source-mismatch" | "full";
+      reason: "empty" | "duplicate" | "source-mismatch" | "full" | "busy";
       heldSourcePath?: string;
     };
 
@@ -242,8 +242,17 @@ export class PendingSelections {
     return this.items.length;
   }
 
+  /**
+   * A snapshot of the held items, in hold order.
+   *
+   * A commit reads this and then awaits I/O per region and per ledger
+   * write; a hold landing mid-commit must not mutate the list the commit
+   * is building from (a missing region attachment once rolled the commit
+   * back, and a span pushed after the body was built was dropped by the
+   * post-commit clear).
+   */
   list(): ReadonlyArray<HeldSelection> {
-    return this.items;
+    return [...this.items];
   }
 
   /** Held PDF spans for one PDF, in hold order. */

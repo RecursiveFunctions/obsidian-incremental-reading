@@ -1672,6 +1672,10 @@ export class IrReviewView extends ItemView {
     );
     if (!res.ok && res.reason === "source-mismatch" && res.heldSourcePath) {
       new Notice(formatHeldSelectionConflictNotice(res.heldSourcePath));
+    } else if (!res.ok && res.reason === "busy") {
+      new Notice(
+        "Incremental Reading: the bundle is being committed. Add items once it finishes.",
+      );
     }
     this.updateHeldSpanBadge();
     return res.ok;
