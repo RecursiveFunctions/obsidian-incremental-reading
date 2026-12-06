@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Sharp, accurate PDF source highlights**: PDF highlights and region crops now line up with the text instead of sitting down and right, highlight only selected characters rather than whole lines, paint overlapping extracts on the same line, keep marks when promoted to a note, and clear stale marks if a source PDF was deleted.
 - **Extract across formatted lists & short or repeated phrases**: Selecting bulleted, numbered, or task list items with bold, code, or links now extracts cleanly along line boundaries, and short or repeated Reading-mode selections use surrounding context automatically.
-- **Mobile review, sheets, & dark-mode highlights**: 4-button grading fits on one row with Priority in the top bar, Priority sheets add a touch slider and presets without auto-popping the keyboard, Source Context and `⋯` menus open as bottom sheets, graded cards show a one-tap **Undo** pill, Collection `Move / Reparent` opens the Sources tree directly, portrait keyboards slim inactive rows and lift sheets above the keyboard, duplicate Extract/Cloze bars are gone, and dark-mode highlights keep crisp light text.
+- **Mobile review, sheets, & dark-mode highlights**: 4-button grading fits on one row with Priority in the top bar, Priority sheets add a touch slider and presets without auto-popping the keyboard, Source Context and `⋯` menus open as bottom sheets, graded cards show a one-tap **Undo** pill, PDF extracts stay focused on the card text on mobile, portrait keyboards slim inactive rows and lift sheets above the keyboard, duplicate Extract/Cloze bars are gone, and dark-mode highlights keep crisp light text.
 
 ## [0.17.1] — 2026-11-27
 
