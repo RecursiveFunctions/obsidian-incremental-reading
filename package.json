@@ -36,12 +36,12 @@
   "devDependencies": {
     "@types/node": "^20.11.30",
     "builtin-modules": "^3.3.0",
-    "esbuild": "^0.20.2",
+    "esbuild": "^0.28.2",
     "fsrs-rs-nodejs": "^0.9.1",
-    "obsidian": "latest",
+    "obsidian": "^1.16.0",
     "playwright": "^1.60.0",
     "tslib": "^2.6.2",
-    "tsx": "^4.22.0",
+    "tsx": "^4.23.15",
     "typescript": "^5.4.5"
   },
   "dependencies": {
