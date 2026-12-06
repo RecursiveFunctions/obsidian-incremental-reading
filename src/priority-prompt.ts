@@ -51,6 +51,84 @@ export interface PriorityPromptHandle {
   dispose(): void;
 }
 
+export const PRIORITY_PRESETS: ReadonlyArray<{
+  readonly label: string;
+  readonly value: number;
+}> = [
+  { label: "Top 5%", value: 5 },
+  { label: "20%", value: 20 },
+  { label: "35%", value: 35 },
+  { label: "50%", value: 50 },
+  { label: "80%", value: 80 },
+];
+
+function shouldAutoFocusPriorityInput(explicit?: boolean): boolean {
+  if (typeof explicit === "boolean") return explicit;
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    try {
+      if (window.matchMedia("(pointer: coarse)").matches) return false;
+    } catch {
+      // Ignore matchMedia errors in synthetic test environments.
+    }
+  }
+  return true;
+}
+
+function mountPriorityTouchControls(
+  host: HTMLElement,
+  initialValue: number,
+  onSelectPriority: (priority: number) => void,
+): { syncSlider: (priority: number) => void } {
+  const sliderWrap = host.createDiv({ cls: "ir-priority-slider-wrap" });
+  const slider = sliderWrap.createEl("input", {
+    cls: "ir-priority-slider",
+  }) as HTMLInputElement;
+  slider.type = "range";
+  slider.min = String(PRIORITY_MIN);
+  slider.max = String(PRIORITY_MAX);
+  slider.step = "1";
+  slider.value = String(Math.round(clampPriority(initialValue)));
+  slider.addEventListener("input", () => {
+    const n = Number(slider.value);
+    if (Number.isFinite(n)) onSelectPriority(clampPriority(n));
+  });
+
+  const presetsRow = host.createDiv({ cls: "ir-priority-presets" });
+  const chipEls: Array<{ el: HTMLElement; value: number }> = [];
+  const syncActiveChip = (priority: number) => {
+    const rounded = Math.round(priority);
+    for (const chip of chipEls) {
+      if (Math.abs(chip.value - rounded) <= 1) {
+        chip.el.addClass("is-active");
+      } else {
+        chip.el.removeClass("is-active");
+      }
+    }
+  };
+  for (const preset of PRIORITY_PRESETS) {
+    const btn = presetsRow.createEl("button", {
+      cls: "ir-priority-preset-chip",
+      text: preset.label,
+    }) as HTMLButtonElement;
+    btn.type = "button";
+    btn.onclick = () => {
+      slider.value = String(preset.value);
+      syncActiveChip(preset.value);
+      onSelectPriority(preset.value);
+    };
+    chipEls.push({ el: btn, value: preset.value });
+  }
+  syncActiveChip(initialValue);
+
+  return {
+    syncSlider: (priority: number) => {
+      const clamped = clampPriority(priority);
+      slider.value = String(Math.round(clamped));
+      syncActiveChip(clamped);
+    },
+  };
+}
+
 export interface RichPriorityEditorOptions {
   targetId: ElementId;
   elements: readonly IrElement[];
@@ -59,6 +137,7 @@ export interface RichPriorityEditorOptions {
   onCancel?: () => void;
   title?: string;
   restoreFocus?: HTMLElement;
+  autoFocusInput?: boolean;
 }
 
 export function mountPriorityEditor(
@@ -75,6 +154,7 @@ export function mountPriorityEditor(
     cls: "ir-priority-editor-title",
     text: options.title ?? `Move “${target ? options.labelFor(target) : "element"}”`,
   });
+  let touchControls: { syncSlider: (priority: number) => void } | null = null;
   const positionField = host.createEl("label", { cls: "ir-priority-field" });
   positionField.createSpan({ text: "Position" });
   const position = host.createEl("input", { cls: "ir-priority-position" }) as HTMLInputElement;
@@ -84,6 +164,10 @@ export function mountPriorityEditor(
   position.max = String(Math.max(1, options.elements.length));
   const total = positionField.createSpan({ cls: "ir-priority-total" });
   const percent = createPriorityField(host, "Percentage", formatPriority(initial));
+  touchControls = mountPriorityTouchControls(host, initial, (p) => {
+    percent.value = formatPriority(p);
+    render();
+  });
   const neighbors = host.createDiv({ cls: "ir-priority-neighbors" });
   const disclosure = host.createEl("details", { cls: "ir-priority-near" });
   disclosure.createEl("summary", { text: "Place near another element" });
@@ -94,9 +178,10 @@ export function mountPriorityEditor(
   let preview = previewPriorityPlacement(options.elements, options.targetId, initial);
   let closed = false;
   const render = () => {
-    preview = previewPriorityPlacement(options.elements, options.targetId,
-      parseCandidatePriority(percent.value) ?? initial);
+    const candidate = parseCandidatePriority(percent.value) ?? initial;
+    preview = previewPriorityPlacement(options.elements, options.targetId, candidate);
     position.value = String(preview.finalPosition);
+    touchControls?.syncSlider(candidate);
     total.setText(`of ${preview.total}`);
     const before = preview.beforeId
       ? options.elements.find((element) => element.id === preview.beforeId) : undefined;
@@ -161,7 +246,9 @@ export function mountPriorityEditor(
     }
   });
   render();
-  setTimeout(() => position.focus(), 0);
+  if (shouldAutoFocusPriorityInput(options.autoFocusInput)) {
+    setTimeout(() => position.focus(), 0);
+  }
   return {
     cancel: () => close(false),
     dispose: () => { closed = true; },
@@ -175,6 +262,7 @@ export interface PlacementPriorityOptions {
   commitLabel?: string;
   useDefaultLabel?: string;
   useComputed?: { label: string; value: number };
+  autoFocusInput?: boolean;
   onCommit: (priority: number) => void;
   onCancel?: () => void;
 }
@@ -199,6 +287,13 @@ export function mountPlacementPriorityInput(
   });
 
   const input = createPriorityField(host, "Priority", formatPriority(options.initial));
+  const touchControls = mountPriorityTouchControls(host, options.initial, (p) => {
+    input.value = formatPriority(p);
+  });
+  input.addEventListener("input", () => {
+    const parsed = parseCandidatePriority(input.value);
+    if (parsed !== null) touchControls.syncSlider(parsed);
+  });
   const actions = host.createDiv({ cls: "ir-priority-actions" });
   let closed = false;
   const close = (commit: number | null) => {
@@ -238,7 +333,9 @@ export function mountPlacementPriorityInput(
   };
   host.addEventListener("keydown", onKey);
 
-  setTimeout(() => input.focus(), 0);
+  if (shouldAutoFocusPriorityInput(options.autoFocusInput)) {
+    setTimeout(() => input.focus(), 0);
+  }
   return {
     cancel: () => close(null),
     dispose: () => {

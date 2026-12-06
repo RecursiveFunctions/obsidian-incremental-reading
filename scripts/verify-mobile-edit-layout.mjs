@@ -449,6 +449,67 @@ async function main() {
         assert.ok(phoneTouch.jumpInputFontPx >= 16, `[${engName}] jump interval input font ${phoneTouch.jumpInputFontPx}px < 16px`);
         assert.equal(phoneTouch.touchAction, "none", `[${engName}] occlusion stage must set touch-action: none`);
 
+        // Verify 360px portrait single-row 4-point grade dock + 2x2 action sheet + Undo pill
+        await p.setContent(`<!doctype html><style>body{margin:0;font-family:sans-serif}*{box-sizing:border-box}button{padding:6px 10px}</style>
+          <div class="ir-review-modal ir-review--mobile" data-ir-pointer="coarse" style="width:360px;">
+            <div class="ir-review-dock">
+              <div class="ir-review-flash">
+                <span class="ir-review-flash-text">Graded Good · 4 left</span>
+                <button class="ir-review-flash-undo" type="button">Undo</button>
+              </div>
+              <div class="ir-review-controls">
+                <div class="ir-review-buttons ir-review-buttons--grade">
+                  <button class="ir-review-grade-btn ir-review-grade-btn--again">Again</button>
+                  <button class="ir-review-grade-btn ir-review-grade-btn--hard">Hard</button>
+                  <button class="ir-review-grade-btn ir-review-grade-btn--good">Good</button>
+                  <button class="ir-review-grade-btn ir-review-grade-btn--easy">Easy</button>
+                  <button class="ir-review-overflow-btn">⋯</button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="ir-mobile-action-sheet" data-ir-pointer="coarse" style="position:static;width:360px;">
+            <div class="ir-mobile-action-grid">
+              <button class="ir-mobile-action-tile">Open note</button>
+              <button class="ir-mobile-action-tile">Review branch</button>
+              <button class="ir-mobile-action-tile">Go neural</button>
+              <button class="ir-mobile-action-tile">Move / Reparent</button>
+            </div>
+            <div class="ir-mobile-action-pills">
+              <button class="ir-mobile-action-pill">+1d</button>
+              <button class="ir-mobile-action-pill">+3d</button>
+              <button class="ir-mobile-action-pill">+7d</button>
+              <button class="ir-mobile-action-pill">+14d</button>
+              <button class="ir-mobile-action-pill">+30d</button>
+            </div>
+          </div>`);
+        await p.addStyleTag({ path: stylesPath });
+        const singleRowGrade = await p.evaluate(() => {
+          const gradeBar = document.querySelector(".ir-review-buttons--grade");
+          const btns = Array.from(gradeBar.querySelectorAll("button")).map((el) => el.getBoundingClientRect());
+          const tops = btns.map((r) => Math.round(r.top));
+          const tiles = Array.from(document.querySelectorAll(".ir-mobile-action-tile")).map((el) => el.getBoundingClientRect());
+          const pills = Array.from(document.querySelectorAll(".ir-mobile-action-pill")).map((el) => el.getBoundingClientRect());
+          const undoRect = document.querySelector(".ir-review-flash-undo").getBoundingClientRect();
+          const sheet = document.querySelector(".ir-mobile-action-sheet");
+          return {
+            barOverflow: gradeBar.scrollWidth - gradeBar.clientWidth,
+            sameRow: Math.max(...tops) - Math.min(...tops) <= 2,
+            minBtnHeight: Math.min(...btns.map((r) => r.height)),
+            minTileHeight: Math.min(...tiles.map((r) => r.height)),
+            minPillHeight: Math.min(...pills.map((r) => r.height)),
+            undoHeight: undoRect.height,
+            sheetOverflow: sheet.scrollWidth - sheet.clientWidth,
+          };
+        });
+        assert.ok(singleRowGrade.barOverflow <= 1, `[${engName}] 360px 4-point grade bar overflow ${singleRowGrade.barOverflow}px`);
+        assert.equal(singleRowGrade.sameRow, true, `[${engName}] 360px 4-point grade bar + overflow button must fit on a single row`);
+        assert.ok(Math.round(singleRowGrade.minBtnHeight) >= 44, `[${engName}] 360px grade button height ${singleRowGrade.minBtnHeight}px < 44px`);
+        assert.ok(Math.round(singleRowGrade.minTileHeight) >= 48, `[${engName}] action sheet tile height ${singleRowGrade.minTileHeight}px < 48px`);
+        assert.ok(Math.round(singleRowGrade.minPillHeight) >= 44, `[${engName}] postpone pill height ${singleRowGrade.minPillHeight}px < 44px`);
+        assert.ok(Math.round(singleRowGrade.undoHeight) >= 40, `[${engName}] flash Undo pill height ${singleRowGrade.undoHeight}px < 40px`);
+        assert.ok(singleRowGrade.sheetOverflow <= 1, `[${engName}] action sheet overflow ${singleRowGrade.sheetOverflow}px`);
+
         // Dark-mode & light-mode WCAG contrast check for extract/cloze <mark> & spans
         // (including adversarial Obsidian/community dark-theme `mark { color: #000 }` rules).
         for (const theme of [

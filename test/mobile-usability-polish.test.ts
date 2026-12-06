@@ -12,6 +12,8 @@ import {
   TouchSelectionModel,
   resolveReviewSelectionUiPolicy,
 } from "../src/ir/touch-selection";
+import { mountPlacementPriorityInput, PRIORITY_PRESETS } from "../src/priority-prompt";
+import { partitionOverflowActionsForSheet } from "../src/ui/mobile-action-sheet";
 import { newElementId } from "../src/ir/ids";
 
 describe("Mobile Portrait Keyboard & Cloze/Extract Usability Polish", () => {
@@ -250,5 +252,126 @@ describe("Mobile Portrait Keyboard & Cloze/Extract Usability Polish", () => {
       true,
     );
     assert.equal(expired, null);
+  });
+
+  it("mounts touch slider + quick preset chips in priority prompt without auto-focusing input on touch", async () => {
+    class MiniEl {
+      tag: string;
+      textContent = "";
+      value = "";
+      type = "";
+      classes = new Set<string>();
+      children: MiniEl[] = [];
+      onclick: (() => void) | null = null;
+      focused = false;
+      private listeners = new Map<string, Set<(e: any) => void>>();
+      constructor(tag = "div") {
+        this.tag = tag;
+      }
+      createEl(tag: string, opts?: { cls?: string; text?: string }): MiniEl {
+        const el = new MiniEl(tag);
+        if (opts?.cls) {
+          for (const c of opts.cls.split(/\s+/).filter(Boolean)) el.classes.add(c);
+        }
+        if (opts?.text !== undefined) el.textContent = opts.text;
+        this.children.push(el);
+        return el;
+      }
+      createDiv(opts?: { cls?: string }): MiniEl {
+        return this.createEl("div", opts);
+      }
+      createSpan(opts?: { text?: string; cls?: string }): MiniEl {
+        return this.createEl("span", opts);
+      }
+      empty(): void {
+        this.children = [];
+      }
+      addClass(c: string): void {
+        this.classes.add(c);
+      }
+      removeClass(c: string): void {
+        this.classes.delete(c);
+      }
+      addEventListener(type: string, fn: (e: any) => void): void {
+        const set = this.listeners.get(type) ?? new Set();
+        set.add(fn);
+        this.listeners.set(type, set);
+      }
+      removeEventListener(type: string, fn: (e: any) => void): void {
+        this.listeners.get(type)?.delete(fn);
+      }
+      dispatch(type: string): void {
+        for (const fn of this.listeners.get(type) ?? []) fn({ target: this });
+      }
+      focus(): void {
+        this.focused = true;
+      }
+      findAll(pred: (el: MiniEl) => boolean): MiniEl[] {
+        const out: MiniEl[] = [];
+        if (pred(this)) out.push(this);
+        for (const ch of this.children) out.push(...ch.findAll(pred));
+        return out;
+      }
+    }
+
+    assert.ok(PRIORITY_PRESETS.length >= 4);
+    const host = new MiniEl("div");
+    let committed: number | null = null;
+    mountPlacementPriorityInput(host as any, {
+      initial: 50,
+      title: "Priority test",
+      commitLabel: "Save",
+      autoFocusInput: false,
+      onCommit: (p) => {
+        committed = p;
+      },
+    });
+
+    await new Promise((r) => setTimeout(r, 15));
+    const numberInputs = host.findAll((el) => el.classes.has("ir-priority-input"));
+    assert.equal(numberInputs.length, 1);
+    assert.equal(numberInputs[0]!.focused, false, "must not auto-pop keyboard when autoFocusInput is false");
+
+    const sliders = host.findAll((el) => el.classes.has("ir-priority-slider"));
+    assert.equal(sliders.length, 1);
+    sliders[0]!.value = "18";
+    sliders[0]!.dispatch("input");
+    assert.equal(numberInputs[0]!.value, "18");
+
+    const presetChips = host.findAll((el) => el.classes.has("ir-priority-preset-chip"));
+    assert.equal(presetChips.length, PRIORITY_PRESETS.length);
+    presetChips[0]!.onclick?.();
+    assert.equal(Number(numberInputs[0]!.value), PRIORITY_PRESETS[0]!.value);
+
+    const saveBtn = host.findAll((el) => el.tag === "button" && el.textContent === "Save")[0]!;
+    saveBtn.onclick?.();
+    assert.equal(committed, PRIORITY_PRESETS[0]!.value);
+  });
+
+  it("partitions mobile overflow actions into primary 2-col grid, secondary rows, and separated danger section", () => {
+    const noop = () => {};
+    const partitioned = partitionOverflowActionsForSheet([
+      { label: "Edit", run: noop },
+      { label: "Undo grade", run: noop },
+      { label: "Previous", run: noop },
+      { label: "Later today", run: noop },
+      { label: "Jump interval…", run: noop },
+      { label: "Advance…", run: noop },
+      { label: "Dismiss", run: noop },
+      { label: "Delete note", run: noop },
+    ]);
+
+    assert.deepEqual(
+      partitioned.primaryGrid.map((i) => i.label),
+      ["Edit", "Undo grade", "Previous", "Later today"],
+    );
+    assert.deepEqual(
+      partitioned.listItems.map((i) => i.label),
+      ["Jump interval…", "Advance…"],
+    );
+    assert.deepEqual(
+      partitioned.dangerItems.map((i) => i.label),
+      ["Dismiss", "Delete note"],
+    );
   });
 });

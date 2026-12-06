@@ -5132,3 +5132,319 @@ button.ir-concept-chip {
 .ir-adaptive-sheet.is-keyboard-open {
   padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
 }
+
+/* -----------------------------------------------------------------------
+ * Next-Wave Mobile Upgrades:
+ * 1. Single-row 4-point grade dock & compact 2-row 6-point grade dock
+ * 2. Top-bar Priority chip + touch slider + preset chips
+ * 3. True overlay Source Context bottom sheet
+ * 4. One-tap Undo pill in Review flash banner
+ * 5. Grouped 2-col thumb action sheet + Postpone pill strip + Danger zone
+ * 6. Sticky Touch Move / Reparent banner & 44px "Move here" row buttons
+ * ----------------------------------------------------------------------- */
+
+/* 1. Single-row 4-point grade dock on portrait phones (Again | Hard | Good | Easy | ⋯) */
+.ir-review--mobile .ir-review-buttons--grade:not(.ir-review-buttons--six-point) {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) auto;
+  gap: 0.4rem;
+  align-items: stretch;
+}
+
+.ir-review--mobile .ir-review-buttons--grade:not(.ir-review-buttons--six-point) .ir-review-overflow-btn {
+  grid-column: auto;
+  width: 44px;
+  min-width: 44px;
+  padding: 0;
+}
+
+/* 2. Top session bar #rank · Priority chip + touch slider & preset chips */
+.ir-review-session-priority {
+  flex: 0 0 auto;
+  font-size: var(--font-ui-smaller);
+  font-variant-numeric: tabular-nums;
+  padding: 2px 8px;
+}
+
+.ir-review--mobile:not(.ir-review--keyboard-open):not(.ir-review--landscape) .ir-review-session-priority {
+  min-height: 40px;
+  padding: 4px 10px;
+}
+
+.ir-priority-slider-wrap {
+  width: 100%;
+  padding: 4px 0 2px;
+}
+
+.ir-priority-slider {
+  width: 100%;
+  min-height: 36px;
+  accent-color: var(--interactive-accent);
+  cursor: pointer;
+}
+
+.ir-priority-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 2px 0 6px;
+}
+
+.ir-priority-preset-chip {
+  flex: 1 1 auto;
+  min-height: 38px;
+  padding: 4px 10px;
+  font-size: var(--font-ui-smaller);
+  font-variant-numeric: tabular-nums;
+  border-radius: 999px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  color: var(--text-normal);
+}
+
+.ir-priority-preset-chip.is-active {
+  background: var(--interactive-accent);
+  border-color: var(--interactive-accent);
+  color: var(--text-on-accent);
+  font-weight: 600;
+}
+
+.is-mobile .ir-priority-preset-chip,
+[data-ir-pointer="coarse"] .ir-priority-preset-chip {
+  min-height: 44px;
+}
+
+/* 3. True overlay Source Context bottom sheet on mobile */
+.ir-review-context-col--sheet.ir-adaptive-sheet {
+  max-height: 72vh;
+  border-top: 1px solid var(--background-modifier-border);
+  border-bottom: none;
+  border-radius: var(--radius-l) var(--radius-l) 0 0;
+  box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.32);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.ir-review-context-col--sheet.ir-adaptive-sheet .ir-review-context-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* 4. One-tap Undo pill inside `.ir-review-flash` */
+.ir-review-flash {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ir-review-flash-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ir-review-flash-undo {
+  flex: 0 0 auto;
+  min-height: 34px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: var(--font-ui-smaller);
+  font-weight: 600;
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  border: none;
+}
+
+.ir-review--mobile .ir-review-flash-undo,
+[data-ir-pointer="coarse"] .ir-review-flash-undo {
+  min-height: 40px;
+  padding: 6px 14px;
+}
+
+/* 5. Grouped Mobile Action Sheet (2x2 primary thumb grid + Postpone pills + Danger) */
+.ir-mobile-action-backdrop {
+  position: fixed;
+  inset: 0;
+  background: var(--background-modifier-cover);
+  z-index: calc(var(--layer-modal) - 1);
+}
+
+.ir-mobile-action-sheet {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: var(--layer-modal);
+  background: var(--background-primary);
+  border-top: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-l) var(--radius-l) 0 0;
+  padding: 8px 12px calc(18px + env(safe-area-inset-bottom, 0px));
+  max-height: 80vh;
+  overflow-y: auto;
+  box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.3);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ir-mobile-action-sheet:not(.is-keyboard-open) {
+  padding-bottom: calc(4.25rem + env(safe-area-inset-bottom, 0px));
+}
+
+.ir-mobile-action-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.ir-mobile-action-title-col {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.ir-mobile-action-title {
+  font-weight: 600;
+  font-size: var(--font-ui-medium);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ir-mobile-action-subtitle {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.ir-mobile-action-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.ir-mobile-action-tile {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  min-height: 48px;
+  padding: 8px 12px;
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  text-align: left;
+  font-size: var(--font-ui-small);
+  font-weight: 500;
+}
+
+.ir-mobile-action-tile-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ir-mobile-action-pills-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ir-mobile-action-section-label {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  font-weight: 600;
+  padding: 0 2px;
+}
+
+.ir-mobile-action-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ir-mobile-action-pill {
+  flex: 1 1 3.2rem;
+  min-height: 44px;
+  padding: 6px 8px;
+  border-radius: 999px;
+  font-size: var(--font-ui-small);
+  font-variant-numeric: tabular-nums;
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.ir-mobile-action-list,
+.ir-mobile-action-danger {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ir-mobile-action-danger {
+  padding-top: 6px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.ir-mobile-action-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  width: 100%;
+  min-height: 46px;
+  padding: 8px 10px;
+  border-radius: var(--radius-m);
+  background: transparent;
+  border: 1px solid transparent;
+  text-align: left;
+  font-size: var(--font-ui-small);
+}
+
+.ir-mobile-action-row--danger {
+  color: var(--text-error, var(--color-red));
+}
+
+.ir-mobile-action-icon {
+  flex: 0 0 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* 6. Touch Move / Reparent banner & 44px "Move here" drop pills in Collection */
+.ir-tree-move-bar {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  border-radius: var(--radius-m);
+  background: color-mix(in srgb, var(--interactive-accent) 14%, var(--background-secondary));
+  border: 1px solid var(--interactive-accent);
+}
+
+.ir-tree-move-bar-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.ir-tree--mobile .ir-tree-move-here,
+[data-ir-pointer="coarse"] .ir-tree-move-here {
+  min-height: 40px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-weight: 600;
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  border: none;
+}

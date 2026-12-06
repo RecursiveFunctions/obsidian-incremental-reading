@@ -55,6 +55,10 @@ import {
 } from "./ir/viewport-tiers";
 import { applyKeyboardAwareBottomSheet } from "./ir/mobile-viewport";
 import {
+  openMobileActionSheet,
+  type MobileSheetActionItem,
+} from "./ui/mobile-action-sheet";
+import {
   attachLeafCapabilityController,
   type LeafCapabilityHandle,
 } from "./ui/leaf-capability";
@@ -1829,6 +1833,13 @@ export class IrTreeView extends ItemView {
     void this.render();
   }
 
+  private startTouchReparentMove(ids: string[]): void {
+    if (ids.length === 0 || !this.commitReparent) return;
+    this.displayMode = "sources";
+    this.moveSourceIds = ids.slice();
+    void this.render();
+  }
+
   /** Move-mode banner: what is in hand, and the two escape hatches. */
   private renderMoveBanner(parent: HTMLElement): void {
     const sources = this.moveSourceIds;
@@ -1839,14 +1850,14 @@ export class IrTreeView extends ItemView {
       cls: "ir-tree-move-bar-count",
       text:
         sources.length === 1
-          ? "Moving 1 element. Pick a destination row."
-          : `Moving ${sources.length} elements. Pick a destination row.`,
+          ? "Moving 1 element — tap Move here on a parent row"
+          : `Moving ${sources.length} elements — tap Move here on a parent row`,
     });
     const actions = bar.createDiv({ cls: "ir-tree-move-bar-actions" });
     actions
       .createEl("button", {
-        cls: "ir-tree-selection-bar-btn",
-        text: "Make root",
+        cls: "ir-tree-selection-bar-btn mod-cta",
+        text: "Drop at root",
       })
       .addEventListener("click", () => void this.dropMoveOnto(null));
     actions
@@ -2878,11 +2889,268 @@ export class IrTreeView extends ItemView {
     file: TFile | null,
     li: HTMLElement,
   ): void {
-    const menu = new Menu();
     const elId = node.id as ElementId;
-
     const openTarget =
       node.element.notePath ?? node.element.anchor?.sourcePath ?? null;
+
+    if (Platform.isMobile || this.capability.touchTargets) {
+      const primaryGrid: MobileSheetActionItem[] = [];
+      const listItems: MobileSheetActionItem[] = [];
+      const dangerItems: MobileSheetActionItem[] = [];
+      const postponePills: MobileSheetActionItem[] = [];
+
+      if (openTarget) {
+        primaryGrid.push({
+          label: node.element.notePath ? "Open note" : "Open source",
+          icon: "file-text",
+          run: () => void this.openNote(openTarget, node.element),
+        });
+      }
+      if (this.startBranchReview) {
+        primaryGrid.push({
+          label: "Review branch",
+          icon: "play-circle",
+          run: () => this.startBranchReview!(elId, false),
+        });
+      }
+      if (this.startNeuralReview) {
+        primaryGrid.push({
+          label: "Go neural",
+          icon: "network",
+          run: () => this.startNeuralReview!(elId),
+        });
+      }
+      if (this.commitReparent) {
+        primaryGrid.push({
+          label: "Move / Reparent",
+          icon: "move",
+          run: () => {
+            const ids = this.selectedIds.has(node.id)
+              ? Array.from(this.selectedIds)
+              : [node.id];
+            this.startTouchReparentMove(ids);
+          },
+        });
+      }
+
+      if (this.commitPostpone && !node.element.dismissed) {
+        for (const days of [1, 3, 7, 14, 30]) {
+          postponePills.push({
+            label: `+${days}d`,
+            run: async () => {
+              try {
+                await this.commitPostpone!(elId, file, days);
+              } catch (err) {
+                console.error("Incremental Reading: postpone failed", err);
+                new Notice("Incremental Reading: could not postpone.");
+              }
+              void this.render();
+            },
+          });
+        }
+      }
+
+      if (this.addToSession) {
+        listItems.push({
+          label: "Add to today's session",
+          icon: "plus-circle",
+          run: () => this.addToSession!([elId]),
+        });
+      }
+      if (this.startBranchReview) {
+        listItems.push({
+          label: "Review branch (all)",
+          icon: "layers",
+          run: () => this.startBranchReview!(elId, true),
+        });
+      }
+      if (this.commitJumpInterval) {
+        listItems.push({
+          label: "Jump interval…",
+          icon: "calendar-plus",
+          run: () => {
+            const { surface, close } = this.createAdaptiveSurface(li, "Jump interval");
+            const input = surface.createEl("input", {
+              type: "text",
+              placeholder: "Days (e.g. 14) or YYYY-MM-DD",
+            });
+            const row = surface.createDiv({ cls: "ir-bulk-preview-actions" });
+            const submit = async () => {
+              const ok = await this.commitJumpInterval!(elId, file, input.value);
+              if (ok) {
+                close();
+                void this.render();
+              }
+            };
+            row.createEl("button", { text: "Jump", cls: "mod-cta", type: "button" })
+              .addEventListener("click", () => void submit());
+            row.createEl("button", { text: "Cancel", type: "button" })
+              .addEventListener("click", close);
+            input.addEventListener("keydown", (ev) => {
+              if (ev.key === "Enter") { ev.preventDefault(); void submit(); }
+              else if (ev.key === "Escape") { ev.preventDefault(); close(); }
+            });
+            input.focus();
+          },
+        });
+      }
+      if (this.commitAdvance && !node.element.dismissed) {
+        listItems.push({
+          label: "Advance…",
+          icon: "fast-forward",
+          run: () => this.showAdvanceEditor(li, [elId]),
+        });
+      }
+      if (
+        this.commitPromote &&
+        node.element.type === "extract" &&
+        !node.element.notePath
+      ) {
+        listItems.push({
+          label: "Promote to standalone note",
+          icon: "file-plus",
+          run: async () => {
+            try {
+              await this.commitPromote!(elId, node.element);
+            } catch (err) {
+              console.error("Incremental Reading: promote failed", err);
+              new Notice("Incremental Reading: could not promote extract.");
+            }
+            void this.render();
+          },
+        });
+      }
+      const dupFn =
+        this.duplicateSibling ??
+        (node.element.type === "extract" ? this.forkExtract : undefined);
+      if (dupFn && (node.element.type === "extract" || node.element.type === "item")) {
+        listItems.push({
+          label:
+            node.element.type === "item"
+              ? "Duplicate item as sibling"
+              : "Fork extract",
+          icon: "git-branch",
+          run: async () => {
+            try {
+              await dupFn(elId);
+            } catch (err) {
+              console.error("Incremental Reading: sibling duplication failed", err);
+              new Notice("Incremental Reading: could not duplicate element.");
+            }
+            void this.render();
+          },
+        });
+      }
+      if (node.element.type === "item" && file) {
+        const body = this.itemBodies.get(node.id);
+        const groupCount = body ? listClozeGroups(body).length : -1;
+        if (groupCount !== 0) {
+          listItems.push({
+            label: groupCount === 1 ? "Edit cloze hint…" : "Edit cloze hints…",
+            icon: "pencil",
+            run: () => void this.beginHintEdit(li, node, file),
+          });
+        }
+      }
+      if (
+        this.commitReanchor &&
+        node.element.anchor &&
+        node.element.anchorState === "needs-reanchor"
+      ) {
+        listItems.push({
+          label: "Re-anchor to source",
+          icon: "anchor",
+          run: async () => {
+            try {
+              const ok = await this.commitReanchor!(elId, node.element);
+              new Notice(ok ? "Anchor repaired." : "Could not re-anchor: text not found in source.");
+            } catch (err) {
+              console.error("Incremental Reading: re-anchor failed", err);
+              new Notice("Incremental Reading: could not re-anchor.");
+            }
+            void this.render();
+          },
+        });
+      }
+
+      if (this.commitDismiss) {
+        const isDismissed = node.element.dismissed;
+        dangerItems.push({
+          label: isDismissed ? "Restore element" : "Dismiss element",
+          icon: isDismissed ? "rotate-ccw" : "eye-off",
+          danger: !isDismissed,
+          run: async () => {
+            try {
+              await this.commitDismiss!(elId, file, !isDismissed);
+            } catch (err) {
+              console.error("Incremental Reading: dismiss toggle failed", err);
+              new Notice("Incremental Reading: could not toggle dismiss.");
+            }
+            void this.render();
+          },
+        });
+      }
+      if (this.commitReset) {
+        dangerItems.push({
+          label: "Forget / Reset schedule",
+          icon: "rotate-ccw",
+          danger: true,
+          run: async () => {
+            try {
+              await this.commitReset!(elId, file);
+            } catch (err) {
+              console.error("Incremental Reading: reset failed", err);
+              new Notice("Incremental Reading: could not reset schedule.");
+            }
+            void this.render();
+          },
+        });
+      }
+      if (this.commitDelete) {
+        dangerItems.push({
+          label: "Delete element",
+          icon: "trash-2",
+          danger: true,
+          run: async () => {
+            const childCount = node.children.length;
+            const deleteLabel = this.rowLabel(node.element);
+            const okToDelete = await promptConfirm(this.app, {
+              title: `Delete "${deleteLabel}"?`,
+              body:
+                childCount > 0
+                  ? `Its ${childCount} child${
+                      childCount !== 1 ? "ren" : ""
+                    } will be reparented to its parent. The note behind this element is not trashed.`
+                  : "The note behind this element is not trashed.",
+            });
+            if (!okToDelete) return;
+            try {
+              await this.commitDelete!(elId, node.element.parentId);
+            } catch (err) {
+              console.error("Incremental Reading: delete failed", err);
+              new Notice("Incremental Reading: could not delete element.");
+            }
+            void this.render();
+          },
+        });
+      }
+
+      openMobileActionSheet({
+        title: this.rowLabel(node.element),
+        subtitle: `Priority ${formatPriority(node.element.priority)} · ${node.element.type}`,
+        primaryGrid,
+        pillRow:
+          postponePills.length > 0
+            ? { label: "Postpone", pills: postponePills }
+            : undefined,
+        listItems,
+        dangerItems,
+        renderIcon: setIcon,
+      });
+      return;
+    }
+
+    const menu = new Menu();
     if (openTarget) {
       const title = node.element.notePath ? "Open note" : "Open source note";
       menu.addItem((item) =>
@@ -3135,10 +3403,10 @@ export class IrTreeView extends ItemView {
             .setTitle("Move to\u2026")
             .setIcon("move")
             .onClick(() => {
-              this.moveSourceIds = this.selectedIds.has(node.id)
+              const ids = this.selectedIds.has(node.id)
                 ? Array.from(this.selectedIds)
                 : [node.id];
-              void this.render();
+              this.startTouchReparentMove(ids);
             }),
         );
       }
@@ -3221,6 +3489,7 @@ export class IrTreeView extends ItemView {
       elements: [...this.elementsById.values()],
       labelFor: (element) => this.rowLabel(element),
       restoreFocus: priWrap,
+      autoFocusInput: !Platform.isMobile && !this.capability.touchTargets,
       onCancel: close,
       onCommit: (preview) => {
         close();

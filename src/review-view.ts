@@ -270,6 +270,11 @@ import {
   type ConceptRegistryState,
 } from "./ir/concepts-references";
 import { renderElementTelemetryDrawer } from "./ui/telemetry-drawer";
+import {
+  openMobileActionSheet,
+  partitionOverflowActionsForSheet,
+  type MobileSheetActionItem,
+} from "./ui/mobile-action-sheet";
 
 export const IR_REVIEW_VIEW_TYPE = "ir-review-view";
 
@@ -477,6 +482,7 @@ export class IrReviewView extends ItemView {
   private sessionOpened = false;
   /** In-dock success line; survives the next renderCard until it fades. */
   private pendingFlash: string | null = null;
+  private pendingFlashUndo = false;
   private flashClearTimer: number | null = null;
   private async runAction<T>(action: () => Promise<T>): Promise<T | undefined> {
     return this.actionGate.run(async () => {
@@ -1117,6 +1123,8 @@ export class IrReviewView extends ItemView {
 
   private activePriorityBackdrop: HTMLElement | null = null;
   private prioritySheetViewportCleanup: (() => void) | null = null;
+  private activeSourceSheetBackdrop: HTMLElement | null = null;
+  private sourceSheetViewportCleanup: (() => void) | null = null;
 
   private closePrioritySheet(): void {
     this.prioritySheetViewportCleanup?.();
@@ -1125,8 +1133,16 @@ export class IrReviewView extends ItemView {
     this.activePriorityBackdrop = null;
   }
 
+  private closeSourceContextSheet(): void {
+    this.sourceSheetViewportCleanup?.();
+    this.sourceSheetViewportCleanup = null;
+    this.activeSourceSheetBackdrop?.remove();
+    this.activeSourceSheetBackdrop = null;
+  }
+
   async onClose(): Promise<void> {
     this.closePrioritySheet();
+    this.closeSourceContextSheet();
     this.reportSessionState();
     if (this.flashClearTimer != null) {
       window.clearTimeout(this.flashClearTimer);
@@ -2526,6 +2542,34 @@ export class IrReviewView extends ItemView {
     setIcon(btn, "more-horizontal");
     this.preventClickStealingFocus(btn);
     btn.addEventListener("click", (ev) => {
+      if (Platform.isMobile || this.capability.touchTargets) {
+        const sheetItems: MobileSheetActionItem[] = [];
+        if (this.openIrHub) {
+          sheetItems.push({
+            label: "Quick actions",
+            icon: "sparkles",
+            run: () => this.openIrHub?.(),
+          });
+        }
+        for (const item of items) {
+          sheetItems.push({
+            label: item.label,
+            disabled: item.disabled,
+            run: item.run,
+          });
+        }
+        const partitioned = partitionOverflowActionsForSheet(sheetItems, 4);
+        openMobileActionSheet({
+          title: "Review actions",
+          subtitle: this.current ? reviewHeadlineLabel(this.current.element, false) : undefined,
+          primaryGrid: partitioned.primaryGrid,
+          listItems: partitioned.listItems,
+          dangerItems: partitioned.dangerItems,
+          renderIcon: setIcon,
+          restoreFocus: btn,
+        });
+        return;
+      }
       const menu = new Menu();
       for (const item of items) {
         menu.addItem((mi) =>
@@ -2774,6 +2818,7 @@ export class IrReviewView extends ItemView {
       elements: [...this.elementsById.values()],
       labelFor: (element) => treeRowLabel(element, true),
       restoreFocus: trigger,
+      autoFocusInput: !Platform.isMobile && !this.capability.touchTargets,
       onCancel: closeSurface,
       onCommit: (preview) => {
         closeSurface();
@@ -3475,6 +3520,7 @@ export class IrReviewView extends ItemView {
 
     const cap = this.capability;
     const compactDock = shouldUseCompactReviewDock(cap.tier, Platform.isMobile);
+    this.closeSourceContextSheet();
     const columns = host.createDiv({
       cls: `ir-review-columns ir-review-columns--${cap.tier}`,
     });
@@ -3501,9 +3547,34 @@ export class IrReviewView extends ItemView {
         : this.desktopSourceExpanded;
 
     if (sourceCtx && sourceExpanded) {
-      const ctxCol = columns.createDiv({
-        cls: `ir-review-context-col ir-review-context-col--${cap.sourceLayout}`,
+      let ctxHostParent: HTMLElement = columns;
+      if (cap.sourceLayout === "sheet") {
+        const backdrop = this.contentEl.ownerDocument.body.createDiv({
+          cls: "ir-adaptive-sheet-backdrop ir-review-source-sheet-backdrop",
+        });
+        backdrop.addEventListener("click", (ev) => {
+          if (ev.target === backdrop) {
+            this.mobileSourceExpanded = false;
+            this.closeSourceContextSheet();
+            void this.renderCard();
+          }
+        });
+        this.activeSourceSheetBackdrop = backdrop;
+        ctxHostParent = backdrop;
+      }
+      const ctxCol = ctxHostParent.createDiv({
+        cls: `ir-review-context-col ir-review-context-col--${cap.sourceLayout}${cap.sourceLayout === "sheet" ? " ir-adaptive-sheet is-mobile" : ""}`,
       });
+      if (cap.sourceLayout === "sheet") {
+        this.sourceSheetViewportCleanup = applyKeyboardAwareBottomSheet(
+          ctxCol,
+          16,
+        );
+        ctxCol.createDiv({
+          cls: "ir-mobile-hub-handle",
+          attr: { "aria-hidden": "true" },
+        });
+      }
       if (cap.sourceLayout === "resizable-split") {
         this.applySavedContextColWidth(ctxCol);
       }
@@ -3529,13 +3600,44 @@ export class IrReviewView extends ItemView {
         const chevron = header.createSpan({
           cls: "ir-review-context-header-chevron",
         });
-        setIcon(chevron, cap.sourceLayout === "sheet" ? "chevron-up" : "panel-left-close");
+        setIcon(chevron, cap.sourceLayout === "sheet" ? "chevron-down" : "panel-left-close");
+        const dismissSourceSheet = () => {
+          if (cap.sourceLayout === "sheet") {
+            this.mobileSourceExpanded = false;
+            this.closeSourceContextSheet();
+          } else {
+            this.desktopSourceExpanded = false;
+          }
+          void this.renderCard();
+        };
         header.addEventListener("click", (ev) => {
           ev.preventDefault();
-          if (cap.sourceLayout === "sheet") this.mobileSourceExpanded = false;
-          else this.desktopSourceExpanded = false;
-          void this.renderCard();
+          dismissSourceSheet();
         });
+        if (cap.sourceLayout === "sheet") {
+          let touchStartY: number | null = null;
+          header.addEventListener(
+            "touchstart",
+            (ev: Event) => {
+              const te = ev as TouchEvent;
+              touchStartY = te.touches?.[0]?.clientY ?? null;
+            },
+            { passive: true },
+          );
+          header.addEventListener(
+            "touchend",
+            (ev: Event) => {
+              if (touchStartY === null) return;
+              const te = ev as TouchEvent;
+              const endY = te.changedTouches?.[0]?.clientY ?? touchStartY;
+              if (endY - touchStartY >= 40) {
+                dismissSourceSheet();
+              }
+              touchStartY = null;
+            },
+            { passive: true },
+          );
+        }
       }
       const ctxScroll = ctxCol.createDiv({ cls: "ir-review-context-scroll" });
       if (maskClozeChrome) {
@@ -3714,7 +3816,9 @@ export class IrReviewView extends ItemView {
     this.renderHubButton(controls);
 
     if (reading) {
-      this.renderPriorityRow(controls, slot);
+      if (!compactDock) {
+        this.renderPriorityRow(controls, slot);
+      }
       const bar = controls.createEl("div", {
         cls: compactDock
           ? "ir-review-buttons ir-review-buttons--reading-primary"
@@ -3820,7 +3924,9 @@ export class IrReviewView extends ItemView {
       return;
     }
 
-    this.renderPriorityRow(controls, slot);
+    if (!compactDock) {
+      this.renderPriorityRow(controls, slot);
+    }
     // What each grade would do, shown before the grade is given (see
     // grade-preview.ts). Empty when the element has no card yet.
     const sixPoint = this.settings.gradingScale === "sm20-6-point";
@@ -4320,6 +4426,39 @@ export class IrReviewView extends ItemView {
           }),
     );
     const cap = this.capability;
+    const compactDockForBar = shouldUseCompactReviewDock(
+      cap.tier,
+      Platform.isMobile,
+    );
+    if (
+      compactDockForBar &&
+      this.current &&
+      !this.sessionComplete
+    ) {
+      const slot = this.current;
+      const isUnrevealedCloze =
+        !this.isReading(slot) &&
+        this.isClozeLike(this.currentRaw) &&
+        !this.revealed;
+      if (!isUnrevealedCloze && (this.commitPriority || this.commitPriorityPreview)) {
+        const rank =
+          [...this.elementsById.values()]
+            .filter((e) => !e.dismissed)
+            .sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id))
+            .findIndex((element) => element.id === slot.id) + 1;
+        const priChip = row.createEl("button", {
+          cls: "ir-review-session-priority",
+          type: "button",
+          text: `#${Math.max(1, rank)} · P${Math.round(slot.element.priority)}`,
+          attr: {
+            "aria-label": `Priority ${formatPriority(slot.element.priority)} (tap to adjust)`,
+          },
+        });
+        priChip.addEventListener("click", () =>
+          this.openPriorityEditor(priChip, bar, slot),
+        );
+      }
+    }
     if (this.hasSourceContext && !this.sessionComplete) {
       const isOpen =
         cap.sourceLayout === "sheet"
@@ -4562,7 +4701,19 @@ export class IrReviewView extends ItemView {
     if (this.pendingFlash) {
       const done = scroll.createDiv({ cls: "ir-review-flash" });
       done.setAttr("role", "status");
-      done.setText(this.pendingFlash);
+      done.createSpan({ cls: "ir-review-flash-text", text: this.pendingFlash });
+      if (this.pendingFlashUndo && this.canUndo()) {
+        const undoBtn = done.createEl("button", {
+          cls: "ir-review-flash-undo",
+          type: "button",
+          text: "Undo",
+        });
+        undoBtn.addEventListener("click", () => {
+          this.pendingFlash = null;
+          this.pendingFlashUndo = false;
+          void this.tryUndoLast();
+        });
+      }
     }
     if (!this.neuralEndedEarly) {
       const n = this.queue.length;
@@ -5023,8 +5174,9 @@ export class IrReviewView extends ItemView {
    * One-line success feedback in the review dock. Notices are reserved
    * for failures the user has to act on.
    */
-  private flash(text: string): void {
+  private flash(text: string, opts?: { showUndo?: boolean }): void {
     this.pendingFlash = text;
+    this.pendingFlashUndo = Boolean(opts?.showUndo);
     this.paintFlash();
   }
 
@@ -5034,22 +5186,44 @@ export class IrReviewView extends ItemView {
     let el = dock.querySelector<HTMLElement>(".ir-review-flash");
     if (!el) {
       el = dock.createDiv({ cls: "ir-review-flash" });
-      // Announce confirmations that replace Notices, which the OS
-      // accessibility layer would otherwise never see.
       el.setAttr("role", "status");
       el.setAttr("aria-live", "polite");
       dock.prepend(el);
     }
-    el.setText(this.pendingFlash);
+    el.empty();
+    el.createSpan({ cls: "ir-review-flash-text", text: this.pendingFlash });
+    const showUndo = this.pendingFlashUndo && this.canUndo();
+    if (showUndo) {
+      const undoBtn = el.createEl("button", {
+        cls: "ir-review-flash-undo",
+        type: "button",
+        text: "Undo",
+      });
+      this.preventClickStealingFocus(undoBtn);
+      undoBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (this.flashClearTimer != null) {
+          window.clearTimeout(this.flashClearTimer);
+          this.flashClearTimer = null;
+        }
+        this.pendingFlash = null;
+        this.pendingFlashUndo = false;
+        el?.remove();
+        void this.tryUndoLast();
+      });
+    }
     el.removeClass("ir-review-flash--out");
     if (this.flashClearTimer != null) window.clearTimeout(this.flashClearTimer);
     const text = this.pendingFlash;
+    const durationMs = showUndo ? 4500 : 2500;
     this.flashClearTimer = window.setTimeout(() => {
       if (this.pendingFlash === text) {
         el?.addClass("ir-review-flash--out");
         this.pendingFlash = null;
+        this.pendingFlashUndo = false;
       }
-    }, 2500);
+    }, durationMs);
   }
 
   /**
@@ -7368,6 +7542,15 @@ export class IrReviewView extends ItemView {
       }, "grade");
     }
     await this.exciteIfNeural(slot.id);
+    if (
+      !this.pendingFlash &&
+      (Platform.isMobile || this.capability.touchTargets)
+    ) {
+      const gName = g.charAt(0).toUpperCase() + g.slice(1);
+      this.flash(`Graded ${gName} · ${this.remainingAfterCurrent()} left`, {
+        showUndo: true,
+      });
+    }
     this.onChange?.();
     await this.advance();
   }
@@ -7704,7 +7887,9 @@ export class IrReviewView extends ItemView {
     }
     this.skippedSlotIds.add(slot.id);
     this.rememberReversible("later", slot, prevElement);
-    this.flash(`Later today · ${this.remainingAfterCurrent()} left`);
+    this.flash(`Later today · ${this.remainingAfterCurrent()} left`, {
+      showUndo: true,
+    });
     this.onChange?.();
     await this.advance();
   }
@@ -7740,7 +7925,9 @@ export class IrReviewView extends ItemView {
     // Unconditional: on the last card `advance()` swaps in the session-complete
     // screen, which renders the pending flash itself, so the confirmation is
     // no longer swallowed when you dismiss the thing you were finishing on.
-    this.flash(`Dismissed · ${this.remainingAfterCurrent()} left`);
+    this.flash(`Dismissed · ${this.remainingAfterCurrent()} left`, {
+      showUndo: true,
+    });
     const spliced = spliceDismissedSlot(this.queue, this.index);
     this.queue = spliced.queue;
     this.index = spliced.nextIndex - 1;
