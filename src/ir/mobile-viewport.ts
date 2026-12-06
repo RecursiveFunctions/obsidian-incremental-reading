@@ -255,8 +255,12 @@ export function applyKeyboardAwareBottomSheet(
       readMobileViewportInsets(),
       topMarginPx,
     );
+    sheet.style.setProperty("position", "fixed");
+    sheet.style.setProperty("left", "0");
+    sheet.style.setProperty("right", "0");
     sheet.style.setProperty("bottom", `${bottomPx}px`);
     sheet.style.setProperty("max-height", `${maxHeightPx}px`);
+    sheet.toggleClass("is-keyboard-open", bottomPx >= 80);
   };
   const vv = window.visualViewport;
   if (vv) {

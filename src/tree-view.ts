@@ -53,6 +53,7 @@ import {
   resolveViewportCapability,
   type ViewportCapability,
 } from "./ir/viewport-tiers";
+import { applyKeyboardAwareBottomSheet } from "./ir/mobile-viewport";
 import {
   attachLeafCapabilityController,
   type LeafCapabilityHandle,
@@ -420,8 +421,11 @@ export class IrTreeView extends ItemView {
   }
 
   private activeSheetBackdrop: HTMLElement | null = null;
+  private sheetViewportCleanup: (() => void) | null = null;
 
   private closeActiveSheet(): void {
+    this.sheetViewportCleanup?.();
+    this.sheetViewportCleanup = null;
     this.activeSheetBackdrop?.remove();
     this.activeSheetBackdrop = null;
     this.contentEl.querySelector(".ir-adaptive-sheet-backdrop")?.remove();
@@ -1290,6 +1294,9 @@ export class IrTreeView extends ItemView {
     const backdrop = hostRoot.createDiv({ cls: "ir-adaptive-sheet-backdrop" });
     this.activeSheetBackdrop = backdrop;
     const sheet = backdrop.createDiv({ cls: "ir-adaptive-sheet" });
+    if (Platform.isMobile) {
+      this.sheetViewportCleanup = applyKeyboardAwareBottomSheet(sheet, 12);
+    }
     sheet.setAttr("role", "dialog");
     sheet.setAttr("aria-modal", "true");
     sheet.setAttr("aria-label", title);
@@ -3196,6 +3203,9 @@ export class IrTreeView extends ItemView {
         ? "ir-priority-surface ir-adaptive-sheet is-mobile"
         : "ir-priority-surface ir-adaptive-popover",
     });
+    if (Platform.isMobile) {
+      this.sheetViewportCleanup = applyKeyboardAwareBottomSheet(surface, 12);
+    }
     if (!Platform.isMobile) {
       const rect = priWrap.getBoundingClientRect();
       const parentRect = this.contentEl.getBoundingClientRect();

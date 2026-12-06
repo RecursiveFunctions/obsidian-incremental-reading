@@ -362,12 +362,41 @@ async function main() {
         await p.setViewportSize({ width: 360, height: 800 });
         await p.setContent(`<!doctype html><style>body{margin:0;font-family:sans-serif}*{box-sizing:border-box}button,input,select{padding:6px 10px}</style>
           <div class="ir-tree-view ir-tree--mobile" data-ir-tier="compact" data-ir-pointer="coarse" style="width:360px;">
+            <div class="ir-collection-header">
+              <h4>Collection</h4>
+              <div class="ir-collection-controls">
+                <div class="ir-collection-segments">
+                  <button class="ir-collection-segment is-active">Priority</button>
+                  <button class="ir-collection-segment">Sources</button>
+                </div>
+                <div class="ir-collection-actions">
+                  <button class="ir-collection-filter-button">Select</button>
+                  <button class="ir-collection-filter-button">Filters 2</button>
+                  <button class="ir-collection-icon-button">B</button>
+                  <button class="ir-collection-icon-button">⋯</button>
+                </div>
+              </div>
+            </div>
+            <div class="ir-collection-search">
+              <input type="search" class="ir-collection-search-input" placeholder="Search collection…"/>
+              <button class="ir-tree-selection-bar-btn">Review filtered</button>
+            </div>
             <div class="ir-telemetry-drawer ir-telemetry-drawer--inline">
               <div class="ir-telemetry-header"><span class="ir-telemetry-title">Concept groups</span><button class="ir-telemetry-close">Close</button></div>
               <div class="ir-bulk-range"><input placeholder="Name"/><input placeholder="Folder"/><input type="number" value="25"/></div>
             </div>
             <div class="ir-tree-row" style="display:flex;align-items:center;">
               <input type="checkbox" class="ir-tree-select-checkbox"/><span style="flex:1">Topic</span><button class="ir-tree-row-menu-btn">⋯</button>
+            </div>
+          </div>
+          <div class="ir-review-modal ir-review--mobile" data-ir-pointer="coarse" style="width:360px;">
+            <div class="ir-review-dock">
+              <div class="ir-jump-interval-bar">
+                <span class="ir-jump-interval-label">Jump interval:</span>
+                <input class="ir-jump-interval-input" type="text" placeholder="Days (e.g. 14) or YYYY-MM-DD"/>
+                <button class="mod-cta" type="button">Jump</button>
+                <button type="button">Cancel</button>
+              </div>
             </div>
           </div>
           <div class="ir-occlusion-editor ir-occlusion--mobile" data-ir-pointer="coarse" style="width:360px;">
@@ -380,24 +409,44 @@ async function main() {
         const phoneTouch = await p.evaluate(() => {
           const tree = document.querySelector(".ir-tree-view");
           const occ = document.querySelector(".ir-occlusion-editor");
+          const jumpBar = document.querySelector(".ir-jump-interval-bar");
+          const jumpInput = document.querySelector(".ir-jump-interval-input");
           const stageStyle = getComputedStyle(document.querySelector(".ir-occlusion-stage"));
           const inputs = Array.from(document.querySelectorAll(".ir-bulk-range input")).map((el) => el.getBoundingClientRect());
           const close = document.querySelector(".ir-telemetry-close").getBoundingClientRect();
           const chk = document.querySelector(".ir-tree-select-checkbox").getBoundingClientRect();
+          const iconBtn = document.querySelector(".ir-collection-icon-button").getBoundingClientRect();
+          const rowMenuBtn = document.querySelector(".ir-tree-row-menu-btn").getBoundingClientRect();
+          const selBarBtn = document.querySelector(".ir-tree-selection-bar-btn").getBoundingClientRect();
+          const searchInput = document.querySelector(".ir-collection-search-input");
           return {
             treeOverflow: tree.scrollWidth - tree.clientWidth,
             occOverflow: occ.scrollWidth - occ.clientWidth,
+            jumpOverflow: jumpBar.scrollWidth - jumpBar.clientWidth,
             minInputHeight: Math.min(...inputs.map((r) => r.height)),
             closeHeight: close.height,
             chkWidth: chk.width,
+            iconBtnSize: Math.min(iconBtn.width, iconBtn.height),
+            rowMenuHeight: rowMenuBtn.height,
+            selBarBtnHeight: selBarBtn.height,
+            searchFontPx: parseFloat(getComputedStyle(searchInput).fontSize),
+            jumpInputHeight: jumpInput.getBoundingClientRect().height,
+            jumpInputFontPx: parseFloat(getComputedStyle(jumpInput).fontSize),
             touchAction: stageStyle.touchAction,
           };
         });
         assert.ok(phoneTouch.treeOverflow <= 1, `[${engName}] 360px phone collection drawer overflow ${phoneTouch.treeOverflow}px`);
         assert.ok(phoneTouch.occOverflow <= 1, `[${engName}] 360px phone occlusion toolbar overflow ${phoneTouch.occOverflow}px`);
+        assert.ok(phoneTouch.jumpOverflow <= 1, `[${engName}] 360px phone jump-interval bar overflow ${phoneTouch.jumpOverflow}px`);
         assert.ok(Math.round(phoneTouch.minInputHeight) >= 44, `[${engName}] 360px drawer input height ${phoneTouch.minInputHeight}px < 44px`);
         assert.ok(Math.round(phoneTouch.closeHeight) >= 44, `[${engName}] 360px drawer close button height ${phoneTouch.closeHeight}px < 44px`);
         assert.ok(Math.round(phoneTouch.chkWidth) >= 22, `[${engName}] checkbox size ${phoneTouch.chkWidth}px < 22px`);
+        assert.ok(Math.round(phoneTouch.iconBtnSize) >= 44, `[${engName}] collection icon button ${phoneTouch.iconBtnSize}px < 44px`);
+        assert.ok(Math.round(phoneTouch.rowMenuHeight) >= 44, `[${engName}] tree row menu button ${phoneTouch.rowMenuHeight}px < 44px`);
+        assert.ok(Math.round(phoneTouch.selBarBtnHeight) >= 44, `[${engName}] tree selection bar button ${phoneTouch.selBarBtnHeight}px < 44px`);
+        assert.ok(phoneTouch.searchFontPx >= 16, `[${engName}] collection search font ${phoneTouch.searchFontPx}px < 16px (causes iOS zoom)`);
+        assert.ok(Math.round(phoneTouch.jumpInputHeight) >= 44, `[${engName}] jump interval input height ${phoneTouch.jumpInputHeight}px < 44px`);
+        assert.ok(phoneTouch.jumpInputFontPx >= 16, `[${engName}] jump interval input font ${phoneTouch.jumpInputFontPx}px < 16px`);
         assert.equal(phoneTouch.touchAction, "none", `[${engName}] occlusion stage must set touch-action: none`);
 
         // Dark-mode & light-mode WCAG contrast check for extract/cloze <mark> & spans

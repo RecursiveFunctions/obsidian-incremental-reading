@@ -216,6 +216,7 @@ import {
 } from "./ir/extract-spans";
 import type { IrHubEntry } from "./ir-actions-radial";
 import {
+  applyKeyboardAwareBottomSheet,
   keyboardCoverInsetPx,
   readEffectiveVisibleBottom,
   resetMobileKeyboardBaseline,
@@ -1115,8 +1116,11 @@ export class IrReviewView extends ItemView {
   }
 
   private activePriorityBackdrop: HTMLElement | null = null;
+  private prioritySheetViewportCleanup: (() => void) | null = null;
 
   private closePrioritySheet(): void {
+    this.prioritySheetViewportCleanup?.();
+    this.prioritySheetViewportCleanup = null;
     this.activePriorityBackdrop?.remove();
     this.activePriorityBackdrop = null;
   }
@@ -1339,7 +1343,9 @@ export class IrReviewView extends ItemView {
       editing: this.editing,
       inHintOrInlinePrompt: Boolean(
         isEditableActive &&
-          active?.closest(".ir-hint-bar, .ir-jump-bar, .ir-advance-bar"),
+          active?.closest(
+            ".ir-hint-bar, .ir-jump-interval-bar, .ir-jump-bar, .ir-advance-bar",
+          ),
       ),
       inPriorityInput: Boolean(
         isEditableActive && active?.closest(".ir-priority-row"),
@@ -2753,6 +2759,12 @@ export class IrReviewView extends ItemView {
         ? "ir-priority-surface ir-adaptive-sheet is-mobile"
         : "ir-priority-surface ir-adaptive-popover",
     });
+    if (Platform.isMobile) {
+      this.prioritySheetViewportCleanup = applyKeyboardAwareBottomSheet(
+        surface,
+        12,
+      );
+    }
     const closeSurface = () => {
       surface.remove();
       this.closePrioritySheet();
@@ -4067,23 +4079,27 @@ export class IrReviewView extends ItemView {
       type: "text",
       placeholder: "Days (e.g. 14) or YYYY-MM-DD",
     });
+    const closeBar = () => {
+      bar.remove();
+      this.syncMobileEditChrome();
+    };
     const submit = async () => {
       const ok = await this.commitJumpInterval!(slot.id, slot.file, input.value);
-      if (ok) bar.remove();
+      if (ok) closeBar();
     };
     bar
       .createEl("button", { text: "Jump", cls: "mod-cta", type: "button" })
       .addEventListener("click", () => void submit());
     bar
       .createEl("button", { text: "Cancel", type: "button" })
-      .addEventListener("click", () => bar.remove());
+      .addEventListener("click", () => closeBar());
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
         void submit();
       } else if (e.key === "Escape") {
         e.preventDefault();
-        bar.remove();
+        closeBar();
       }
     });
     input.focus();
@@ -4104,23 +4120,27 @@ export class IrReviewView extends ItemView {
       type: "text",
       placeholder: "0 / today, or N days",
     });
+    const closeBar = () => {
+      bar.remove();
+      this.syncMobileEditChrome();
+    };
     const submit = async () => {
       const ok = await this.commitAdvance!([slot.id], input.value);
-      if (ok) bar.remove();
+      if (ok) closeBar();
     };
     bar
       .createEl("button", { text: "Advance", cls: "mod-cta", type: "button" })
       .addEventListener("click", () => void submit());
     bar
       .createEl("button", { text: "Cancel", type: "button" })
-      .addEventListener("click", () => bar.remove());
+      .addEventListener("click", () => closeBar());
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
         void submit();
       } else if (e.key === "Escape") {
         e.preventDefault();
-        bar.remove();
+        closeBar();
       }
     });
     input.focus();

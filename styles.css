@@ -5018,3 +5018,117 @@ button.ir-concept-chip {
 .ir-mobile-note-sel-bar.is-hidden {
   display: none !important;
 }
+
+/* Inline Jump interval & Advance bars in `.ir-review-dock` */
+.ir-jump-interval-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+}
+
+.ir-jump-interval-label {
+  font-size: var(--font-ui-small);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.ir-jump-interval-input {
+  flex: 1 1 10rem;
+  min-width: 0;
+}
+
+.ir-review--mobile .ir-jump-interval-input,
+[data-ir-pointer="coarse"] .ir-jump-interval-input {
+  min-height: 44px;
+  font-size: 16px;
+}
+
+.ir-review--mobile .ir-jump-interval-bar button,
+[data-ir-pointer="coarse"] .ir-jump-interval-bar button {
+  min-height: 44px;
+  padding: 6px 14px;
+}
+
+/* Collection / Tree 360px portrait wrap & 44px touch / 16px anti-zoom rules */
+.ir-collection-controls {
+  flex-wrap: wrap;
+}
+
+.ir-collection-actions {
+  flex-wrap: wrap;
+}
+
+.ir-collection-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ir-collection-search-input {
+  flex: 1 1 11rem;
+  min-width: 0;
+}
+
+.ir-tree--mobile .ir-collection-segment,
+[data-ir-pointer="coarse"] .ir-collection-segment,
+.ir-tree--mobile .ir-collection-filter-button,
+[data-ir-pointer="coarse"] .ir-collection-filter-button,
+.ir-tree--mobile .ir-tree-selection-bar-btn,
+[data-ir-pointer="coarse"] .ir-tree-selection-bar-btn {
+  min-height: 44px;
+}
+
+.ir-tree--mobile .ir-collection-icon-button,
+[data-ir-pointer="coarse"] .ir-collection-icon-button,
+.ir-tree--mobile .ir-tree-row-menu-btn,
+[data-ir-pointer="coarse"] .ir-tree-row-menu-btn {
+  min-width: 44px;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ir-tree--mobile .ir-collection-search-input,
+[data-ir-pointer="coarse"] .ir-collection-search-input,
+.is-mobile .ir-priority-editor input,
+[data-ir-pointer="coarse"] .ir-priority-editor input,
+.is-mobile .ir-opt-actions input,
+.is-mobile .ir-opt-actions select,
+[data-ir-pointer="coarse"] .ir-opt-actions input,
+[data-ir-pointer="coarse"] .ir-opt-actions select,
+.is-mobile .ir-bulk-mark-view input,
+.is-mobile .ir-bulk-mark-view select,
+[data-ir-pointer="coarse"] .ir-bulk-mark-view input,
+[data-ir-pointer="coarse"] .ir-bulk-mark-view select {
+  min-height: 44px;
+  font-size: 16px;
+}
+
+/* Review top session bar touch targets on portrait phones (collapsing when keyboard opens) */
+.ir-review--mobile .ir-review-session-row {
+  flex-wrap: wrap;
+}
+
+.ir-review--mobile:not(.ir-review--keyboard-open):not(.ir-review--landscape) .ir-review-session-info,
+.ir-review--mobile:not(.ir-review--keyboard-open):not(.ir-review--landscape) .ir-review-session-source,
+.ir-review--mobile:not(.ir-review--keyboard-open):not(.ir-review--landscape) .ir-review-neural-due-chip {
+  min-height: 40px;
+  padding: 4px 10px;
+}
+
+/* Adaptive bottom sheets: clear Obsidian .mobile-navbar when keyboard is closed,
+ * and drop the extra bottom reserve once lifted above the open portrait keyboard. */
+.is-mobile .ir-adaptive-sheet:not(.is-keyboard-open),
+.ir-adaptive-sheet.is-mobile:not(.is-keyboard-open) {
+  padding-bottom: calc(var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)) + 4.25rem);
+}
+
+.ir-adaptive-sheet.is-keyboard-open {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
+}
