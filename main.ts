@@ -8807,6 +8807,10 @@ export default class IncrementalReadingPlugin extends Plugin {
         new Notice(formatHeldSelectionConflictNotice(res.heldSourcePath));
       } else if (res.reason === "duplicate") {
         new Notice("Incremental Reading: that item is already in the bundle.");
+      } else if (res.reason === "busy") {
+        new Notice(
+          "Incremental Reading: the bundle is being committed. Add items once it finishes.",
+        );
       } else if (res.reason === "full") {
         const mb = Math.round(CART_MAX_BYTES / (1024 * 1024));
         new Notice(
@@ -9598,6 +9602,14 @@ export default class IncrementalReadingPlugin extends Plugin {
             new Notice("Incremental Reading: could not crop that image.");
           }
         })();
+      },
+      onCancel: () => {
+        // Escape (or a zero-rect release) cancels only this crop. Stamp the
+        // timestamp the global Escape handler checks, exactly like the two
+        // PDF crop paths: without it the bubble-phase listener sees a stale
+        // timestamp and clears the whole bundle the user still wants.
+        this.lastRectCancelAt = Date.now();
+        this.noteRectCancel = null;
       },
     });
   }
