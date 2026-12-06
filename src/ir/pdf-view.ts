@@ -345,14 +345,54 @@ export function getPdfPageForPath(app: App, path: string): number | null {
  * `selection` is kept for callers (extract deep-links) but is not applied
  * as a `#selection=` fragment when the viewer is already open.
  */
+export interface ReviewPdfAutoOpenInput {
+  isMobile: boolean;
+  sourceLayout: "sheet" | "collapsible-rail" | "resizable-split";
+  hasPdfSource: boolean;
+  hasCardText: boolean;
+}
+
+export interface ReviewPdfAutoOpenPolicy {
+  shouldOpenPdf: boolean;
+  focusPdf: boolean;
+  keepReviewFocus: boolean;
+}
+
+/**
+ * Decide whether Review should auto-open/focus a source PDF when a card loads:
+ * - PDF extracts (`hasCardText === true`) on mobile or single-column `"sheet"`
+ *   layouts NEVER auto-open the PDF tab (which would switch full-screen away
+ *   from the extract text on mobile).
+ * - PDF extracts on desktop split layouts open/turn the PDF page in the
+ *   background (`focusPdf: false`) while keeping focus on the extract text.
+ * - Raw PDF topics (`hasCardText === false`) open and focus the PDF viewer.
+ */
+export function resolveReviewPdfAutoOpenPolicy(
+  input: ReviewPdfAutoOpenInput,
+): ReviewPdfAutoOpenPolicy {
+  if (!input.hasPdfSource) {
+    return { shouldOpenPdf: false, focusPdf: false, keepReviewFocus: true };
+  }
+  if (!input.hasCardText) {
+    return { shouldOpenPdf: true, focusPdf: true, keepReviewFocus: false };
+  }
+  if (input.isMobile || input.sourceLayout === "sheet") {
+    return { shouldOpenPdf: false, focusPdf: false, keepReviewFocus: true };
+  }
+  return { shouldOpenPdf: true, focusPdf: false, keepReviewFocus: true };
+}
+
 export async function openPdfAt(
   app: App,
   path: string,
   page: number,
   _selection?: [number, number, number, number],
+  opts?: { focus?: boolean },
 ): Promise<WorkspaceLeaf | null> {
   const file = app.vault.getAbstractFileByPath(path);
   if (!file || !("extension" in file)) return null;
+  const shouldFocus = opts?.focus !== false;
+  const priorActiveLeaf = app.workspace.activeLeaf;
   const leaves = app.workspace.getLeavesOfType(PDF_VIEW_TYPE);
   let leaf: WorkspaceLeaf | null = null;
   for (const l of leaves) {
@@ -390,13 +430,17 @@ export async function openPdfAt(
     }
   }
   if (leaf) {
-    // revealLeaf alone only scrolls a sidebar / switches a tab; the
-    // viewer still needs to be the *active* leaf for keyboard and
-    // selection focus, or "Focus PDF" visibly does nothing.
-    app.workspace.revealLeaf(leaf);
-    app.workspace.setActiveLeaf(leaf, { focus: true });
-    const container = pdfContainerEl(leaf.view);
-    container?.focus?.();
+    if (shouldFocus) {
+      // revealLeaf alone only scrolls a sidebar / switches a tab; the
+      // viewer still needs to be the *active* leaf for keyboard and
+      // selection focus, or "Focus PDF" visibly does nothing.
+      app.workspace.revealLeaf(leaf);
+      app.workspace.setActiveLeaf(leaf, { focus: true });
+      const container = pdfContainerEl(leaf.view);
+      container?.focus?.();
+    } else if (priorActiveLeaf && app.workspace.activeLeaf !== priorActiveLeaf) {
+      app.workspace.setActiveLeaf(priorActiveLeaf, { focus: true });
+    }
   }
   return leaf;
 }

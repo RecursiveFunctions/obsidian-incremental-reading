@@ -5454,3 +5454,24 @@ button.ir-concept-chip {
   color: var(--text-on-accent);
   border: none;
 }
+
+/* On-demand "Open PDF · page N" pill on PDF-sourced review cards */
+.ir-review-pdf-jump-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: var(--font-ui-smaller);
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  color: var(--text-muted);
+}
+
+.ir-review--mobile .ir-review-pdf-jump-btn,
+[data-ir-pointer="coarse"] .ir-review-pdf-jump-btn {
+  min-height: 40px;
+  padding: 6px 12px;
+  font-size: var(--font-ui-small);
+}

@@ -242,7 +242,11 @@ import {
   type MediaSelector as MediaAnchorSelector,
 } from "./ir/media";
 import { DropWhileBusyGate } from "./ir/action-gate";
-import { getPdfPageForPath, openPdfAt } from "./ir/pdf-view";
+import {
+  getPdfPageForPath,
+  openPdfAt,
+  resolveReviewPdfAutoOpenPolicy,
+} from "./ir/pdf-view";
 import {
   isTabletViewport,
   resolveViewportCapability,
@@ -3288,10 +3292,19 @@ export class IrReviewView extends ItemView {
     this.pendingPdfOpen = false;
     const path = this.pdfSourcePath(slot);
     if (!path) return;
+    const policy = resolveReviewPdfAutoOpenPolicy({
+      isMobile: Platform.isMobile,
+      sourceLayout: this.capability.sourceLayout,
+      hasPdfSource: true,
+      hasCardText: Boolean(this.currentRaw.trim()),
+    });
+    if (!policy.shouldOpenPdf) return;
     const pdf = slot.element.anchor?.pdf;
     const bm = getBookmark(this.bookmarks, slot.id);
     const page = pdf?.page ?? bm?.page ?? 1;
-    await openPdfAt(this.app, path, page, pdf?.selection);
+    await openPdfAt(this.app, path, page, pdf?.selection, {
+      focus: policy.focusPdf,
+    });
   }
 
   private async persistBookmarks(): Promise<void> {
@@ -3778,6 +3791,27 @@ export class IrReviewView extends ItemView {
         });
       }
 
+      const pdfSrcPath = !maskClozeChrome ? this.pdfSourcePath(slot) : null;
+      if (pdfSrcPath && !(this.editing && this.canEdit())) {
+        const pdfAnchor = slot.element.anchor?.pdf;
+        const pdfBm = getBookmark(this.bookmarks, slot.id);
+        const pdfPage = pdfAnchor?.page ?? pdfBm?.page ?? 1;
+        const locRow = scroll.createDiv({ cls: "ir-review-locator" });
+        const openPdfBtn = locRow.createEl("button", {
+          type: "button",
+          cls: "ir-review-pdf-jump-btn",
+          text: `Open PDF · page ${pdfPage}`,
+          attr: {
+            "aria-label": `Open source PDF at page ${pdfPage}`,
+          },
+        });
+        openPdfBtn.addEventListener("click", () => {
+          void openPdfAt(this.app, pdfSrcPath, pdfPage, pdfAnchor?.selection, {
+            focus: true,
+          });
+        });
+      }
+
       const slotMedia = this.mediaSelectorForSlot(slot);
       if (slotMedia && !(this.editing && this.canEdit())) {
         this.renderMediaSurface(scroll, slot, slotMedia, reading);
@@ -3898,10 +3932,12 @@ export class IrReviewView extends ItemView {
         this.renderOverflowButton(bar, this.desktopScheduleOverflowItems());
       }
       this.restoreBookmark(slot);
+      const keepCardFocus =
+        Boolean(this.currentRaw.trim()) || !this.pdfSourcePath(slot);
       void this.maybeOpenPdfSource(slot).then(() => {
-        if (!this.pdfSourcePath(slot)) this.ensureFocus();
+        if (keepCardFocus) this.ensureFocus();
       });
-      if (!this.pdfSourcePath(slot)) this.ensureFocus();
+      if (keepCardFocus) this.ensureFocus();
       return;
     }
 
