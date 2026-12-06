@@ -66,7 +66,7 @@ export function lastDueChangeKind(
 ): Map<string, IrEvent["kind"]> {
   const last = new Map<
     string,
-    { lamport: number; ts: number; kind: IrEvent["kind"] }
+    { lamport: number; id: string; kind: IrEvent["kind"] }
   >();
   for (const ev of events) {
     if (!DUE_CHANGE_KINDS.has(ev.kind)) continue;
@@ -81,11 +81,11 @@ export function lastDueChangeKind(
     if (
       !prev ||
       ev.lamport > prev.lamport ||
-      (ev.lamport === prev.lamport && ev.ts >= prev.ts)
+      (ev.lamport === prev.lamport && ev.id >= prev.id)
     ) {
       last.set(ev.target, {
         lamport: ev.lamport,
-        ts: ev.ts,
+        id: ev.id,
         kind: ev.kind,
       });
     }

@@ -11,6 +11,11 @@ export interface BuildRecordedNoteOptions {
    * carries — e.g. the ledger checkpoint's covered map (#133).
    */
   coveredEventIds?: { has(id: string): boolean };
+  /**
+   * Element-id lookup covering elements that existed in compacted history even
+   * after deletion, preventing recreated notes from reusing archived ElementIds.
+   */
+  coveredElementIds?: { has(id: string): boolean };
   allocElementId?: () => ElementId;
   allocEventId?: () => EventId;
 }
@@ -63,6 +68,7 @@ export function buildRecordedNoteEvents(
   const idTakenInLive = liveList.some((el) => el.id === element.id);
   const idTakenInHistory =
     (opts.coveredEventIds?.has(ev.id) ?? false) ||
+    (opts.coveredElementIds?.has(element.id) ?? false) ||
     history.some((h) => h.target === element.id || h.id === ev.id);
 
   let targetId = element.id;

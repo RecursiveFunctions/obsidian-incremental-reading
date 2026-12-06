@@ -8,7 +8,10 @@
 
 import {
   clampPriority,
+  compareCodeUnit,
+  compareEventOrder,
   isReviewEvent,
+  validElement,
   type IrElement,
   type IrEvent,
   type SourceTombstone,
@@ -62,6 +65,7 @@ export interface DueChangeRecord {
   kind: IrEvent["kind"];
   lamport: number;
   ts: number;
+  eventId?: EventId;
 }
 
 /**
@@ -85,6 +89,8 @@ export interface FoldIntermediate {
   dueChange: Map<ElementId, DueChangeRecord>;
   /** Timestamps of all `element-created` events (for 7-day inflow across compaction). */
   createdTimestamps: number[];
+  /** Every ElementId ever created in the stream (retained across element-deleted). */
+  seenElementIds: Set<ElementId>;
 }
 
 const DUE_CHANGE_KINDS = new Set<IrEvent["kind"]>([
@@ -103,6 +109,7 @@ export function emptyFoldIntermediate(): FoldIntermediate {
     undone: new Set(),
     dueChange: new Map(),
     createdTimestamps: [],
+    seenElementIds: new Set(),
   };
 }
 
@@ -131,11 +138,8 @@ export function foldFrom(
     if (targetId) base.undone.add(targetId);
   }
 
-  // Sort events by lamport, then by event id for deterministic ordering
-  const sortedEvents = batch.sort((a, b) => {
-    if (a.lamport !== b.lamport) return a.lamport - b.lamport;
-    return a.id.localeCompare(b.id);
-  });
+  // Sort events by lamport, then by UTF-16 code-unit event id for locale-free determinism
+  const sortedEvents = batch.sort(compareEventOrder);
 
   for (const event of sortedEvents) {
     if (
@@ -148,24 +152,31 @@ export function foldFrom(
       !(event.kind === "mercy-postponed" && (event.payload.operation === "manual-reschedule" || event.payload.operation === "forget-reset"))
     ) {
       const prev = base.dueChange.get(event.target);
-      if (!prev ||
-          event.lamport > prev.lamport ||
-          (event.lamport === prev.lamport && event.ts >= prev.ts)) {
+      if (
+        !prev ||
+        event.lamport > prev.lamport ||
+        (event.lamport === prev.lamport && compareCodeUnit(event.id, prev.eventId ?? "") >= 0)
+      ) {
         base.dueChange.set(event.target, {
           kind: event.kind,
           lamport: event.lamport,
           ts: event.ts,
+          eventId: event.id,
         });
       }
     }
     if (event.kind === "grade-undone") continue;
     if (base.undone.has(event.id)) continue;
     const target = event.target;
+    if (event.kind !== "source-tombstoned" && event.kind !== "source-restored") {
+      base.seenElementIds.add(target);
+    }
     const element = base.elements.get(target);
 
     switch (event.kind) {
       case "element-created": {
         const payloadElement = event.payload.element as IrElement;
+        base.seenElementIds.add(target);
         base.elements.set(target, cloneElement(payloadElement));
         if (Number.isFinite(event.ts)) base.createdTimestamps.push(event.ts);
         const placement = event.payload.placement as PriorityPlacement | undefined;
@@ -287,6 +298,13 @@ export function foldFrom(
         if (element) {
           element.anchor = event.payload.anchor as Anchor;
           element.anchorState = "ok";
+        }
+        break;
+      }
+
+      case "anchor-needs-reanchor": {
+        if (element && element.anchorState !== "detached") {
+          element.anchorState = "needs-reanchor";
         }
         break;
       }
@@ -444,22 +462,24 @@ export interface SerializedFoldIntermediate {
   undone: EventId[];
   dueChange: Array<{ id: ElementId } & DueChangeRecord>;
   createdTimestamps: number[];
+  seenElementIds?: ElementId[];
 }
 
 export function serializeFoldIntermediate(base: FoldIntermediate): SerializedFoldIntermediate {
   return {
     elements: [...base.elements.values()]
-      .sort((a, b) => a.id.localeCompare(b.id))
+      .sort((a, b) => compareCodeUnit(a.id, b.id))
       .map((element) => ({ ...element })),
     tombstones: [...base.tombstones.values()]
-      .sort((a, b) => a.path.localeCompare(b.path))
+      .sort((a, b) => compareCodeUnit(a.path, b.path))
       .map((tombstone) => ({ ...tombstone })),
     placements: base.placements.map(({ target, placement }) => ({ target, placement })),
-    undone: [...base.undone].sort(),
+    undone: [...base.undone].sort(compareCodeUnit),
     dueChange: [...base.dueChange.entries()]
       .map(([id, record]) => ({ id, ...record }))
-      .sort((a, b) => a.id.localeCompare(b.id)),
+      .sort((a, b) => compareCodeUnit(a.id, b.id)),
     createdTimestamps: [...base.createdTimestamps].sort((a, b) => a - b),
+    seenElementIds: [...base.seenElementIds].sort(compareCodeUnit),
   };
 }
 
@@ -473,10 +493,17 @@ export function deserializeFoldIntermediate(raw: unknown): FoldIntermediate {
   }
   const base = emptyFoldIntermediate();
   for (const element of value.elements) {
-    if (!element || typeof element.id !== "string") {
+    if (!validElement(element)) {
       throw new Error("IrLedger: invalid checkpoint element");
     }
     base.elements.set(element.id, { ...element });
+    base.seenElementIds.add(element.id);
+  }
+  if (Array.isArray(value.seenElementIds)) {
+    for (const id of value.seenElementIds) {
+      if (typeof id !== "string") throw new Error("IrLedger: invalid checkpoint seen element id");
+      base.seenElementIds.add(id);
+    }
   }
   for (const tombstone of value.tombstones) {
     if (!tombstone || typeof tombstone.path !== "string") {
@@ -502,6 +529,7 @@ export function deserializeFoldIntermediate(raw: unknown): FoldIntermediate {
       kind: record.kind,
       lamport: record.lamport,
       ts: record.ts,
+      ...(typeof record.eventId === "string" ? { eventId: record.eventId } : {}),
     });
   }
   for (const ts of value.createdTimestamps) {
@@ -539,8 +567,10 @@ export function compact(
   const maxAgeDays = policy?.maxAgeDays ?? 7;
   const dayMs = 86400000;
 
-  // Sort by lamport descending to get newest events first
-  const sortedShard = [...shard].sort((a, b) => b.lamport - a.lamport);
+  // Sort by lamport descending (and code-unit id descending) to get newest events first
+  const sortedShard = [...shard].sort(
+    (a, b) => b.lamport - a.lamport || compareCodeUnit(b.id, a.id),
+  );
 
   // Keep newest maxEvents events that are not older than maxAgeDays
   const keep: IrEvent[] = [];

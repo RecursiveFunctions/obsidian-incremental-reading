@@ -10,7 +10,7 @@
 
 import type { ElementId, EventId } from "../ids";
 import { undoneEventIds, type LogState } from "../log";
-import type { IrEvent } from "../model";
+import { compareEventOrder, type IrEvent } from "../model";
 import { formatLocalDateMs } from "../stats";
 
 export interface Review {
@@ -85,10 +85,7 @@ export function extractRevlog(events: IrEvent[], state: LogState): Revlog {
 
   // Same total order as the fold, so replayed sequences match what the
   // scheduler actually experienced.
-  const sorted = [...events].sort((a, b) => {
-    if (a.lamport !== b.lamport) return a.lamport - b.lamport;
-    return a.id.localeCompare(b.id);
-  });
+  const sorted = [...events].sort(compareEventOrder);
 
   const seen = new Set<EventId>();
   const byCard = new Map<ElementId, Review[]>();

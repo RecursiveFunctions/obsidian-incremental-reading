@@ -26,12 +26,20 @@ import { htmlToMarkdown, stripRemoteMarkdownImages } from "./html-to-markdown";
 import { extractTypedClozes, hasTypedCloze } from "./interactive-items";
 import {
   clampPriority,
+  compareEventOrder,
   newElement,
   type IrElement,
   type IrEvent,
   type IrType,
+  type StoredCard,
 } from "./model";
-import { createEmptySm20Matrix, encodeSm20Alg17DatFiles, type Sm20Matrix } from "./sm20-matrix";
+import { REPETITION_HISTORY_RECORD_SIZE } from "../sm18-format-read";
+import {
+  createEmptySm20Matrix,
+  encodeSm20Alg17DatFiles,
+  gradeToSmGrade,
+  type Sm20Matrix,
+} from "./sm20-matrix";
 import { formatLocalDateMs } from "./stats";
 import { storedDifficultyTo01 } from "./sm20-scheduler";
 
@@ -233,6 +241,9 @@ function scanSuperMemoXmlElements(xml: string): ParsedXmlNode[] {
   const closeTag = "</SuperMemoElement>";
   const roots: ParsedXmlNode[] = [];
   const stack: Array<{ startInner: number; childRanges: Array<[number, number]>; children: ParsedXmlNode[] }> = [];
+  let createdNodes = 0;
+  let overflowDepth = 0;
+  let overflowStartOuter = -1;
 
   let pos = 0;
   while (pos < xml.length) {
@@ -241,11 +252,32 @@ function scanSuperMemoXmlElements(xml: string): ParsedXmlNode[] {
     if (nextOpen === -1 && nextClose === -1) break;
 
     if (nextOpen !== -1 && (nextClose === -1 || nextOpen < nextClose)) {
+      if (overflowDepth > 0) {
+        overflowDepth += 1;
+        pos = nextOpen + openTag.length;
+        continue;
+      }
+      if (stack.length >= MAX_XML_NESTING_DEPTH || createdNodes >= MAX_EXCHANGE_ELEMENTS) {
+        overflowDepth = 1;
+        overflowStartOuter = nextOpen;
+        pos = nextOpen + openTag.length;
+        continue;
+      }
+      createdNodes += 1;
       stack.push({ startInner: nextOpen + openTag.length, childRanges: [], children: [] });
       pos = nextOpen + openTag.length;
     } else {
-      const top = stack.pop();
       const endOuter = nextClose + closeTag.length;
+      if (overflowDepth > 0) {
+        overflowDepth -= 1;
+        if (overflowDepth === 0 && stack.length > 0 && overflowStartOuter >= 0) {
+          stack[stack.length - 1]!.childRanges.push([overflowStartOuter, endOuter]);
+          overflowStartOuter = -1;
+        }
+        pos = endOuter;
+        continue;
+      }
+      const top = stack.pop();
       if (top) {
         let headerXml = "";
         let cursor = top.startInner;
@@ -409,10 +441,36 @@ export function parseSuperMemoXmlCollection(
   };
 }
 
+function activeGradedEventsByElement(
+  reviewEvents: readonly IrEvent[] | undefined,
+): Map<string, IrEvent[]> {
+  const byTarget = new Map<string, IrEvent[]>();
+  if (!reviewEvents || reviewEvents.length === 0) return byTarget;
+  const undone = new Set<string>();
+  for (const ev of reviewEvents) {
+    if (ev.kind === "grade-undone" && typeof ev.payload.eventId === "string") {
+      undone.add(ev.payload.eventId);
+    }
+  }
+  const sorted = [...reviewEvents].sort(compareEventOrder);
+  for (const ev of sorted) {
+    if (ev.kind === "card-reset") {
+      byTarget.delete(ev.target);
+      continue;
+    }
+    if (ev.kind !== "graded" || undone.has(ev.id)) continue;
+    const arr = byTarget.get(ev.target) ?? [];
+    arr.push(ev);
+    byTarget.set(ev.target, arr);
+  }
+  return byTarget;
+}
+
 export function exportSuperMemoXmlCollection(
   elements: Iterable<IrElement>,
   concepts: readonly ConceptGroup[] = [],
   nowMs = Date.now(),
+  reviewEvents?: readonly IrEvent[],
 ): string {
   const list = Array.from(elements).filter((e) => !e.dismissed);
   const byParent = new Map<string | null, IrElement[]>();
@@ -424,6 +482,7 @@ export function exportSuperMemoXmlCollection(
     byParent.set(pKey, arr);
   }
   const conceptNameById = new Map(concepts.map((c) => [c.id, c.name]));
+  const gradesByElement = activeGradedEventsByElement(reviewEvents);
 
   let nextSmId = 1;
   const renderNode = (el: IrElement, indent: string): string => {
@@ -471,6 +530,24 @@ export function exportSuperMemoXmlCollection(
       `${indent}    <AFactor>${aFactor.toFixed(3)}</AFactor>`,
       `${indent}    <Priority>${el.priority.toFixed(2)}</Priority>`,
       `${indent}    <LastRepetition>${lastDateStr}</LastRepetition>`,
+      ...((gradesByElement.get(el.id) ?? []).length > 0
+        ? [
+            `${indent}    <RepHist>${(gradesByElement.get(el.id) ?? [])
+              .map((ev, rIdx) => {
+                const card = ev.payload.card as StoredCard | undefined;
+                const smG =
+                  typeof ev.payload.smGrade === "number"
+                    ? Math.round(ev.payload.smGrade)
+                    : gradeToSmGrade(typeof ev.payload.grade === "number" ? ev.payload.grade : 3);
+                const rDate = formatLocalDateMs(ev.ts);
+                const rIvl = Math.max(0, Math.round(card?.scheduledDays ?? 1));
+                const rLapses = Math.max(0, Math.round(card?.lapses ?? 0));
+                return `Rep=${rIdx + 1} Lapses=${rLapses} Date=${rDate} Grade=${smG} Int=${rIvl}`;
+              })
+              .map(xmlEscape)
+              .join("; ")}</RepHist>`,
+          ]
+        : []),
       `${indent}  </LearningData>`,
     ];
 
@@ -600,12 +677,45 @@ export function exportSm20BinaryPackage(input: {
   elements: Iterable<IrElement>;
   concepts?: readonly ConceptGroup[];
   matrix?: Sm20Matrix;
+  reviewEvents?: readonly IrEvent[];
   nowMs?: number;
 }): Map<string, Uint8Array> {
   const nowMs = input.nowMs ?? Date.now();
   const active = Array.from(input.elements);
   const smIdByElementId = new Map<string, number>();
   active.forEach((el, idx) => smIdByElementId.set(el.id, idx + 1));
+
+  // Build packed 39-byte RepetitionHistory.dat records from review-history events
+  const gradesByElement = activeGradedEventsByElement(input.reviewEvents);
+  const allGradeEvents: Array<{ smId: number; repNo: number; ev: IrEvent }> = [];
+  for (const [elId, evs] of gradesByElement.entries()) {
+    const smId = smIdByElementId.get(elId);
+    if (!smId) continue;
+    evs.forEach((ev, idx) => allGradeEvents.push({ smId, repNo: idx + 1, ev }));
+  }
+  allGradeEvents.sort((a, b) => compareEventOrder(a.ev, b.ev));
+  const repHistBytes = new Uint8Array(allGradeEvents.length * REPETITION_HISTORY_RECORD_SIZE);
+  const repHistView = new DataView(repHistBytes.buffer);
+  const lastRepRowBySmId = new Map<number, number>();
+  for (let rowIdx = 0; rowIdx < allGradeEvents.length; rowIdx += 1) {
+    const { smId, repNo, ev } = allGradeEvents[rowIdx]!;
+    const rowNumber1Based = rowIdx + 1;
+    const prevRow = lastRepRowBySmId.get(smId) ?? 0;
+    lastRepRowBySmId.set(smId, rowNumber1Based);
+    const card = ev.payload.card as StoredCard | undefined;
+    const smG =
+      typeof ev.payload.smGrade === "number"
+        ? clamp(Math.round(ev.payload.smGrade), 0, 5)
+        : gradeToSmGrade(typeof ev.payload.grade === "number" ? ev.payload.grade : 3);
+    const base = rowIdx * REPETITION_HISTORY_RECORD_SIZE;
+    repHistView.setUint32(base + 0x00, smId, true);
+    repHistView.setUint16(base + 0x04, clamp(repNo, 0, 0xffff), true);
+    repHistView.setUint16(base + 0x06, clamp(Math.round(card?.lapses ?? 0), 0, 0xffff), true);
+    repHistView.setUint16(base + 0x08, clamp(Math.round(card?.scheduledDays ?? 1), 0, 0xffff), true);
+    repHistView.setFloat64(base + 0x0a, epochMsToDelphiDate(ev.ts), true);
+    repHistView.setInt8(base + 0x18, smG);
+    repHistView.setUint32(base + 0x22, prevRow, true);
+  }
 
   const concepts = input.concepts ?? [];
   const conceptMemberById = new Map<string, number>();
@@ -651,7 +761,7 @@ export function exportSm20BinaryPackage(input: {
       last_repetition_date: epochMsToDelphiDate(lastMs),
       a_factor: { hex: numberToReal48Hex(aFactor) },
       u_factor: { hex: numberToReal48Hex(1.5) },
-      last_repetition_row: 0,
+      last_repetition_row: lastRepRowBySmId.get(i + 1) ?? 0,
       reference_registry_member: 0,
       forgetting_index: 10,
       total_postpone_count: 0,
@@ -693,6 +803,9 @@ export function exportSm20BinaryPackage(input: {
   const files = new Map<string, Uint8Array>();
   files.set("info/ElementInfo.dat", writeElementInfo(emptyHeader, elementInfoRecords));
   files.set("info/contents.dat", writeContents(emptyHeader, contentsRecords));
+  if (repHistBytes.byteLength > 0) {
+    files.set("info/RepetitionHistory.dat", repHistBytes);
+  }
   files.set(
     "info/priority.sub",
     writeSub(

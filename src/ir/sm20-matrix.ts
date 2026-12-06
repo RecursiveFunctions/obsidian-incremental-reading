@@ -1,7 +1,7 @@
 import type { Grade } from "../fsrs";
 import { rationalSaturationZeroGuarded, roundHalfToEven } from "../sm18-ir-mechanics";
 import type { ElementId } from "./ids";
-import type { IrElement, IrEvent, StoredCard } from "./model";
+import { compareCodeUnit, type IrElement, type IrEvent, type StoredCard } from "./model";
 import {
   DEFAULT_SM20_ARENA_WEIGHTS,
   computeInitialSincPrior,
@@ -1172,7 +1172,7 @@ export function foldSm20MatrixFromEvents(
     }
   }
 
-  const sorted = [...events].sort((a, b) => a.lamport - b.lamport || a.id.localeCompare(b.id));
+  const sorted = [...events].sort((a, b) => a.lamport - b.lamport || compareCodeUnit(a.id, b.id));
   const cardState = new Map<string, StoredCard>();
   const hasCursor = Boolean(
     opts?.afterEventId && sorted.some((e) => e.id === opts.afterEventId),
@@ -1258,7 +1258,7 @@ export function replaySm20CardsFromEvents(
     }
   }
 
-  const sorted = [...events].sort((a, b) => a.lamport - b.lamport || a.id.localeCompare(b.id));
+  const sorted = [...events].sort((a, b) => a.lamport - b.lamport || compareCodeUnit(a.id, b.id));
   const simCards = new Map<string, StoredCard | undefined>();
 
   for (const ev of sorted) {
@@ -1273,6 +1273,14 @@ export function replaySm20CardsFromEvents(
       simCards.set(ev.target, undefined);
     } else if (ev.kind === "graded") {
       const prev = simCards.get(ev.target);
+      const actualCard = ev.payload.card as StoredCard | undefined;
+      if (ev.payload.overridden === true && actualCard) {
+        simCards.set(ev.target, {
+          ...actualCard,
+          lastReview: actualCard.lastReview ?? ev.ts,
+        });
+        continue;
+      }
       const rawSm = ev.payload.smGrade;
       const smGrade = (
         typeof rawSm === "number" && Number.isFinite(rawSm)
@@ -1289,7 +1297,6 @@ export function replaySm20CardsFromEvents(
         dispersionSeed: null,
       });
       // Preserve actual historical scheduledDays/lastReview so subsequent elapsed_days stay exact
-      const actualCard = ev.payload.card as StoredCard | undefined;
       simCards.set(ev.target, {
         ...replayed,
         ...(actualCard?.due !== undefined ? { due: actualCard.due } : {}),

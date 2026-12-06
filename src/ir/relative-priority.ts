@@ -1,5 +1,5 @@
 import type { ElementId } from "./ids";
-import { clampPriority, type IrElement } from "./model";
+import { clampPriority, compareCodeUnit, type IrElement } from "./model";
 
 export interface PriorityPlacement {
   requestedPriority: number;
@@ -36,7 +36,7 @@ export function collectionSortOrder(elements: Iterable<IrElement>): ElementId[] 
     .sort((a, b) =>
       a.priority - b.priority ||
       b.created - a.created ||
-      a.id.localeCompare(b.id),
+      compareCodeUnit(a.id, b.id),
     )
     .map((element) => element.id);
 }

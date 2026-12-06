@@ -165,7 +165,7 @@ export class IrStatsView extends ItemView {
       body.createEl("p", { cls: "ir-stats-empty", text: "Loading..." });
 
       const [events, state] = await Promise.all([
-        this.ledger.loadEvents(),
+        this.ledger.loadReviewHistory(),
         this.ledger.load(),
       ]);
       if (token !== this.renderToken) return;
@@ -648,14 +648,22 @@ export class IrStatsView extends ItemView {
       undone: "undone",
       missingElement: "element deleted",
       duplicate: "duplicate",
+      cardReset: "card reset",
       shortCard: "under 2 reviews",
     };
     const nonZero = revlog.report.rows.filter((r) => r.count > 0);
-    if (nonZero.length === 0) return;
-    out.createDiv({
-      cls: "ir-stats-note",
-      text: `Excluded: ${nonZero.map((r) => `${r.count} ${SHORT[r.reason]}`).join(" · ")}`,
-    });
+    if (nonZero.length > 0) {
+      out.createDiv({
+        cls: "ir-stats-note",
+        text: `Excluded: ${nonZero.map((r) => `${r.count} ${SHORT[r.reason] ?? r.reason}`).join(" · ")}`,
+      });
+    }
+    if (revlog.report.overriddenIncluded > 0) {
+      out.createDiv({
+        cls: "ir-stats-note",
+        text: `Includes ${revlog.report.overriddenIncluded} manually overridden interval${revlog.report.overriddenIncluded === 1 ? "" : "s"} (weighted by actual elapsed days).`,
+      });
+    }
   }
 
   private renderCounts(

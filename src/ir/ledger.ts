@@ -22,15 +22,28 @@ import {
   type FoldIntermediate,
   type SerializedFoldIntermediate,
 } from "./log";
-import { newDeviceId, type DeviceId, type ElementId } from "./ids";
+import { newDeviceId, newEventId, type DeviceId, type ElementId } from "./ids";
 import { diagnostics } from "./diagnostics";
 import {
-  SAFE_ELEMENT_ID_RE,
-  SAFE_LEDGER_ID_RE,
+  compareCodeUnit,
+  compareEventOrder,
+  isReviewEvent,
+  isSafeElementId,
+  isSafeLedgerId,
   validateIrEvent,
   type IrElement,
   type IrEvent,
 } from "./model";
+import {
+  compactSidecarShard,
+  diffBookmarkEvents,
+  diffConceptEvents,
+  foldSidecarEvents,
+  parseSidecarJsonl,
+  type FoldedSidecars,
+  type SidecarEvent,
+  type Sm20BaselineRecord,
+} from "./sidecar-log";
 import type { BookmarkMap } from "./bookmark";
 import { parseSessionSnapshot, type SessionSnapshot } from "./session-snapshot";
 import { parseDailyPriorityAnalytics, type DailyPriorityAnalytics } from "./priority-analytics";
@@ -60,6 +73,7 @@ export const LOGDIR = ".ir/log";
 export const SNAPSHOT = ".ir/snapshot.jsonl";
 export const RHISTDIR = ".ir/review-history";
 export const COMPACTIONDIR = ".ir/compaction";
+export const SIDECARLOGDIR = ".ir/sidecar-log";
 export const STATEDIR = ".ir/state";
 export const TOMBSTONES = ".ir/tombstones.json";
 export const BOOKMARKS = ".ir/bookmarks.json";
@@ -85,10 +99,13 @@ export interface Sm20MatrixFileV1 {
   baselineCursorEventId?: string | null;
   headEventId: string | null;
   eventCount: number;
+  fastSignature?: string;
 }
 
 interface LedgerPaths {
+  base: string;
   logDir: string;
+  sidecarLogDir: string;
   migrationLog: string;
   snapshot: string;
   reviewHistoryDir: string;
@@ -99,6 +116,8 @@ interface LedgerPaths {
   neural: string;
   sm20Matrix: string;
   concepts: string;
+  session: string;
+  autoPostpone: string;
 }
 
 /**
@@ -123,11 +142,20 @@ export interface LedgerView {
    * history that `recentEvents` no longer carries (#133).
    */
   coveredEventDigests?: ReadonlyMap<string, string>;
+  /**
+   * Every ElementId ever seen across checkpoint + live shards (retained even
+   * after `element-deleted`), preventing recreated notes from reusing archived IDs.
+   */
+  coveredElementIds: ReadonlySet<ElementId>;
 }
 
-const CHECKPOINT_SCHEMA = 2;
+const CHECKPOINT_SCHEMA = 3;
 /** A fold checkpoint is only worth its file once the history is non-trivial. */
 const CHECKPOINT_MIN_EVENTS = 250;
+const MAX_SIDECAR_JSON_CHARS = 8 * 1024 * 1024;
+const MAX_SHARD_JSONL_CHARS = 64 * 1024 * 1024;
+const MAX_CHECKPOINT_CHARS = 32 * 1024 * 1024;
+const SIDECAR_COMPACT_MIN_EVENTS = 250;
 
 interface CheckpointView {
   seq: number;
@@ -194,6 +222,7 @@ function emptyLedgerView(): LedgerView {
     lastDueChange: new Map(),
     createdTimestamps: [],
     recentEvents: [],
+    coveredElementIds: new Set(),
   };
 }
 
@@ -207,6 +236,7 @@ function viewFromIntermediate(
   for (const [id, record] of intermediate.dueChange) lastDueChange.set(id, record.kind);
   let maxLamport = watermark;
   for (const event of recentEvents) if (event.lamport > maxLamport) maxLamport = event.lamport;
+  const coveredElementIds = new Set<ElementId>(intermediate.seenElementIds);
   return {
     state: finalizeFold(intermediate),
     maxLamport,
@@ -214,6 +244,7 @@ function viewFromIntermediate(
     createdTimestamps: intermediate.createdTimestamps,
     recentEvents,
     coveredEventDigests,
+    coveredElementIds,
   };
 }
 
@@ -344,7 +375,7 @@ function sanitizeRecord<T>(raw: unknown): Record<string, T> {
 }
 
 function elementStatePath(id: string): string {
-  if (!SAFE_ELEMENT_ID_RE.test(id)) {
+  if (!isSafeElementId(id)) {
     throw new Error(`IrLedger: unsafe element id "${id}"`);
   }
   return `${STATEDIR}/${id}.json`;
@@ -368,6 +399,14 @@ function parseElementStateId(fullPath: string): ElementId | null {
 
 export interface StoreOptions {
   conflict?: "conservative" | "clock-order";
+  /** Vault-local device id loaded synchronously from Obsidian localStorage. */
+  deviceId?: string | null;
+}
+
+export interface LedgerInitOptions {
+  hostname?: string;
+  localDeviceId?: string | null;
+  onPersistLocalDeviceId?: (id: DeviceId) => void;
 }
 
 export interface BookmarkLoadResult {
@@ -381,6 +420,8 @@ export class IrLedger {
   private deviceId?: DeviceId;
   private generation?: string;
   private readyBarrier?: () => Promise<void>;
+  private lastBookmarkSnapshot?: BookmarkMap;
+  private lastConceptSnapshot?: ConceptRegistryState;
   private pendingShardRepairs = new Map<
     string,
     { archivePath: string; body: string; events: IrEvent[] }
@@ -406,6 +447,9 @@ export class IrLedger {
   constructor(fs: VaultFs, opts?: StoreOptions) {
     this.fs = fs;
     this.opts = opts || {};
+    if (opts?.deviceId && isSafeLedgerId(opts.deviceId)) {
+      this.deviceId = opts.deviceId as DeviceId;
+    }
   }
 
   /**
@@ -444,7 +488,7 @@ export class IrLedger {
    * hostname the caller uses the single-`deviceId` device file shape (tests
    * and non-Obsidian harnesses).
    */
-  async init(opts?: { hostname?: string }): Promise<void> {
+  async init(opts?: LedgerInitOptions): Promise<void> {
     if (!(await this.fs.exists(META))) {
       await this.fs.write(META, JSON.stringify({ schemaVersion: 1 }));
     }
@@ -453,22 +497,56 @@ export class IrLedger {
 
   async status(): Promise<LedgerStatus> {
     if (!(await this.fs.exists(META))) return "absent";
-    const meta = this.parseMeta(await this.fs.read(META));
+    const raw = await this.fs.read(META);
+    if (raw.length > MAX_SIDECAR_JSON_CHARS) throw new Error("IrLedger: meta.json exceeds size cap");
+    const meta = this.parseMeta(raw);
     this.generation = meta.generation;
     if (meta.reset === "inert") return "reset";
     if (meta.migration === "complete") return "migrated";
     return "unmigrated";
   }
 
-  async initDevice(opts?: { hostname?: string }): Promise<void> {
+  async initDevice(opts?: LedgerInitOptions): Promise<void> {
+    if (opts?.localDeviceId && isSafeLedgerId(opts.localDeviceId)) {
+      const id = opts.localDeviceId as DeviceId;
+      this.deviceId = id;
+      if (!(await this.fs.exists(DEVICE))) {
+        await this.fs.write(DEVICE, JSON.stringify({ devices: { [id]: id } }));
+      }
+      return;
+    }
     if (opts?.hostname) {
-      this.deviceId = await this.resolvePerHostDeviceId(opts.hostname);
+      if (opts.hostname === "unknown") {
+        // Mobile / Capacitor hosts have no OS hostname: mint a dedicated UUID
+        // per physical device rather than colliding on devices["unknown"].
+        const id = newDeviceId();
+        this.deviceId = id;
+        opts.onPersistLocalDeviceId?.(id);
+        await this.registerNamedDeviceEntry(id, id);
+        return;
+      }
+      const id = await this.resolvePerHostDeviceId(opts.hostname);
+      this.deviceId = id;
+      opts.onPersistLocalDeviceId?.(id);
       return;
     }
     if (!(await this.fs.exists(DEVICE))) {
-      const id = newDeviceId();
+      const id = this.deviceId ?? newDeviceId();
       await this.fs.write(DEVICE, JSON.stringify({ deviceId: id }));
       this.deviceId = id;
+      opts?.onPersistLocalDeviceId?.(id);
+    } else if (!this.deviceId) {
+      const raw = await this.fs.read(DEVICE);
+      if (raw.length <= MAX_SIDECAR_JSON_CHARS) {
+        try {
+          const parsed = JSON.parse(raw) as { deviceId?: string; devices?: Record<string, string> };
+          if (isSafeLedgerId(parsed.deviceId)) {
+            this.deviceId = parsed.deviceId as DeviceId;
+          }
+        } catch {
+          // Handled by getDeviceId fallback if needed.
+        }
+      }
     }
   }
 
@@ -510,8 +588,7 @@ export class IrLedger {
     if (meta.reset !== undefined && meta.reset !== "inert") {
       throw new Error("IrLedger: invalid reset status");
     }
-    if (meta.generation !== undefined &&
-        (typeof meta.generation !== "string" || !SAFE_LEDGER_ID_RE.test(meta.generation))) {
+    if (meta.generation !== undefined && !isSafeLedgerId(meta.generation)) {
       throw new Error("IrLedger: invalid generation");
     }
     return meta as unknown as LedgerMetaV1;
@@ -521,7 +598,9 @@ export class IrLedger {
     const base = generation ? `.ir/generations/${generation}` : ".ir";
     const logDir = `${base}/log`;
     return {
+      base,
       logDir,
+      sidecarLogDir: `${base}/sidecar-log`,
       migrationLog: `${logDir}/dev_mig_ir_store.jsonl`,
       snapshot: `${base}/snapshot.jsonl`,
       reviewHistoryDir: `${base}/review-history`,
@@ -532,6 +611,8 @@ export class IrLedger {
       neural: `${base}/neural.json`,
       sm20Matrix: `${base}/sm20-matrix.json`,
       concepts: `${base}/concepts.json`,
+      session: generation ? `${base}/session.json` : SESSION,
+      autoPostpone: generation ? `${base}/auto-postpone.json` : AUTO_POSTPONE,
     };
   }
 
@@ -554,37 +635,64 @@ export class IrLedger {
    * load (and our cached `this.deviceId` keeps the in-memory invariant
    * stable for the session). No sync-war data loss.
    */
-  private async resolvePerHostDeviceId(hostname: string): Promise<DeviceId> {
-    let devices: Record<string, string> = {};
-    if (await this.fs.exists(DEVICE)) {
-      try {
-        const parsed = JSON.parse(await this.fs.read(DEVICE)) as {
-          devices?: Record<string, string>;
-          deviceId?: string;
-        };
-        if (parsed.devices && typeof parsed.devices === "object" && !Array.isArray(parsed.devices)) {
-          const clean = sanitizeRecord<string>(parsed.devices);
-          for (const [host, devId] of Object.entries(clean)) {
-            if (typeof devId === "string" && SAFE_LEDGER_ID_RE.test(devId)) {
-              devices[host] = devId;
-            }
+  private async readDeviceMapSafe(): Promise<{
+    devices: Record<string, string>;
+    singleId?: DeviceId;
+  }> {
+    const devices: Record<string, string> = {};
+    if (!(await this.fs.exists(DEVICE))) return { devices };
+    try {
+      const raw = await this.fs.read(DEVICE);
+      if (raw.length > MAX_SIDECAR_JSON_CHARS) return { devices };
+      const parsed = JSON.parse(raw) as {
+        devices?: Record<string, string>;
+        deviceId?: string;
+      };
+      if (parsed.devices && typeof parsed.devices === "object" && !Array.isArray(parsed.devices)) {
+        const clean = sanitizeRecord<string>(parsed.devices);
+        for (const [host, devId] of Object.entries(clean)) {
+          if (isSafeLedgerId(devId)) {
+            devices[host] = devId;
           }
-        } else if (typeof parsed.deviceId === "string" && SAFE_LEDGER_ID_RE.test(parsed.deviceId)) {
-          // Single-id file → claim the id for this host. The next load on a
-          // DIFFERENT host will see the new schema, miss its own hostname,
-          // and generate a fresh id, which is exactly what we want.
-          devices[hostname] = parsed.deviceId;
         }
-      } catch {
-        devices = {};
+        return { devices };
       }
+      if (isSafeLedgerId(parsed.deviceId)) {
+        return { devices, singleId: parsed.deviceId as DeviceId };
+      }
+    } catch {
+      // Ignore corrupt device registry and rebuild entry safely.
+    }
+    return { devices };
+  }
+
+  private async registerNamedDeviceEntry(key: string, id: DeviceId): Promise<void> {
+    if (FORBIDDEN_RECORD_KEYS.has(key)) return;
+    const { devices, singleId } = await this.readDeviceMapSafe();
+    if (singleId && Object.keys(devices).length === 0) {
+      devices[singleId] = singleId;
+    }
+    if (devices[key] === id) return;
+    devices[key] = id;
+    await this.fs.write(DEVICE, JSON.stringify({ devices }));
+  }
+
+  private async resolvePerHostDeviceId(hostname: string): Promise<DeviceId> {
+    const { devices, singleId } = await this.readDeviceMapSafe();
+    if (singleId && Object.keys(devices).length === 0 && !FORBIDDEN_RECORD_KEYS.has(hostname)) {
+      devices[hostname] = singleId;
     }
     let id = !FORBIDDEN_RECORD_KEYS.has(hostname) ? devices[hostname] : undefined;
-    if (!id || !SAFE_LEDGER_ID_RE.test(id)) {
+    const existed = isSafeLedgerId(id);
+    if (!existed) {
       id = newDeviceId();
-      devices[hostname] = id;
+      if (!FORBIDDEN_RECORD_KEYS.has(hostname)) {
+        devices[hostname] = id;
+      }
     }
-    await this.fs.write(DEVICE, JSON.stringify({ devices }));
+    if (!existed || singleId !== undefined) {
+      await this.fs.write(DEVICE, JSON.stringify({ devices }));
+    }
     return id as DeviceId;
   }
 
@@ -595,17 +703,12 @@ export class IrLedger {
     }
 
     // Fallback for callers that skipped init() (tests, ad-hoc tools). Reads
-    // either schema and picks the first id it finds, which is enough to
-    // keep the shard path stable in those one-off cases.
-    const deviceContent = await this.fs.read(DEVICE);
-    const deviceData = JSON.parse(deviceContent) as {
-      deviceId?: string;
-      devices?: Record<string, string>;
-    };
-    if (deviceData.deviceId) {
-      this.deviceId = deviceData.deviceId as DeviceId;
-    } else if (deviceData.devices) {
-      const first = Object.values(deviceData.devices)[0];
+    // either schema and picks the first safe id it finds.
+    const { devices, singleId } = await this.readDeviceMapSafe();
+    if (singleId) {
+      this.deviceId = singleId;
+    } else {
+      const first = Object.values(devices).find((v) => isSafeLedgerId(v));
       if (first) this.deviceId = first as DeviceId;
     }
     if (!this.deviceId) {
@@ -795,9 +898,20 @@ export class IrLedger {
     const archiveEntries: Array<{ path: string; events: IrEvent[] }> = [];
     if (includeArchives) {
       for (const archive of await this.fs.list(paths.compactionDir)) {
-        const archiveEvents = this.parseJsonl(archive, await this.fs.read(archive));
+        const raw = await this.fs.read(archive);
+        if (raw.length > MAX_SHARD_JSONL_CHARS) {
+          throw new Error(`IrLedger: archive ${archive} exceeds size cap`);
+        }
+        const archiveEvents = this.parseJsonl(archive, raw);
         archiveEntries.push({ path: archive, events: archiveEvents });
         events.push(...archiveEvents);
+      }
+      for (const rhist of await this.fs.list(paths.reviewHistoryDir)) {
+        const raw = await this.fs.read(rhist);
+        if (raw.length > MAX_SHARD_JSONL_CHARS) {
+          throw new Error(`IrLedger: review-history ${rhist} exceeds size cap`);
+        }
+        events.push(...this.parseJsonl(rhist, raw));
       }
     }
 
@@ -898,21 +1012,106 @@ export class IrLedger {
    * Device id for checkpoint paths, without the init barrier: `load()` runs
    * during migration, before that barrier resolves.
    */
+  /**
+   * Read the permanent repetition/review history stream (`graded`,
+   * `grade-undone`, `card-reset`, `topic-advanced`), analogous to SuperMemo 20's
+   * `info/RepetitionHistory.dat`. Reads `.ir/review-history/*.jsonl` plus
+   * uncompacted review events in live `.ir/log/*.jsonl` shards (and falls back
+   * to legacy `.ir/snapshot.jsonl` or unarchived `.ir/compaction/*.jsonl` for
+   * devices without a `review-history` file yet).
+   */
+  async loadReviewHistory(): Promise<IrEvent[]> {
+    return this.withShardAccess(() => this.loadReviewHistoryWithoutShardLock());
+  }
+
+  private async loadReviewHistoryWithoutShardLock(): Promise<IrEvent[]> {
+    if ((await this.readMetaForLoad()).reset) return [];
+    const paths = this.pathsFor();
+    const byId = new Map<string, IrEvent>();
+    const addReviewEvents = (list: readonly IrEvent[]) => {
+      for (const ev of list) {
+        if (!isReviewEvent(ev.kind)) continue;
+        if (!byId.has(ev.id)) byId.set(ev.id, ev);
+      }
+    };
+
+    if (await this.fs.exists(paths.snapshot)) {
+      const raw = await this.fs.read(paths.snapshot);
+      if (raw.length <= MAX_SHARD_JSONL_CHARS) {
+        addReviewEvents(this.parseJsonl(paths.snapshot, raw));
+      }
+    }
+
+    const rhistDevices = new Set<string>();
+    for (const rhist of await this.fs.list(paths.reviewHistoryDir)) {
+      const name = rhist.slice(rhist.lastIndexOf("/") + 1);
+      if (name.endsWith(".jsonl")) {
+        rhistDevices.add(name.slice(0, -".jsonl".length));
+      }
+      const raw = await this.fs.read(rhist);
+      if (raw.length > MAX_SHARD_JSONL_CHARS) continue;
+      addReviewEvents(this.parseJsonl(rhist, raw));
+    }
+
+    // Legacy fallback: if any compaction archive belongs to a device before
+    // review-history existed (or had 0 review events written yet), scan it.
+    for (const archive of await this.fs.list(paths.compactionDir)) {
+      const name = archive.slice(archive.lastIndexOf("/") + 1);
+      const dashIdx = name.lastIndexOf("-");
+      const devPrefix = dashIdx > 0 ? name.slice(0, dashIdx) : "";
+      if (devPrefix && rhistDevices.has(devPrefix)) continue;
+      const raw = await this.fs.read(archive);
+      if (raw.length > MAX_SHARD_JSONL_CHARS) continue;
+      addReviewEvents(this.parseJsonl(archive, raw));
+    }
+
+    for (const shard of await this.fs.list(paths.logDir)) {
+      const raw = await this.fs.read(shard);
+      if (raw.length > MAX_SHARD_JSONL_CHARS) continue;
+      try {
+        addReviewEvents(this.parseJsonl(shard, raw));
+      } catch {
+        const recovered = this.parseRecoverableTornJsonlTail(shard, raw);
+        if (recovered) addReviewEvents(recovered);
+      }
+    }
+
+    return [...byId.values()].sort(compareEventOrder);
+  }
+
+  /**
+   * Fast O(live shards) signature of the event log head without reading
+   * compacted archives or migration logs when a valid checkpoint exists.
+   * Lets `ensureSm20Matrix()` skip full archive scans on cold start.
+   */
+  async peekFastHeadSignature(): Promise<string | null> {
+    await this.awaitReady();
+    return this.withShardAccess(async () => {
+      if ((await this.readMetaForLoad()).reset) return "reset";
+      const checkpoint = await this.readCheckpointWithoutLock();
+      if (!checkpoint) return null;
+      const paths = this.pathsFor();
+      const parts: string[] = [
+        `cp:${checkpoint.seq}:${checkpoint.watermark}:${checkpoint.covered.size}`,
+      ];
+      const shards = (await this.fs.list(paths.logDir)).sort(compareCodeUnit);
+      for (const shard of shards) {
+        if (shard === paths.migrationLog) continue;
+        const raw = await this.fs.read(shard);
+        parts.push(`${shard}:${raw.length}:${digest64(raw)}`);
+      }
+      return digest64(parts.join("|"));
+    });
+  }
+
   private async checkpointDeviceId(): Promise<DeviceId | null> {
     if (this.deviceId) return this.deviceId;
-    if (!(await this.fs.exists(DEVICE))) return null;
-    try {
-      const raw = JSON.parse(await this.fs.read(DEVICE)) as {
-        deviceId?: string;
-        devices?: Record<string, string>;
-      };
-      const id = raw.deviceId ?? Object.values(raw.devices ?? {})[0];
-      if (!id) return null;
-      this.deviceId = id as DeviceId;
-      return this.deviceId;
-    } catch {
-      return null;
+    const { singleId } = await this.readDeviceMapSafe();
+    if (singleId) {
+      this.deviceId = singleId;
+      return singleId;
     }
+    return null;
   }
 
   /**
@@ -935,14 +1134,16 @@ export class IrLedger {
       return checkpointView(cached.payload, candidate.seq);
     }
     try {
-      const raw = JSON.parse(await this.fs.read(candidate.path)) as Partial<CheckpointFileV1>;
+      const rawText = await this.fs.read(candidate.path);
+      if (rawText.length > MAX_CHECKPOINT_CHARS) return null;
+      const raw = JSON.parse(rawText) as Partial<CheckpointFileV1>;
       if (raw.schemaVersion !== CHECKPOINT_SCHEMA) return null;
       if (raw.deviceId !== deviceId) return null;
       if ((raw.generation ?? null) !== (this.generation ?? null)) return null;
-      if (raw.seq !== candidate.seq || !raw.payload) return null;
-      // No re-hash here: hashing would re-serialize 3-5 MB on every cold load,
-      // which is the cost this checkpoint exists to remove. A torn write fails
-      // `JSON.parse` or the shape checks; anything malformed rebuilds.
+      if (raw.seq !== candidate.seq || !raw.payload || typeof raw.digest !== "string") return null;
+      if (raw.digest !== digest64(deterministicJsonStringify(raw.payload))) {
+        return null;
+      }
       this.checkpointCache = {
         generation: this.generation ?? null,
         seq: candidate.seq,
@@ -967,7 +1168,7 @@ export class IrLedger {
     const seq = (existing[0]?.seq ?? 0) + 1;
     const payload: CheckpointPayloadV1 = {
       watermark,
-      covered: [...covered.entries()].sort((a, b) => a[0].localeCompare(b[0])),
+      covered: [...covered.entries()].sort((a, b) => compareCodeUnit(a[0], b[0])),
       state: serializeFoldIntermediate(intermediate),
       createdAt,
     };
@@ -1130,12 +1331,14 @@ export class IrLedger {
     events: IrEvent[];
     state: LogState;
     coveredEventDigests?: ReadonlyMap<string, string>;
+    coveredElementIds: ReadonlySet<ElementId>;
   }> {
     const view = await this.loadView();
     return {
       events: view.recentEvents,
       state: view.state,
       coveredEventDigests: view.coveredEventDigests,
+      coveredElementIds: view.coveredElementIds,
     };
   }
 
@@ -1232,7 +1435,17 @@ export class IrLedger {
     });
 
     const compactedAway = [...result.archived, ...result.dropped];
-    const transactionId = localEvents.map((event) => event.id).sort().join("_");
+    if (compactedAway.length === 0) {
+      await this.compactLocalSidecarShardWithoutLock(deviceId, paths);
+      return { compacted: false, archived: 0, dropped: 0 };
+    }
+
+    const priorDeviceArchives = (await this.fs.list(paths.compactionDir)).filter((p) => {
+      const name = p.slice(p.lastIndexOf("/") + 1);
+      return name.startsWith(`${deviceId}-`) && name.endsWith(".jsonl");
+    });
+
+    const transactionId = localEvents.map((event) => event.id).sort(compareCodeUnit).join("_");
     const archivePath = `${paths.compactionDir}/${deviceId}-${hashString(transactionId)}.jsonl`;
     const archiveBody = localEvents.map((e) => JSON.stringify(e) + "\n").join("");
     await this.fs.write(archivePath, archiveBody);
@@ -1240,23 +1453,59 @@ export class IrLedger {
     assertSameEvents("IrLedger.compactLocalShard archive", localEvents, verifiedArchive);
 
     const rhistPath = `${paths.reviewHistoryDir}/${deviceId}.jsonl`;
+    let verifiedRhistIds = new Set<string>();
     if (result.archived.length > 0) {
       const existing = await this.fs.exists(rhistPath)
         ? this.parseJsonl(rhistPath, await this.fs.read(rhistPath))
         : [];
       const existingIds = new Set(existing.map((event) => event.id));
-      const historyBody = [...existing, ...result.archived.filter((event) => !existingIds.has(event.id))]
-        .map((event) => JSON.stringify(event) + "\n").join("");
+      const mergedHistory = [
+        ...existing,
+        ...result.archived.filter((event) => !existingIds.has(event.id)),
+      ];
+      const historyBody = mergedHistory.map((event) => JSON.stringify(event) + "\n").join("");
       await this.fs.write(rhistPath, historyBody);
-      this.parseJsonl(rhistPath, await this.fs.read(rhistPath));
+      const verifiedRhist = this.parseJsonl(rhistPath, await this.fs.read(rhistPath));
+      assertSameEvents("IrLedger.compactLocalShard review-history", mergedHistory, verifiedRhist);
+      verifiedRhistIds = new Set(verifiedRhist.map((e) => e.id));
+    } else if (await this.fs.exists(rhistPath)) {
+      const existingRhist = this.parseJsonl(rhistPath, await this.fs.read(rhistPath));
+      verifiedRhistIds = new Set(existingRhist.map((e) => e.id));
+    }
+
+    // Coalesce superseded prior transaction archives for this device into a
+    // single `${deviceId}-base.jsonl` (stripping review events already verified
+    // in `review-history`), while keeping `archivePath` intact for torn-shard
+    // crash recovery of the rewrite below.
+    if (this.fs.remove && priorDeviceArchives.length > 0) {
+      const basePath = `${paths.compactionDir}/${deviceId}-base.jsonl`;
+      const toMerge = priorDeviceArchives.filter((p) => p !== archivePath);
+      if (toMerge.length > 0) {
+        const mergedById = new Map<string, IrEvent>();
+        for (const p of toMerge) {
+          const evs = this.parseJsonl(p, await this.fs.read(p));
+          for (const ev of evs) {
+            if (isReviewEvent(ev.kind) && verifiedRhistIds.has(ev.id)) continue;
+            if (!mergedById.has(ev.id)) mergedById.set(ev.id, ev);
+          }
+        }
+        const baseEvents = [...mergedById.values()].sort(compareEventOrder);
+        const baseBody = baseEvents.map((e) => JSON.stringify(e) + "\n").join("");
+        await this.fs.write(basePath, baseBody);
+        const verifiedBase = this.parseJsonl(basePath, await this.fs.read(basePath));
+        assertSameEvents("IrLedger.compactLocalShard base archive", baseEvents, verifiedBase);
+        for (const p of toMerge) {
+          if (p !== basePath && p !== archivePath) {
+            await this.fs.remove(p);
+          }
+        }
+      }
     }
 
     // Fold the compacted-away events into this device's checkpoint, so the
     // next load does not have to re-read the transaction archive.
     const checkpoint = await this.readCheckpointWithoutLock();
     if (!checkpoint) {
-      // First checkpoint: cover the complete stream once, not just this
-      // shard, so a later foreign shard cannot sit below the watermark.
       const all = await this.loadEventsWithoutShardLock();
       const intermediate = foldIntermediate(all, { conflict: this.opts.conflict });
       const covered = new Map(all.map((event) => [event.id, eventDigest(event)] as const));
@@ -1286,6 +1535,8 @@ export class IrLedger {
     const shardBody = result.keep.map((e) => JSON.stringify(e) + "\n").join("");
     await this.fs.write(shardPath, shardBody);
 
+    await this.compactLocalSidecarShardWithoutLock(deviceId, paths);
+
     return {
       compacted: true,
       archived: result.archived.length,
@@ -1293,22 +1544,91 @@ export class IrLedger {
     };
   }
 
+  private async compactLocalSidecarShardWithoutLock(
+    deviceId: DeviceId,
+    paths: LedgerPaths,
+  ): Promise<void> {
+    const sidecarShard = `${paths.sidecarLogDir}/${deviceId}.jsonl`;
+    if (!(await this.fs.exists(sidecarShard))) return;
+    const raw = await this.fs.read(sidecarShard);
+    if (raw.length > MAX_SHARD_JSONL_CHARS) return;
+    const parsed = parseSidecarJsonl(sidecarShard, raw);
+    if (parsed.length <= SIDECAR_COMPACT_MIN_EVENTS) return;
+    const compacted = compactSidecarShard(parsed);
+    if (compacted.length >= parsed.length) return;
+    const body = compacted.map((ev) => JSON.stringify(ev) + "\n").join("");
+    await this.fs.write(sidecarShard, body);
+  }
+
+  private async readSidecarEventsWithoutLock(paths: LedgerPaths): Promise<SidecarEvent[]> {
+    const events: SidecarEvent[] = [];
+    let shards: string[] = [];
+    try {
+      shards = await this.fs.list(paths.sidecarLogDir);
+    } catch {
+      return events;
+    }
+    for (const shard of shards.sort(compareCodeUnit)) {
+      if (!shard.endsWith(".jsonl")) continue;
+      const raw = await this.fs.read(shard);
+      if (raw.length > MAX_SHARD_JSONL_CHARS) {
+        throw new Error(`IrLedger: sidecar shard ${shard} exceeds size cap`);
+      }
+      events.push(...parseSidecarJsonl(shard, raw));
+    }
+    return events;
+  }
+
+  private async appendSidecarEvents(events: readonly SidecarEvent[]): Promise<void> {
+    if (events.length === 0) return;
+    await this.awaitReady();
+    await this.withShardAccess(async () => {
+      const deviceId = await this.getDeviceId();
+      const paths = await this.paths();
+      const shardPath = `${paths.sidecarLogDir}/${deviceId}.jsonl`;
+      const body = events.map((ev) => JSON.stringify(ev) + "\n").join("");
+      await this.fs.append(shardPath, body);
+    });
+  }
+
+  private async nextSidecarLamportWithoutLock(paths: LedgerPaths): Promise<number> {
+    const events = await this.readSidecarEventsWithoutLock(paths);
+    let max = 0;
+    for (const ev of events) {
+      if (ev.lamport > max) max = ev.lamport;
+    }
+    return max + 1;
+  }
+
   async loadBookmarksResult(): Promise<BookmarkLoadResult> {
-    const { bookmarks } = await this.paths();
+    const paths = await this.paths();
+    let legacyBookmarks: BookmarkMap = {};
     let exists: boolean;
     try {
-      exists = await this.fs.exists(bookmarks);
+      exists = await this.fs.exists(paths.bookmarks);
     } catch {
       return { ok: false, bookmarks: {} };
     }
-    if (!exists) return { ok: true, bookmarks: {} };
-    try {
-      const raw = await this.fs.read(bookmarks);
-      const parsed: unknown = JSON.parse(raw);
-      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    if (exists) {
+      try {
+        const raw = await this.fs.read(paths.bookmarks);
+        if (raw.length > MAX_SIDECAR_JSON_CHARS) {
+          return { ok: false, bookmarks: {} };
+        }
+        const parsed: unknown = JSON.parse(raw);
+        if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return { ok: false, bookmarks: {} };
+        }
+        legacyBookmarks = sanitizeRecord(parsed) as BookmarkMap;
+      } catch {
         return { ok: false, bookmarks: {} };
       }
-      return { ok: true, bookmarks: sanitizeRecord(parsed) as BookmarkMap };
+    }
+    try {
+      const events = await this.withShardAccess(() => this.readSidecarEventsWithoutLock(paths));
+      const folded = foldSidecarEvents(events, { bookmarks: legacyBookmarks });
+      this.lastBookmarkSnapshot = { ...folded.bookmarks };
+      return { ok: true, bookmarks: folded.bookmarks };
     } catch {
       return { ok: false, bookmarks: {} };
     }
@@ -1320,19 +1640,65 @@ export class IrLedger {
 
   async saveBookmarks(bm: BookmarkMap): Promise<void> {
     await this.awaitReady();
-    const data = deterministicJsonStringify(bm);
-    const { bookmarks } = await this.paths();
-    await this.fs.write(bookmarks, data);
+    await this.withShardAccess(async () => {
+      const device = await this.getDeviceId();
+      const paths = await this.paths();
+      let legacyBookmarks: BookmarkMap = {};
+      if (await this.fs.exists(paths.bookmarks)) {
+        try {
+          const raw = await this.fs.read(paths.bookmarks);
+          if (raw.length <= MAX_SIDECAR_JSON_CHARS) {
+            const parsed = JSON.parse(raw) as unknown;
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              legacyBookmarks = sanitizeRecord(parsed) as BookmarkMap;
+            }
+          }
+        } catch {
+          legacyBookmarks = {};
+        }
+      }
+      const existingEvents = await this.readSidecarEventsWithoutLock(paths);
+      const allFolded = foldSidecarEvents(existingEvents, { bookmarks: legacyBookmarks });
+      const ownFolded = foldSidecarEvents(
+        existingEvents.filter((ev) => ev.device === device),
+        { bookmarks: legacyBookmarks },
+      );
+      const baseline = this.lastBookmarkSnapshot ?? ownFolded.bookmarks;
+      const cleanNext = sanitizeRecord(bm) as BookmarkMap;
+      const delta = diffBookmarkEvents(baseline, cleanNext, {
+        ts: Date.now(),
+        startLamport: allFolded.maxLamport + 1,
+        device,
+      });
+      this.lastBookmarkSnapshot = { ...cleanNext };
+      if (delta.length === 0) return;
+      const shardPath = `${paths.sidecarLogDir}/${device}.jsonl`;
+      await this.fs.append(
+        shardPath,
+        delta.map((ev) => JSON.stringify(ev) + "\n").join(""),
+      );
+    });
   }
 
   async readDrill(
     currentDayKey: string,
     elements?: ReadonlyMap<ElementId, IrElement>,
   ): Promise<DrillState> {
-    const { drill } = await this.paths();
-    if (!(await this.fs.exists(drill))) return emptyDrillState(currentDayKey);
+    const paths = await this.paths();
     try {
-      const parsed = parseDrillState(JSON.parse(await this.fs.read(drill)));
+      const events = await this.withShardAccess(() => this.readSidecarEventsWithoutLock(paths));
+      const folded = foldSidecarEvents(events);
+      if (folded.hasDrillEvent) {
+        return normalizeDrillState(folded.drill, currentDayKey, elements);
+      }
+    } catch {
+      // Fall back to legacy file if sidecar shard cannot be read.
+    }
+    if (!(await this.fs.exists(paths.drill))) return emptyDrillState(currentDayKey);
+    try {
+      const raw = await this.fs.read(paths.drill);
+      if (raw.length > MAX_SIDECAR_JSON_CHARS) return emptyDrillState(currentDayKey);
+      const parsed = parseDrillState(JSON.parse(raw));
       return normalizeDrillState(parsed, currentDayKey, elements);
     } catch {
       return emptyDrillState(currentDayKey);
@@ -1343,17 +1709,48 @@ export class IrLedger {
     await this.awaitReady();
     const validated = parseDrillState(state);
     if (!validated) throw new Error("IrLedger.writeDrill: invalid drill state");
-    const { drill } = await this.paths();
-    await this.fs.write(drill, deterministicJsonStringify(validated));
+    await this.withShardAccess(async () => {
+      const device = await this.getDeviceId();
+      const paths = await this.paths();
+      const events = await this.readSidecarEventsWithoutLock(paths);
+      const folded = foldSidecarEvents(events);
+      if (
+        folded.hasDrillEvent &&
+        deterministicJsonStringify(folded.drill) === deterministicJsonStringify(validated)
+      ) {
+        return;
+      }
+      const ev: SidecarEvent = {
+        id: newEventId(),
+        ts: Date.now(),
+        lamport: folded.maxLamport + 1,
+        device,
+        kind: "drill-set",
+        key: "drill",
+        payload: { state: validated },
+      };
+      await this.fs.append(`${paths.sidecarLogDir}/${device}.jsonl`, JSON.stringify(ev) + "\n");
+    });
   }
 
   async readNeural(
     elements?: ReadonlyMap<ElementId, IrElement>,
   ): Promise<NeuralQueueState> {
-    const { neural } = await this.paths();
-    if (!(await this.fs.exists(neural))) return createNeuralQueueState();
+    const paths = await this.paths();
     try {
-      const parsed = parseNeuralQueueState(JSON.parse(await this.fs.read(neural)));
+      const events = await this.withShardAccess(() => this.readSidecarEventsWithoutLock(paths));
+      const folded = foldSidecarEvents(events);
+      if (folded.hasNeuralEvent) {
+        return normalizeNeuralQueueState(folded.neural, elements);
+      }
+    } catch {
+      // Fall back to legacy file if sidecar shard cannot be read.
+    }
+    if (!(await this.fs.exists(paths.neural))) return createNeuralQueueState();
+    try {
+      const raw = await this.fs.read(paths.neural);
+      if (raw.length > MAX_SIDECAR_JSON_CHARS) return createNeuralQueueState();
+      const parsed = parseNeuralQueueState(JSON.parse(raw));
       return normalizeNeuralQueueState(parsed, elements);
     } catch {
       return createNeuralQueueState();
@@ -1364,79 +1761,281 @@ export class IrLedger {
     await this.awaitReady();
     const validated = parseNeuralQueueState(state);
     if (!validated) throw new Error("IrLedger.writeNeural: invalid neural state");
-    const { neural } = await this.paths();
-    await this.fs.write(neural, deterministicJsonStringify(validated));
+    await this.withShardAccess(async () => {
+      const device = await this.getDeviceId();
+      const paths = await this.paths();
+      const events = await this.readSidecarEventsWithoutLock(paths);
+      const folded = foldSidecarEvents(events);
+      if (
+        folded.hasNeuralEvent &&
+        deterministicJsonStringify(folded.neural) === deterministicJsonStringify(validated)
+      ) {
+        return;
+      }
+      const ev: SidecarEvent = {
+        id: newEventId(),
+        ts: Date.now(),
+        lamport: folded.maxLamport + 1,
+        device,
+        kind: "neural-set",
+        key: "neural",
+        payload: { state: validated },
+      };
+      await this.fs.append(`${paths.sidecarLogDir}/${device}.jsonl`, JSON.stringify(ev) + "\n");
+    });
+  }
+
+  async readSm20Baseline(): Promise<Sm20BaselineRecord | null> {
+    const paths = await this.paths();
+    try {
+      const events = await this.withShardAccess(() => this.readSidecarEventsWithoutLock(paths));
+      const folded = foldSidecarEvents(events);
+      if (folded.sm20Baseline) return folded.sm20Baseline;
+    } catch {
+      // Ignore and check legacy matrix file.
+    }
+    if (await this.fs.exists(paths.sm20Matrix)) {
+      try {
+        const raw = await this.fs.read(paths.sm20Matrix);
+        if (raw.length <= 16 * 1024 * 1024) {
+          const parsed = JSON.parse(raw) as Partial<Sm20MatrixFileV1>;
+          if (parsed.baseline) {
+            return {
+              baseline: parsed.baseline,
+              cursorEventId: parsed.baselineCursorEventId ?? null,
+            };
+          }
+        }
+      } catch {
+        // Ignore corrupt legacy cache.
+      }
+    }
+    return null;
   }
 
   async readSm20Matrix(): Promise<Sm20MatrixFileV1 | null> {
-    const { sm20Matrix } = await this.paths();
-    if (!(await this.fs.exists(sm20Matrix))) return null;
-    try {
-      const raw = await this.fs.read(sm20Matrix);
-      if (raw.length > 16 * 1024 * 1024) return null;
-      const parsed = JSON.parse(raw) as Partial<Sm20MatrixFileV1>;
-      if (
-        (parsed.schemaVersion !== 2 &&
-          parsed.schemaVersion !== 3 &&
-          parsed.schemaVersion !== 4) ||
-        !parsed.matrix
-      ) {
-        return null;
+    const paths = await this.paths();
+    const devId = this.deviceId ?? (await this.checkpointDeviceId());
+    const candidates = devId
+      ? [`${paths.base}/sm20-matrix-${devId}.json`, paths.sm20Matrix]
+      : [paths.sm20Matrix];
+    const baselineRec = await this.readSm20Baseline();
+
+    for (const candidate of candidates) {
+      if (!(await this.fs.exists(candidate))) continue;
+      try {
+        const raw = await this.fs.read(candidate);
+        if (raw.length > 16 * 1024 * 1024) continue;
+        const parsed = JSON.parse(raw) as Partial<Sm20MatrixFileV1>;
+        if (
+          (parsed.schemaVersion !== 2 &&
+            parsed.schemaVersion !== 3 &&
+            parsed.schemaVersion !== 4) ||
+          !parsed.matrix
+        ) {
+          continue;
+        }
+        const file = parsed as Sm20MatrixFileV1;
+        if (!file.baseline && baselineRec) {
+          return {
+            ...file,
+            baseline: baselineRec.baseline,
+            baselineCursorEventId: baselineRec.cursorEventId,
+          };
+        }
+        return file;
+      } catch {
+        continue;
       }
-      return parsed as Sm20MatrixFileV1;
-    } catch {
-      return null;
     }
+    return null;
   }
 
   async writeSm20Matrix(file: Sm20MatrixFileV1): Promise<void> {
     await this.awaitReady();
-    const { sm20Matrix } = await this.paths();
-    await this.fs.write(sm20Matrix, JSON.stringify(file));
+    await this.withShardAccess(async () => {
+      const device = await this.getDeviceId();
+      const paths = await this.paths();
+      if (file.baseline) {
+        const events = await this.readSidecarEventsWithoutLock(paths);
+        const folded = foldSidecarEvents(events);
+        const nextRec: Sm20BaselineRecord = {
+          baseline: file.baseline,
+          cursorEventId: file.baselineCursorEventId ?? null,
+        };
+        if (
+          !folded.sm20Baseline ||
+          deterministicJsonStringify(folded.sm20Baseline) !== deterministicJsonStringify(nextRec)
+        ) {
+          const ev: SidecarEvent = {
+            id: newEventId(),
+            ts: Date.now(),
+            lamport: folded.maxLamport + 1,
+            device,
+            kind: "sm20-baseline-set",
+            key: "sm20-baseline",
+            payload: {
+              baseline: nextRec.baseline,
+              cursorEventId: nextRec.cursorEventId,
+            },
+          };
+          await this.fs.append(`${paths.sidecarLogDir}/${device}.jsonl`, JSON.stringify(ev) + "\n");
+        }
+      }
+      const perDeviceMatrixPath = `${paths.base}/sm20-matrix-${device}.json`;
+      await this.fs.write(perDeviceMatrixPath, JSON.stringify(file));
+    });
   }
 
   async readConcepts(): Promise<ConceptRegistryState> {
-    const { concepts } = await this.paths();
-    if (!(await this.fs.exists(concepts))) return createEmptyConceptRegistry();
+    const paths = await this.paths();
+    let legacy = createEmptyConceptRegistry();
+    if (await this.fs.exists(paths.concepts)) {
+      try {
+        const raw = await this.fs.read(paths.concepts);
+        if (raw.length <= MAX_SIDECAR_JSON_CHARS) {
+          legacy = normalizeConceptRegistry(JSON.parse(raw));
+        }
+      } catch {
+        legacy = createEmptyConceptRegistry();
+      }
+    }
     try {
-      const raw = await this.fs.read(concepts);
-      if (raw.length > 8 * 1024 * 1024) return createEmptyConceptRegistry();
-      return normalizeConceptRegistry(JSON.parse(raw));
+      const events = await this.withShardAccess(() => this.readSidecarEventsWithoutLock(paths));
+      const concepts = foldSidecarEvents(events, { concepts: legacy }).concepts;
+      this.lastConceptSnapshot = concepts;
+      return concepts;
     } catch {
-      return createEmptyConceptRegistry();
+      return legacy;
     }
   }
 
   async writeConcepts(state: ConceptRegistryState): Promise<void> {
     await this.awaitReady();
-    const { concepts } = await this.paths();
-    await this.fs.write(concepts, JSON.stringify(normalizeConceptRegistry(state)));
+    await this.withShardAccess(async () => {
+      const device = await this.getDeviceId();
+      const paths = await this.paths();
+      let legacy = createEmptyConceptRegistry();
+      if (await this.fs.exists(paths.concepts)) {
+        try {
+          const raw = await this.fs.read(paths.concepts);
+          if (raw.length <= MAX_SIDECAR_JSON_CHARS) {
+            legacy = normalizeConceptRegistry(JSON.parse(raw));
+          }
+        } catch {
+          legacy = createEmptyConceptRegistry();
+        }
+      }
+      const existingEvents = await this.readSidecarEventsWithoutLock(paths);
+      const allFolded = foldSidecarEvents(existingEvents, { concepts: legacy });
+      const ownFolded = foldSidecarEvents(
+        existingEvents.filter((ev) => ev.device === device),
+        { concepts: legacy },
+      );
+      const baseline = this.lastConceptSnapshot ?? ownFolded.concepts;
+      const delta = diffConceptEvents(baseline, state, {
+        ts: Date.now(),
+        startLamport: allFolded.maxLamport + 1,
+        device,
+      });
+      this.lastConceptSnapshot = normalizeConceptRegistry(state);
+      if (delta.length === 0) return;
+      await this.fs.append(
+        `${paths.sidecarLogDir}/${device}.jsonl`,
+        delta.map((ev) => JSON.stringify(ev) + "\n").join(""),
+      );
+    });
   }
 
   async loadSessionSnapshot(): Promise<SessionSnapshot | null> {
-    if (!(await this.fs.exists(SESSION))) return null;
+    const paths = await this.paths();
+    let legacy: SessionSnapshot | null = null;
+    if (await this.fs.exists(paths.session)) {
+      try {
+        const raw = await this.fs.read(paths.session);
+        if (raw.length > MAX_SIDECAR_JSON_CHARS) return null;
+        legacy = parseSessionSnapshot(JSON.parse(raw));
+        if (!legacy) return null;
+      } catch {
+        return null;
+      }
+    }
     try {
-      return parseSessionSnapshot(JSON.parse(await this.fs.read(SESSION)));
+      const events = await this.withShardAccess(() => this.readSidecarEventsWithoutLock(paths));
+      const folded = foldSidecarEvents(events);
+      if (folded.hasSessionEvent) return folded.session;
     } catch {
       return null;
     }
+    return legacy;
   }
 
   async saveSessionSnapshot(snapshot: SessionSnapshot): Promise<void> {
     await this.awaitReady();
     const validated = parseSessionSnapshot(snapshot);
     if (!validated) throw new Error("IrLedger.saveSessionSnapshot: invalid snapshot");
-    await this.fs.write(SESSION, deterministicJsonStringify(validated));
+    await this.withShardAccess(async () => {
+      const device = await this.getDeviceId();
+      const paths = await this.paths();
+      const events = await this.readSidecarEventsWithoutLock(paths);
+      const folded = foldSidecarEvents(events);
+      if (
+        folded.hasSessionEvent &&
+        deterministicJsonStringify(folded.session) === deterministicJsonStringify(validated)
+      ) {
+        return;
+      }
+      const ev: SidecarEvent = {
+        id: newEventId(),
+        ts: Date.now(),
+        lamport: await this.nextSidecarLamportWithoutLock(paths),
+        device,
+        kind: "session-set",
+        key: "session",
+        payload: { snapshot: validated },
+      };
+      await this.fs.append(`${paths.sidecarLogDir}/${device}.jsonl`, JSON.stringify(ev) + "\n");
+    });
   }
 
   async clearSessionSnapshot(): Promise<void> {
-    if (this.fs.remove && await this.fs.exists(SESSION)) await this.fs.remove(SESSION);
+    await this.awaitReady();
+    await this.withShardAccess(async () => {
+      const paths = await this.paths();
+      if (this.fs.remove && await this.fs.exists(paths.session)) {
+        await this.fs.remove(paths.session);
+      }
+      const events = await this.readSidecarEventsWithoutLock(paths);
+      const folded = foldSidecarEvents(events);
+      if (!folded.hasSessionEvent || folded.session === null) return;
+      const device = await this.getDeviceId();
+      const ev: SidecarEvent = {
+        id: newEventId(),
+        ts: Date.now(),
+        lamport: folded.maxLamport + 1,
+        device,
+        kind: "session-set",
+        key: "session",
+        payload: { snapshot: null },
+      };
+      await this.fs.append(`${paths.sidecarLogDir}/${device}.jsonl`, JSON.stringify(ev) + "\n");
+    });
   }
 
   async loadAutoPostponeMarker(): Promise<{ dayKey: string; batchId: string } | null> {
-    if (!(await this.fs.exists(AUTO_POSTPONE))) return null;
+    const paths = await this.paths();
     try {
-      const value = JSON.parse(await this.fs.read(AUTO_POSTPONE)) as Record<string, unknown>;
+      const events = await this.withShardAccess(() => this.readSidecarEventsWithoutLock(paths));
+      const folded = foldSidecarEvents(events);
+      if (folded.hasAutoPostponeEvent) return folded.autoPostpone;
+    } catch {
+      // Fall back to legacy file.
+    }
+    if (!(await this.fs.exists(paths.autoPostpone))) return null;
+    try {
+      const raw = await this.fs.read(paths.autoPostpone);
+      if (raw.length > MAX_SIDECAR_JSON_CHARS) return null;
+      const value = JSON.parse(raw) as Record<string, unknown>;
       return typeof value.dayKey === "string" && typeof value.batchId === "string"
         ? { dayKey: value.dayKey, batchId: value.batchId } : null;
     } catch {
@@ -1446,14 +2045,39 @@ export class IrLedger {
 
   async saveAutoPostponeMarker(marker: { dayKey: string; batchId: string }): Promise<void> {
     await this.awaitReady();
-    await this.fs.write(AUTO_POSTPONE, deterministicJsonStringify(marker));
+    await this.withShardAccess(async () => {
+      const device = await this.getDeviceId();
+      const paths = await this.paths();
+      const events = await this.readSidecarEventsWithoutLock(paths);
+      const folded = foldSidecarEvents(events);
+      if (
+        folded.hasAutoPostponeEvent &&
+        folded.autoPostpone?.dayKey === marker.dayKey &&
+        folded.autoPostpone?.batchId === marker.batchId
+      ) {
+        return;
+      }
+      const ev: SidecarEvent = {
+        id: newEventId(),
+        ts: Date.now(),
+        lamport: folded.maxLamport + 1,
+        device,
+        kind: "auto-postpone-set",
+        key: "auto-postpone",
+        payload: { marker: { dayKey: marker.dayKey, batchId: marker.batchId } },
+      };
+      await this.fs.append(`${paths.sidecarLogDir}/${device}.jsonl`, JSON.stringify(ev) + "\n");
+    });
   }
 
   async loadDailyAnalytics(deviceId: DeviceId, dayKey: string): Promise<DailyPriorityAnalytics | null> {
+    if (!isSafeLedgerId(deviceId)) return null;
     const path = `${ANALYTICS_DIR}/${deviceId}/${dayKey}.json`;
     if (!(await this.fs.exists(path))) return null;
     try {
-      return parseDailyPriorityAnalytics(JSON.parse(await this.fs.read(path)));
+      const raw = await this.fs.read(path);
+      if (raw.length > MAX_SIDECAR_JSON_CHARS) return null;
+      return parseDailyPriorityAnalytics(JSON.parse(raw));
     } catch {
       return null;
     }
@@ -1505,10 +2129,16 @@ export class IrLedger {
 
     if (state.tombstones.size > 0) {
       const tombObj: Record<string, unknown> = {};
-      for (const path of [...state.tombstones.keys()].sort()) {
+      for (const path of [...state.tombstones.keys()].sort(compareCodeUnit)) {
+        if (FORBIDDEN_RECORD_KEYS.has(path)) continue;
         const t = state.tombstones.get(path);
         if (t !== undefined) {
-          tombObj[path] = t;
+          Object.defineProperty(tombObj, path, {
+            value: t,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
         }
       }
       const tombBytes = deterministicJsonStringify(tombObj);

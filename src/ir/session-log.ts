@@ -31,6 +31,7 @@ const KIND_LABEL: Record<IrEventKind, string> = {
   "mercy-postponed": "mercy postponed",
   "mercy-undone": "mercy undone",
   "anchor-repaired": "anchor repaired",
+  "anchor-needs-reanchor": "needs re-anchor",
   "anchor-detached": "anchor detached",
   promoted: "promoted",
   demoted: "demoted",

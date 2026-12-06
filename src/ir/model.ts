@@ -218,6 +218,8 @@ export interface SourceTombstone {
 // last-write-wins has nothing to destroy. The fold (src/ir/log.ts) is the sole
 // interpreter of `payload`; it owns conflict resolution and compaction.
 
+import { isSafeVaultRelativePath } from "./source-paths";
+
 export type IrEventKind =
   | "element-created"
   | "priority-set"
@@ -229,6 +231,7 @@ export type IrEventKind =
   | "mercy-postponed"
   | "mercy-undone"
   | "anchor-repaired"
+  | "anchor-needs-reanchor"
   | "anchor-detached"
   | "promoted"
   | "demoted"
@@ -257,10 +260,22 @@ export interface IrEvent {
 
 const IR_EVENT_KINDS = new Set<IrEventKind>([
   "element-created", "priority-set", "dismiss-set", "graded", "grade-undone", "card-reset",
-  "topic-advanced", "mercy-postponed", "mercy-undone", "anchor-repaired", "anchor-detached",
+  "topic-advanced", "mercy-postponed", "mercy-undone", "anchor-repaired", "anchor-needs-reanchor", "anchor-detached",
   "promoted", "demoted", "reparented", "source-tombstoned", "source-restored",
   "source-renamed", "element-deleted", "text-edited", "media-resumed", "metadata-set",
 ]);
+
+export function compareCodeUnit(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+export function compareEventOrder(
+  a: { lamport: number; id: string },
+  b: { lamport: number; id: string },
+): number {
+  if (a.lamport !== b.lamport) return a.lamport - b.lamport;
+  return compareCodeUnit(a.id, b.id);
+}
 
 function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -272,20 +287,21 @@ function finite(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
 
+export const FORBIDDEN_LEDGER_IDS = new Set(["__proto__", "constructor", "prototype"]);
 export const SAFE_LEDGER_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 export const SAFE_ELEMENT_ID_RE = /^[A-Za-z0-9_-]{1,2048}$/;
 export const SAFE_EVENT_ID_RE = /^[A-Za-z0-9_:-]{1,2048}$/;
 
 export function isSafeLedgerId(value: unknown): value is string {
-  return typeof value === "string" && SAFE_LEDGER_ID_RE.test(value);
+  return typeof value === "string" && SAFE_LEDGER_ID_RE.test(value) && !FORBIDDEN_LEDGER_IDS.has(value);
 }
 
 export function isSafeElementId(value: unknown): value is string {
-  return typeof value === "string" && SAFE_ELEMENT_ID_RE.test(value);
+  return typeof value === "string" && SAFE_ELEMENT_ID_RE.test(value) && !FORBIDDEN_LEDGER_IDS.has(value);
 }
 
 export function isSafeEventId(value: unknown): value is string {
-  return typeof value === "string" && SAFE_EVENT_ID_RE.test(value);
+  return typeof value === "string" && SAFE_EVENT_ID_RE.test(value) && !FORBIDDEN_LEDGER_IDS.has(value);
 }
 
 function isSafeTombstoneTarget(value: unknown, prefix: "el_tomb:" | "el_restored:"): boolean {
@@ -298,6 +314,10 @@ function isSafeTombstoneTarget(value: unknown, prefix: "el_tomb:" | "el_restored
 
 function nonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
+}
+
+function safeVaultPath(value: unknown): value is string {
+  return typeof value === "string" && isSafeVaultRelativePath(value);
 }
 
 function nonNegativeInteger(value: unknown): value is number {
@@ -366,7 +386,7 @@ function validMedia(value: unknown): boolean {
 
 function validAnchor(value: unknown): boolean {
   const anchor = record(value);
-  return !!anchor && nonEmptyString(anchor.sourcePath) && validQuote(anchor.quote) &&
+  return !!anchor && safeVaultPath(anchor.sourcePath) && validQuote(anchor.quote) &&
     (anchor.position === undefined || validPosition(anchor.position)) &&
     (anchor.blockId === undefined || nonEmptyString(anchor.blockId)) &&
     (anchor.spans === undefined || (Array.isArray(anchor.spans) && anchor.spans.every(validAnchorSpan))) &&
@@ -374,13 +394,18 @@ function validAnchor(value: unknown): boolean {
     (anchor.media === undefined || validMedia(anchor.media));
 }
 
-function validCard(value: unknown): boolean {
+const MAX_DATE_EPOCH_MS = 8.64e15;
+
+export function validCard(value: unknown): boolean {
   const card = record(value);
   return !!card && ["due", "stability", "difficulty", "elapsedDays", "scheduledDays", "reps", "lapses", "state"]
     .every((key) => finite(card[key])) &&
+    Math.abs(card.due as number) <= MAX_DATE_EPOCH_MS &&
+    (card.stability as number) >= 0 &&
     ["elapsedDays", "scheduledDays", "reps", "lapses", "state"].every((key) => nonNegativeInteger(card[key])) &&
+    (card.state as number) <= 3 &&
     (card.learningSteps === undefined || nonNegativeInteger(card.learningSteps)) &&
-    (card.lastReview === undefined || finite(card.lastReview));
+    (card.lastReview === undefined || (finite(card.lastReview) && Math.abs(card.lastReview as number) <= MAX_DATE_EPOCH_MS));
 }
 
 function validSchedule(value: unknown): boolean {
@@ -388,14 +413,20 @@ function validSchedule(value: unknown): boolean {
   return !!schedule && finite(schedule.due) && finite(schedule.interval) && finite(schedule.aFactor);
 }
 
+const MAX_REFERENCE_FIELD_CHARS = 2_048;
+
 function validReference(value: unknown): value is ReferenceMetadata {
   const ref = record(value);
   if (!ref) return false;
   const keys = ["title", "author", "date", "source", "link", "email", "comment"];
-  return keys.every((k) => ref[k] === undefined || typeof ref[k] === "string");
+  return keys.every(
+    (k) =>
+      ref[k] === undefined ||
+      (typeof ref[k] === "string" && (ref[k] as string).length <= MAX_REFERENCE_FIELD_CHARS),
+  );
 }
 
-function validElement(value: unknown): value is IrElement {
+export function validElement(value: unknown): value is IrElement {
   const element = record(value);
   return !!element && isSafeElementId(element.id) &&
     (element.type === "topic" || element.type === "extract" || element.type === "item") &&
@@ -406,7 +437,7 @@ function validElement(value: unknown): value is IrElement {
     typeof element.text === "string" &&
     (element.anchorState === "ok" || element.anchorState === "needs-reanchor" || element.anchorState === "detached") &&
     (element.anchor === undefined || validAnchor(element.anchor)) &&
-    (element.notePath === undefined || nonEmptyString(element.notePath)) &&
+    (element.notePath === undefined || safeVaultPath(element.notePath)) &&
     (element.card === undefined || validCard(element.card)) &&
     (element.schedule === undefined || validSchedule(element.schedule)) &&
     (element.schedulerOverride === undefined || nonEmptyString(element.schedulerOverride)) &&
@@ -476,17 +507,20 @@ export function validateIrEvent(value: unknown): string | null {
         (payload.operation === "complete" || finite(payload.newDue))
         ? null
         : "batchId and newDue are required";
-    case "reparented": return payload.parentId === null || nonEmptyString(payload.parentId) ? null : "parentId is invalid";
-    case "promoted": return nonEmptyString(payload.notePath) ? null : "notePath is required";
+    case "reparented": return payload.parentId === null || isSafeElementId(payload.parentId) ? null : "parentId is invalid";
+    case "promoted": return safeVaultPath(payload.notePath) ? null : "notePath must be a safe vault-relative path";
     case "source-tombstoned": {
       const tombstone = record(payload.tombstone);
-      return tombstone && nonEmptyString(tombstone.path) && typeof tombstone.title === "string" && finite(tombstone.deletedAt)
+      return tombstone && safeVaultPath(tombstone.path) && typeof tombstone.title === "string" && finite(tombstone.deletedAt)
         ? null : "tombstone is invalid";
     }
-    case "source-restored": return nonEmptyString(payload.path) ? null : "path is required";
-    case "source-renamed": return nonEmptyString(payload.oldPath) && nonEmptyString(payload.newPath) ? null : "rename paths are required";
+    case "source-restored": return safeVaultPath(payload.path) ? null : "path must be a safe vault-relative path";
+    case "source-renamed":
+      return safeVaultPath(payload.oldPath) && safeVaultPath(payload.newPath)
+        ? null : "rename paths must be safe vault-relative paths";
     case "text-edited": return typeof payload.text === "string" ? null : "text is required";
     case "anchor-repaired": return validAnchor(payload.anchor) ? null : "anchor is required";
+    case "anchor-needs-reanchor": return null;
     case "media-resumed": return finite(payload.resumeSec) && (payload.resumeSec as number) >= 0 ? null : "resumeSec must be >= 0";
     case "metadata-set":
       return (payload.conceptId === undefined || payload.conceptId === null || nonEmptyString(payload.conceptId)) &&
