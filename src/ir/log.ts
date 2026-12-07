@@ -10,6 +10,7 @@ import {
   clampPriority,
   compareCodeUnit,
   compareEventOrder,
+  isKnownIrEventKind,
   isReviewEvent,
   validElement,
   type IrElement,
@@ -142,6 +143,7 @@ export function foldFrom(
   const sortedEvents = batch.sort(compareEventOrder);
 
   for (const event of sortedEvents) {
+    if (!isKnownIrEventKind(event.kind)) continue;
     if (
       DUE_CHANGE_KINDS.has(event.kind) &&
       !(

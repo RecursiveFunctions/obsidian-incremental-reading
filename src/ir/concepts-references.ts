@@ -353,13 +353,67 @@ export function readReferenceFromFrontmatterWithSource(
       explicit: true,
     };
   }
-  // Fallback harvest from standard Obsidian bibliography frontmatter keys
+  // Fallback harvest from standard Obsidian / Zotero / Citations / CSL-JSON bibliography keys
+  const stripWiki = (s: string): string =>
+    s.replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2").replace(/\[\[([^\]]+)\]\]/g, "$1").trim();
+
+  const formatAuthorEntry = (entry: unknown): string | undefined => {
+    if (typeof entry === "string") {
+      const cleaned = stripWiki(entry);
+      return cleaned || undefined;
+    }
+    if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+      const obj = entry as Record<string, unknown>;
+      if (typeof obj.literal === "string" && obj.literal.trim()) return stripWiki(obj.literal);
+      const given = typeof obj.given === "string" ? obj.given.trim() : "";
+      const family = typeof obj.family === "string" ? obj.family.trim() : "";
+      const full = [given, family].filter(Boolean).join(" ");
+      return full ? stripWiki(full) : undefined;
+    }
+    return undefined;
+  };
+
+  const rawAuthors = fm.author ?? fm.authors;
+  const authorVal = Array.isArray(rawAuthors)
+    ? rawAuthors.map(formatAuthorEntry).filter((x): x is string => Boolean(x)).join("; ") || undefined
+    : formatAuthorEntry(rawAuthors);
+
+  const rawVenue =
+    fm.source ??
+    fm.publication ??
+    fm.journal ??
+    fm["container-title"] ??
+    fm.booktitle ??
+    fm.publisher;
+  const sourceVal = typeof rawVenue === "string" ? stripWiki(rawVenue) || undefined : undefined;
+
+  const rawDoi = typeof fm.doi === "string" ? fm.doi.trim() : "";
+  const doiLink = rawDoi
+    ? /^[a-z][a-z0-9+.-]*:/i.test(rawDoi)
+      ? rawDoi
+      : `doi:${rawDoi.replace(/^doi:\s*/i, "")}`
+    : undefined;
+  const linkVal = typeof fm.url === "string" && fm.url.trim() ? fm.url.trim() : doiLink;
+
+  const rawDate = fm.date ?? fm.year ?? fm.published ?? fm.issued;
+  const dateVal =
+    typeof rawDate === "string" || typeof rawDate === "number" ? String(rawDate).trim() || undefined : undefined;
+
+  const hasBibSignal = Boolean(
+    authorVal || sourceVal || linkVal || dateVal || (typeof fm.citekey === "string" && fm.citekey.trim()),
+  );
+  const titleVal =
+    hasBibSignal && typeof fm.title === "string" && fm.title.trim()
+      ? stripWiki(fm.title)
+      : undefined;
+
   return {
     ref: normalizeReference({
-      author: typeof fm.author === "string" ? fm.author : undefined,
-      source: typeof fm.source === "string" ? fm.source : undefined,
-      link: typeof fm.url === "string" ? fm.url : undefined,
-      date: typeof fm.date === "string" || typeof fm.date === "number" ? String(fm.date) : undefined,
+      title: titleVal,
+      author: authorVal,
+      source: sourceVal,
+      link: linkVal,
+      date: dateVal,
     }),
     explicit: false,
   };

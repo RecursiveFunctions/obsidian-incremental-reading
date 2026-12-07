@@ -5803,7 +5803,7 @@ export default class IncrementalReadingPlugin extends Plugin {
     }
     const state = await this.ledger.load();
     const elements = Array.from(state.elements.values());
-    const tsv = toAnkiTsv(elements, { deck: this.settings.ankiDeckName });
+    const tsv = toAnkiTsv(elements, { deck: this.settings.ankiDeckName, html: true });
     const outPath = "anki-ir.tsv";
     await this.app.vault.adapter.write(outPath, tsv);
     const itemCount = elements.filter(

@@ -41,16 +41,17 @@ import {
   type Sm20Matrix,
 } from "./sm20-matrix";
 import { formatLocalDateMs } from "./stats";
-import { storedDifficultyTo01 } from "./sm20-scheduler";
+import { smGradeToFsrsGrade, storedDifficultyTo01 } from "./sm20-scheduler";
+import { epochMsToDelphiDate } from "./sm-collection-import";
 
 const MS_PER_DAY = 86_400_000;
-const DELPHI_EPOCH_MS = Date.UTC(1899, 11, 30);
 const REAL48_BIAS = 129;
 const REAL48_MANTISSA_SCALE = Math.pow(2, 39);
 const MAX_EXCHANGE_CHARS = 32 * 1024 * 1024;
 const MAX_XML_NESTING_DEPTH = 64;
 const MAX_EXCHANGE_ELEMENTS = 50_000;
-const HTML_TAG_DETECT_RE = /<[a-z!/][^>]*>/i;
+const HTML_TAG_DETECT_RE =
+  /<(?:!doctype|!--|\/?(?:html|head|body|div|span|p|br|hr|b|strong|i|em|u|s|del|sub|sup|ul|ol|li|dl|dt|dd|table|thead|tbody|tr|th|td|h[1-6]|blockquote|pre|code|a|img|font|center|style|script|iframe|svg|object|embed|meta|link|base|form|input|button|select|textarea|audio|video|source)\b)/i;
 
 function sanitizeImportedRichText(raw: string): string {
   const clean = raw.replace(/\0/g, "");
@@ -216,15 +217,84 @@ function readDirectXmlTag(xmlChunk: string, tag: string): string | null {
 }
 
 /**
- * Parse an exchange-file date field. A bare `YYYY-MM-DD` value denotes a
- * calendar day in the author's timezone, so read it as local midnight —
- * `Date.parse` would treat it as UTC midnight, shifting the day for every
- * non-UTC user (#137 family). Full ISO timestamps keep `Date.parse` semantics.
+ * Parse an exchange-file date field across ISO (`YYYY-MM-DD`, `YYYY.MM.DD`),
+ * European SuperMemo desktop (`DD.MM.YYYY`, `DD-MM-YYYY`), and slash-delimited
+ * (`MM/DD/YYYY` or `DD/MM/YYYY`) calendar dates in the user's local timezone.
+ * Full ISO timestamps with an explicit offset or `T` keep `Date.parse` semantics.
  */
-function parseExchangeDateMs(raw: string): number {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw.trim());
-  if (!m) return Date.parse(raw);
-  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime();
+export function parseExchangeDateMs(raw: string): number {
+  const s = raw.trim();
+  if (!s) return NaN;
+
+  // YYYY-MM-DD, YYYY.MM.DD, YYYY/MM/DD (with optional HH:MM[:SS])
+  const ymd = /^(\d{4})[-./](\d{1,2})[-./](\d{1,2})(?:[ T]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(s);
+  if (ymd) {
+    const [, y, m, d, hh, mm, ss] = ymd;
+    const year = Number(y);
+    const month = Number(m);
+    const day = Number(d);
+    if (month < 1 || month > 12 || day < 1 || day > 31) return NaN;
+    return new Date(year, month - 1, day, Number(hh ?? 0), Number(mm ?? 0), Number(ss ?? 0)).getTime();
+  }
+
+  // DD.MM.YYYY or DD-MM-YYYY (SuperMemo European desktop locale, optional HH:MM[:SS])
+  const dmyDot = /^(\d{1,2})[.-](\d{1,2})[.-](\d{4})(?:[ T]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(s);
+  if (dmyDot) {
+    const [, d, m, y, hh, mm, ss] = dmyDot;
+    const day = Number(d);
+    const month = Number(m);
+    const year = Number(y);
+    if (month < 1 || month > 12 || day < 1 || day > 31) return NaN;
+    return new Date(year, month - 1, day, Number(hh ?? 0), Number(mm ?? 0), Number(ss ?? 0)).getTime();
+  }
+
+  // Slash-delimited: MM/DD/YYYY when first <= 12, else DD/MM/YYYY when first > 12
+  const slashed = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[ T]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(s);
+  if (slashed) {
+    const [, aRaw, bRaw, yRaw, hh, mm, ss] = slashed;
+    const a = Number(aRaw);
+    const b = Number(bRaw);
+    const year = Number(yRaw);
+    const [month, day] = a > 12 ? [b, a] : [a, b];
+    if (month < 1 || month > 12 || day < 1 || day > 31) return NaN;
+    return new Date(year, month - 1, day, Number(hh ?? 0), Number(mm ?? 0), Number(ss ?? 0)).getTime();
+  }
+
+  return Date.parse(s);
+}
+
+interface ParsedXmlRepRow {
+  rep: number;
+  lapses: number;
+  dateMs: number;
+  smGrade: 0 | 1 | 2 | 3 | 4 | 5;
+  intervalDays: number;
+}
+
+function parseSuperMemoXmlRepHist(rawRepHist: string | null, fallbackNowMs: number): ParsedXmlRepRow[] {
+  if (!rawRepHist || !rawRepHist.trim()) return [];
+  const rows: ParsedXmlRepRow[] = [];
+  const entries = rawRepHist.split(/[;\r\n]+/).slice(0, 10_000);
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i]!.trim();
+    if (!entry) continue;
+    const gradeMatch = /\bGrade\s*[:=]\s*(\d+)/i.exec(entry);
+    const intMatch = /\b(?:Int|Interval)\s*[:=]\s*(\d+)/i.exec(entry);
+    if (!gradeMatch && !intMatch) continue;
+    const repMatch = /\b(?:Rep|Repetitions)\s*[:=]\s*(\d+)/i.exec(entry);
+    const lapsesMatch = /\bLapses\s*[:=]\s*(\d+)/i.exec(entry);
+    const dateMatch = /\bDate\s*[:=]\s*([^\s;]+)/i.exec(entry);
+    const parsedDateMs = dateMatch ? parseExchangeDateMs(dateMatch[1]!) : NaN;
+    const rawGrade = clamp(Math.round(Number(gradeMatch?.[1] ?? 4)), 0, 5) as 0 | 1 | 2 | 3 | 4 | 5;
+    rows.push({
+      rep: Math.max(1, Math.round(Number(repMatch?.[1] ?? rows.length + 1))),
+      lapses: Math.max(0, Math.round(Number(lapsesMatch?.[1] ?? 0))),
+      dateMs: Number.isFinite(parsedDateMs) ? parsedDateMs : fallbackNowMs,
+      smGrade: rawGrade,
+      intervalDays: Math.max(0, Math.round(Number(intMatch?.[1] ?? 1))),
+    });
+  }
+  return rows;
 }
 
 interface ParsedXmlNode {
@@ -350,7 +420,12 @@ export function parseSuperMemoXmlCollection(
       if (/\{\{c\d+(?:::|:=)/.test(cleanQ)) {
         bodyText = cleanQ;
       } else if (cleanA) {
-        bodyText = cleanQ ? `${cleanQ}\n\n${wrapCloze(cleanA, 1)}` : wrapCloze(cleanA, 1);
+        const blankCount = cleanQ.match(/\[\.\.\.\]/g)?.length ?? 0;
+        if (blankCount === 1) {
+          bodyText = cleanQ.replace("[...]", () => wrapCloze(cleanA, 1));
+        } else {
+          bodyText = cleanQ ? `${cleanQ}\n\n${wrapCloze(cleanA, 1)}` : wrapCloze(cleanA, 1);
+        }
       } else {
         bodyText = cleanQ || title;
       }
@@ -426,6 +501,51 @@ export function parseSuperMemoXmlCollection(
       target: id,
       payload: { element: el },
     });
+
+    if (irType === "item" && el.card) {
+      const repRows = parseSuperMemoXmlRepHist(readDirectXmlTag(hdr, "RepHist"), lastRevMs);
+      for (let rIdx = 0; rIdx < repRows.length; rIdx += 1) {
+        const row = repRows[rIdx]!;
+        const prevRow = rIdx > 0 ? repRows[rIdx - 1] : undefined;
+        const isFinal = rIdx === repRows.length - 1;
+        const elapsedDays = prevRow
+          ? Math.max(0, Math.round((row.dateMs - prevRow.dateMs) / MS_PER_DAY))
+          : 0;
+        const scheduledDays = Math.max(1, row.intervalDays || el.card.scheduledDays || 1);
+        const histCard: StoredCard = isFinal
+          ? {
+              ...el.card,
+              elapsedDays,
+              lastReview: el.card.lastReview ?? row.dateMs,
+            }
+          : {
+              due: row.dateMs + scheduledDays * MS_PER_DAY,
+              stability: Math.max(0.7, scheduledDays),
+              difficulty: el.card.difficulty,
+              elapsedDays,
+              scheduledDays,
+              reps: row.rep,
+              lapses: row.lapses,
+              state: 2,
+              learningSteps: 0,
+              lastReview: row.dateMs,
+            };
+        events.push({
+          id: newEventId(),
+          ts: row.dateMs,
+          lamport: lamport++,
+          device: deviceId,
+          kind: "graded",
+          target: id,
+          payload: {
+            card: histCard,
+            grade: smGradeToFsrsGrade(row.smGrade),
+            smGrade: row.smGrade,
+            scheduler: "sm20",
+          },
+        });
+      }
+    }
 
     if (depth < MAX_XML_NESTING_DEPTH) {
       for (let i = node.children.length - 1; i >= 0; i -= 1) {
@@ -594,10 +714,6 @@ function numberToReal48Hex(value: number): string {
   bytes[4] = (low32 >>> 24) & 0xff;
   bytes[5] = top7 | (neg ? 0x80 : 0);
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-function epochMsToDelphiDate(ms: number): number {
-  return (ms - DELPHI_EPOCH_MS) / MS_PER_DAY;
 }
 
 /**

@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/RecursiveFunctions/obsidian-incremental-reading/blob/main/schemas/ir-inbox-envelope.schema.json",
+  "title": "IrInboxEnvelopeV1",
+  "description": "Shared data exchange envelope between browser capture producers (IR Capture extension, scripts, CLI tools) and the Obsidian Incremental Reading plugin (<vault>/.ir/inbox/cap_*.json and obsidian://ir-capture?payload=...). Missing optional fields are omitted rather than null.",
+  "type": "object",
+  "required": ["schemaVersion", "id", "createdAt", "items"],
+  "properties": {
+    "schemaVersion": {
+      "description": "Envelope schema major version. Producers MUST send integer 1; consumers tolerate '1', '1.0', '1.0.0', and '0.1.0' and log normalized versions.",
+      "enum": [1, "1", "1.0", "1.0.0", "0.1.0"]
+    },
+    "id": {
+      "description": "Unique envelope identifier scoped to one capture action (canonical format: cap_<utc_epoch_ms>_<random8>, matching .ir/inbox/cap_*.json). Consumers normalize non-prefixed IDs to cap_<id> for URI payloads.",
+      "type": "string",
+      "pattern": "^cap_[A-Za-z0-9_.-]{1,156}$"
+    },
+    "createdAt": {
+      "description": "Envelope creation timestamp in UTC epoch milliseconds (unit: ms since 1970-01-01T00:00:00Z). Consumers also tolerate UTC epoch seconds (1e9..1e11) and ISO-8601 date-time strings.",
+      "oneOf": [
+        { "type": "number", "minimum": 1 },
+        { "type": "string", "format": "date-time" }
+      ]
+    },
+    "items": {
+      "description": "Ordered list of captured learning elements (1 to 500 items per envelope).",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 500,
+      "items": {
+        "oneOf": [
+          { "$ref": "#/$defs/CapturedTopicItem" },
+          { "$ref": "#/$defs/CapturedExtractOrClozeItem" },
+          { "$ref": "#/$defs/CapturedMediaClipItem" }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "PriorityPercentile": {
+      "description": "Collection-wide priority percentile in [0, 100], where 0 is highest urgency (reviewed first) and 100 is lowest urgency. Producers send a finite number; consumers also tolerate numeric strings such as '22.5' or '22.5%' and clamp out-of-range numbers to [0, 100]. When omitted on topics, defaults to 33.",
+      "oneOf": [
+        { "type": "number", "minimum": 0, "maximum": 100 },
+        { "type": "string", "pattern": "^-?\\d+(?:\\.\\d+)?%?$" }
+      ]
+    },
+    "CaptureReference": {
+      "description": "Source provenance metadata (SuperMemo TReferences equivalent), propagated automatically to child extracts and items.",
+      "type": "object",
+      "required": ["link"],
+      "properties": {
+        "title": { "type": "string", "maxLength": 500 },
+        "author": { "type": "string", "maxLength": 300 },
+        "date": {
+          "description": "Publication calendar date (prefer ISO-8601 YYYY-MM-DD). Consumers also accept alias 'published'.",
+          "type": "string",
+          "maxLength": 100
+        },
+        "source": { "type": "string", "maxLength": 300 },
+        "link": {
+          "description": "Canonical HTTP/HTTPS source URL with tracking query parameters (utm_*, fbclid, gclid) and fragments stripped. Consumers also accept alias 'url'.",
+          "type": "string",
+          "format": "uri"
+        }
+      }
+    },
+    "CapturedTopicItem": {
+      "description": "A captured web article or document imported as an Incremental Reading topic note.",
+      "type": "object",
+      "required": ["kind", "url", "title", "markdown", "priority", "reference"],
+      "properties": {
+        "kind": { "const": "topic" },
+        "url": { "type": "string", "format": "uri" },
+        "title": { "type": "string", "maxLength": 500 },
+        "markdown": { "type": "string", "maxLength": 500000 },
+        "priority": { "$ref": "#/$defs/PriorityPercentile" },
+        "concept": { "type": "string", "maxLength": 200 },
+        "targetFolder": {
+          "description": "POSIX vault-relative destination folder (forward slashes, no leading '/', no '..' segments).",
+          "type": "string",
+          "maxLength": 300
+        },
+        "reference": { "$ref": "#/$defs/CaptureReference" }
+      }
+    },
+    "CapturedExtractOrClozeItem": {
+      "description": "A captured passage ('extract') or flashcard deletion ('cloze') attached to a parent web source.",
+      "type": "object",
+      "required": ["kind", "parentUrl", "parentTitle", "selectionMarkdown", "reference"],
+      "properties": {
+        "kind": { "enum": ["extract", "cloze"] },
+        "parentUrl": { "type": "string", "format": "uri" },
+        "parentTitle": { "type": "string", "maxLength": 500 },
+        "selectionMarkdown": { "type": "string", "maxLength": 500000 },
+        "clozeHint": { "type": "string", "maxLength": 200 },
+        "priority": { "$ref": "#/$defs/PriorityPercentile" },
+        "concept": { "type": "string", "maxLength": 200 },
+        "reference": { "$ref": "#/$defs/CaptureReference" }
+      }
+    },
+    "CapturedMediaClipItem": {
+      "description": "A timestamped video or audio segment (e.g. YouTube clip) with start/stop bounds in seconds.",
+      "type": "object",
+      "required": ["kind", "url", "title", "startSec", "stopSec", "reference"],
+      "properties": {
+        "kind": { "const": "media-clip" },
+        "url": { "type": "string", "format": "uri" },
+        "title": { "type": "string", "maxLength": 500 },
+        "startSec": {
+          "description": "Clip start offset in seconds from media start (>= 0, unit: s), or 'MM:SS' / 'HH:MM:SS' string.",
+          "oneOf": [
+            { "type": "number", "minimum": 0 },
+            { "type": "string" }
+          ]
+        },
+        "stopSec": {
+          "description": "Clip end offset in seconds from media start (> startSec, unit: s), or 'MM:SS' / 'HH:MM:SS' string.",
+          "oneOf": [
+            { "type": "number", "minimum": 1 },
+            { "type": "string" }
+          ]
+        },
+        "transcript": { "type": "string", "maxLength": 500000 },
+        "priority": { "$ref": "#/$defs/PriorityPercentile" },
+        "concept": { "type": "string", "maxLength": 200 },
+        "reference": { "$ref": "#/$defs/CaptureReference" }
+      }
+    }
+  }
+}

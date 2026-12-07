@@ -1,10 +1,18 @@
 export const MIN_INTERVAL_U16_DAYS = 1;
 export const MAX_LAST_REPETITION_DAY = 0x7ffe;
-const MS_PER_DAY = 86_400_000;
-const DELPHI_EPOCH_MS = Date.UTC(1899, 11, 30);
 
 function epochMsToDelphiDate(ms: number): number {
-  return (ms - DELPHI_EPOCH_MS) / MS_PER_DAY;
+  const d = new Date(ms);
+  const localWallUtcMs = Date.UTC(
+    d.getFullYear(),
+    d.getMonth(),
+    d.getDate(),
+    d.getHours(),
+    d.getMinutes(),
+    d.getSeconds(),
+    d.getMilliseconds(),
+  );
+  return (localWallUtcMs - Date.UTC(1899, 11, 30)) / 86_400_000;
 }
 
 /** `Str_ReviewDateVsIntervalDiscrepancyIn` (`0x00d1efe0`). */

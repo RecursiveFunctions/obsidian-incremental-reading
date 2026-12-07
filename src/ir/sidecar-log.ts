@@ -11,6 +11,7 @@
  */
 
 import { newEventId, type DeviceId, type ElementId } from "./ids";
+import { diagnostics } from "./diagnostics";
 import {
   compareCodeUnit,
   compareEventOrder,
@@ -18,6 +19,7 @@ import {
   isSafeEventId,
   isSafeLedgerId,
   SAFE_ELEMENT_ID_RE,
+  SAFE_FUTURE_KIND_RE,
 } from "./model";
 import type { Bookmark, BookmarkMap } from "./bookmark";
 import {
@@ -84,6 +86,12 @@ const SIDECAR_KINDS = new Set<SidecarEventKind>([
   "auto-postpone-set",
   "sm20-baseline-set",
 ]);
+
+export function isKnownSidecarEventKind(kind: unknown): kind is SidecarEventKind {
+  return typeof kind === "string" && SIDECAR_KINDS.has(kind as SidecarEventKind);
+}
+
+const warnedSidecarKinds = new Set<string>();
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -192,6 +200,32 @@ export function validateSidecarEvent(raw: unknown): string | null {
   }
 }
 
+export function validateSidecarEventForRead(raw: unknown): {
+  issue: string | null;
+  unknownKind?: string;
+} {
+  if (!isRecord(raw)) return { issue: "sidecar event must be an object" };
+  if (isKnownSidecarEventKind(raw.kind)) {
+    return { issue: validateSidecarEvent(raw) };
+  }
+  if (!isSafeEventId(raw.id)) return { issue: "id must be a safe event id" };
+  if (!isFiniteNumber(raw.ts)) return { issue: "ts must be finite" };
+  if (!Number.isInteger(raw.lamport) || (raw.lamport as number) < 0) {
+    return { issue: "lamport must be a non-negative integer" };
+  }
+  if (!isSafeLedgerId(raw.device)) return { issue: "device must be a safe device id" };
+  if (
+    typeof raw.kind !== "string" ||
+    !SAFE_FUTURE_KIND_RE.test(raw.kind) ||
+    FORBIDDEN_LEDGER_IDS.has(raw.kind)
+  ) {
+    return { issue: "unsupported sidecar event kind" };
+  }
+  if (!isSafeSidecarKey(raw.key)) return { issue: "key must be a safe sidecar key" };
+  if (!isRecord(raw.payload)) return { issue: "payload must be an object" };
+  return { issue: null, unknownKind: raw.kind };
+}
+
 export function parseSidecarJsonl(path: string, content: string): SidecarEvent[] {
   const out: SidecarEvent[] = [];
   const lines = content.split("\n");
@@ -201,9 +235,19 @@ export function parseSidecarJsonl(path: string, content: string): SidecarEvent[]
     const isFinalUnterminated = i === lines.length - 1 && !content.endsWith("\n");
     try {
       const parsed = JSON.parse(trimmed) as unknown;
-      const issue = validateSidecarEvent(parsed);
+      const { issue, unknownKind } = validateSidecarEventForRead(parsed);
       if (issue) {
         throw new Error(issue);
+      }
+      if (unknownKind) {
+        const warnKey = `${path}:${unknownKind}`;
+        if (!warnedSidecarKinds.has(warnKey)) {
+          warnedSidecarKinds.add(warnKey);
+          diagnostics.warn(
+            "sidecar-log",
+            `Skipping unknown future sidecar event kind "${unknownKind}" in ${path}; update Incremental Reading to apply it.`,
+          );
+        }
       }
       out.push(parsed as SidecarEvent);
     } catch (err) {
@@ -255,6 +299,7 @@ export function foldSidecarEvents(
 
   for (const ev of sorted) {
     if (ev.lamport > maxLamport) maxLamport = ev.lamport;
+    if (!isKnownSidecarEventKind(ev.kind)) continue;
     switch (ev.kind) {
       case "bookmark-set": {
         const b = ev.payload.bookmark as Bookmark;

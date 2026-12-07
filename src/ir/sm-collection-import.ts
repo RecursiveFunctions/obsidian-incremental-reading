@@ -176,9 +176,34 @@ export interface SmCollectionImportPlan {
   };
 }
 
+export function epochMsToDelphiDate(ms: number): number {
+  const d = new Date(ms);
+  const localWallUtcMs = Date.UTC(
+    d.getFullYear(),
+    d.getMonth(),
+    d.getDate(),
+    d.getHours(),
+    d.getMinutes(),
+    d.getSeconds(),
+    d.getMilliseconds(),
+  );
+  return (localWallUtcMs - DELPHI_EPOCH_MS) / MS_PER_DAY;
+}
+
 export function delphiDateToEpochMs(tDateTime: number): number | null {
   if (!Number.isFinite(tDateTime) || tDateTime <= 1) return null;
-  const ms = DELPHI_EPOCH_MS + Math.round(tDateTime * MS_PER_DAY);
+  const localWallUtcMs = DELPHI_EPOCH_MS + Math.round(tDateTime * MS_PER_DAY);
+  if (!Number.isFinite(localWallUtcMs) || Math.abs(localWallUtcMs) > MAX_VALID_EPOCH_MS) return null;
+  const w = new Date(localWallUtcMs);
+  const ms = new Date(
+    w.getUTCFullYear(),
+    w.getUTCMonth(),
+    w.getUTCDate(),
+    w.getUTCHours(),
+    w.getUTCMinutes(),
+    w.getUTCSeconds(),
+    w.getUTCMilliseconds(),
+  ).getTime();
   if (!Number.isFinite(ms) || Math.abs(ms) > MAX_VALID_EPOCH_MS) return null;
   return ms;
 }

@@ -6,6 +6,7 @@
  * zero-network bundle gate stays clean.
  */
 
+import { diagnostics } from "./diagnostics";
 import { stripRemoteMarkdownImages } from "./html-to-markdown";
 import { parseMediaTimestamp } from "./media";
 import { clampPriority, type ReferenceMetadata } from "./model";
@@ -371,14 +372,41 @@ export function parseInboxEnvelope(rawJson: string): IrInboxEnvelopeV1 | null {
   if (!isSupportedEnvelopeVersion(rec.schemaVersion) || !Array.isArray(rec.items)) {
     return null;
   }
-  const id =
-    cleanString(rec.id, 160)?.replace(/[^a-zA-Z0-9_.-]/g, "_") ??
-    `cap_${Date.now()}`;
-  const createdAt = parseInboxEpochMs(rec.createdAt);
+  const rawCleanedId = cleanString(rec.id, 160)?.replace(/[^a-zA-Z0-9_.-]/g, "_");
+  const id = !rawCleanedId
+    ? `cap_${Date.now()}`
+    : rawCleanedId.startsWith("cap_")
+      ? rawCleanedId
+      : `cap_${rawCleanedId.slice(0, 156)}`;
+  if (rawCleanedId && !rawCleanedId.startsWith("cap_")) {
+    diagnostics.debug("inbox", `Normalized non-prefixed inbox envelope id to ${id}`);
+  }
+  if (rec.schemaVersion !== 1) {
+    diagnostics.debug(
+      "inbox",
+      `Normalized inbox envelope ${id} schemaVersion from ${String(rec.schemaVersion)} to 1`,
+    );
+  }
+  const rawCreated = rec.createdAt;
+  const createdAt = parseInboxEpochMs(rawCreated);
+  if (
+    typeof rawCreated !== "number" ||
+    !Number.isFinite(rawCreated) ||
+    (rawCreated >= 1e9 && rawCreated < 1e11)
+  ) {
+    diagnostics.debug("inbox", `Normalized inbox envelope ${id} createdAt to UTC epoch ms`);
+  }
+  const slicedRawItems = rec.items.slice(0, MAX_ENVELOPE_ITEMS);
   const items: IrInboxItem[] = [];
-  for (const rawItem of rec.items.slice(0, MAX_ENVELOPE_ITEMS)) {
+  for (const rawItem of slicedRawItems) {
     const item = parseInboxItem(rawItem);
     if (item) items.push(item);
+  }
+  if (items.length < slicedRawItems.length) {
+    diagnostics.warn(
+      "inbox",
+      `Inbox envelope ${id}: skipped ${slicedRawItems.length - items.length} invalid item(s)`,
+    );
   }
   if (items.length === 0) return null;
   return {
@@ -458,6 +486,14 @@ export async function consumeInboxFilesWithPort(
     return { scannedFiles: 0, importedItems: 0, skippedFiles: 0, failedFiles: 0 };
   }
   const listed = await fs.list(INBOX_DIR_PATH);
+  for (const f of listed.files) {
+    if (f.endsWith(".json") && !SAFE_INBOX_FILE_RE.test(f)) {
+      diagnostics.warn(
+        "inbox",
+        `Ignoring inbox file with non-conformant filename: ${f} (expected .ir/inbox/cap_*.json)`,
+      );
+    }
+  }
   const jsonFiles = listed.files
     .filter((f) => SAFE_INBOX_FILE_RE.test(f))
     .sort()
@@ -475,6 +511,10 @@ export async function consumeInboxFilesWithPort(
       if (typeof fs.stat === "function") {
         const st = await fs.stat(filePath);
         if (st && st.size > MAX_ENVELOPE_JSON_CHARS) {
+          diagnostics.warn(
+            "inbox",
+            `Skipping oversized inbox file ${filePath} (${st.size} bytes > ${MAX_ENVELOPE_JSON_CHARS})`,
+          );
           skippedFiles += 1;
           continue;
         }
@@ -484,6 +524,7 @@ export async function consumeInboxFilesWithPort(
       if (!env) {
         // Do NOT remove unparseable files: a browser or sync client may still
         // be mid-write (torn write), and deleting it would lose user data.
+        diagnostics.warn("inbox", `Skipping unparseable or mid-write inbox file ${filePath}`);
         skippedFiles += 1;
         continue;
       }

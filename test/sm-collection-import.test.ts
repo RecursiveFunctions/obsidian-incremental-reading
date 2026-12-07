@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   decodeRichCompon,
   delphiDateToEpochMs,
+  epochMsToDelphiDate,
   planSmCollectionImport,
   type SmSourceFs,
 } from "../src/ir/sm-collection-import";
@@ -24,7 +25,7 @@ const DAY_MS = 86_400_000;
 const DELPHI_EPOCH_MS = Date.UTC(1899, 11, 30);
 
 function epochMsToDelphi(ms: number): number {
-  return (ms - DELPHI_EPOCH_MS) / DAY_MS;
+  return epochMsToDelphiDate(ms);
 }
 
 function makeMemRecord(position: number, length: number, slot = 0, listValue = 0): Uint8Array {

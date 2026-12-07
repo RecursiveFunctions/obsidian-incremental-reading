@@ -27,10 +27,13 @@ import { diagnostics } from "./diagnostics";
 import {
   compareCodeUnit,
   compareEventOrder,
+  FORBIDDEN_LEDGER_IDS,
+  isKnownIrEventKind,
   isReviewEvent,
   isSafeElementId,
   isSafeLedgerId,
   validateIrEvent,
+  validateIrEventForRead,
   type IrElement,
   type IrEvent,
 } from "./model";
@@ -462,6 +465,8 @@ export class IrLedger {
     this.readyBarrier = barrier;
   }
 
+  private warnedUnknownEventKinds = new Set<string>();
+
   private async awaitReady(): Promise<void> {
     if (this.readyBarrier) await this.readyBarrier();
   }
@@ -811,8 +816,18 @@ export class IrLedger {
       if (trimmedLine) {
         try {
           const event = JSON.parse(trimmedLine) as unknown;
-          const issue = validateIrEvent(event);
+          const { issue, unknownKind } = validateIrEventForRead(event);
           if (issue) throw new Error(issue);
+          if (unknownKind) {
+            const warnKey = `${path}:${unknownKind}`;
+            if (!this.warnedUnknownEventKinds.has(warnKey)) {
+              this.warnedUnknownEventKinds.add(warnKey);
+              diagnostics.warn(
+                "ledger",
+                `Skipping unknown future event kind "${unknownKind}" in ${path}; update Incremental Reading to apply it.`,
+              );
+            }
+          }
           out.push(event as IrEvent);
         } catch (error) {
           throw new Error(`IrLedger: invalid JSONL in ${path} at line ${index + 1}: ${(error as Error).message}`);
@@ -1285,9 +1300,12 @@ export class IrLedger {
 
     // A checkpoint covers a lamport prefix. An uncovered event below the
     // watermark would have to be replayed *before* already-folded events, so
-    // the only correct response is a full rebuild.
+    // the only correct response is a full rebuild (unknown future kinds stay
+    // uncovered without triggering rebuilds until a newer version knows them).
     for (const event of uncovered) {
-      if (event.lamport <= checkpoint.watermark) return this.rebuildViewWithoutShardLock(true);
+      if (isKnownIrEventKind(event.kind) && event.lamport <= checkpoint.watermark) {
+        return this.rebuildViewWithoutShardLock(true);
+      }
     }
 
     // An undo of a grade already folded into the checkpoint cannot be applied
@@ -1321,7 +1339,11 @@ export class IrLedger {
     let watermark = 0;
     for (const event of events) watermark = Math.max(watermark, event.lamport);
     if (write) {
-      const covered = new Map(events.map((event) => [event.id, eventDigest(event)] as const));
+      const covered = new Map(
+        events
+          .filter((event) => isKnownIrEventKind(event.kind))
+          .map((event) => [event.id, eventDigest(event)] as const),
+      );
       await this.writeCheckpointWithoutLock(intermediate, covered, watermark, Date.now());
     }
     return viewFromIntermediate(intermediate, watermark, events);
@@ -1383,7 +1405,11 @@ export class IrLedger {
         return { built: false, events: events.length };
       }
       const intermediate = foldIntermediate(events, { conflict: this.opts.conflict });
-      const covered = new Map(events.map((event) => [event.id, eventDigest(event)] as const));
+      const covered = new Map(
+        events
+          .filter((event) => isKnownIrEventKind(event.kind))
+          .map((event) => [event.id, eventDigest(event)] as const),
+      );
       let watermark = 0;
       for (const event of events) watermark = Math.max(watermark, event.lamport);
       await this.writeCheckpointWithoutLock(intermediate, covered, watermark, now);
@@ -1428,10 +1454,11 @@ export class IrLedger {
     }
 
     const undoable = findLastUndoableGrade(localEvents);
+    const unknownFutureEvents = localEvents.filter((e) => !isKnownIrEventKind(e.kind));
     const result = compact(localEvents, now, {
       maxEvents,
       maxAgeDays,
-      mustKeep: undoable ? [undoable] : [],
+      mustKeep: [...(undoable ? [undoable] : []), ...unknownFutureEvents],
     });
 
     const compactedAway = [...result.archived, ...result.dropped];
@@ -1508,12 +1535,18 @@ export class IrLedger {
     if (!checkpoint) {
       const all = await this.loadEventsWithoutShardLock();
       const intermediate = foldIntermediate(all, { conflict: this.opts.conflict });
-      const covered = new Map(all.map((event) => [event.id, eventDigest(event)] as const));
+      const covered = new Map(
+        all
+          .filter((event) => isKnownIrEventKind(event.kind))
+          .map((event) => [event.id, eventDigest(event)] as const),
+      );
       let watermark = 0;
       for (const event of all) watermark = Math.max(watermark, event.lamport);
       await this.writeCheckpointWithoutLock(intermediate, covered, watermark, now);
     } else {
-      const newly = compactedAway.filter((event) => !checkpoint.covered.has(event.id));
+      const newly = compactedAway.filter(
+        (event) => isKnownIrEventKind(event.kind) && !checkpoint.covered.has(event.id),
+      );
       if (newly.length > 0) {
         let minLamport = Number.POSITIVE_INFINITY;
         let watermark = checkpoint.watermark;

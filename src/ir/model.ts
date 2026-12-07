@@ -291,6 +291,11 @@ export const FORBIDDEN_LEDGER_IDS = new Set(["__proto__", "constructor", "protot
 export const SAFE_LEDGER_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 export const SAFE_ELEMENT_ID_RE = /^[A-Za-z0-9_-]{1,2048}$/;
 export const SAFE_EVENT_ID_RE = /^[A-Za-z0-9_:-]{1,2048}$/;
+export const SAFE_FUTURE_KIND_RE = /^[a-z][a-z0-9-]{1,63}$/;
+
+export function isKnownIrEventKind(kind: unknown): kind is IrEventKind {
+  return typeof kind === "string" && IR_EVENT_KINDS.has(kind as IrEventKind);
+}
 
 export function isSafeLedgerId(value: unknown): value is string {
   return typeof value === "string" && SAFE_LEDGER_ID_RE.test(value) && !FORBIDDEN_LEDGER_IDS.has(value);
@@ -529,6 +534,47 @@ export function validateIrEvent(value: unknown): string | null {
         : "metadata-set payload is invalid";
     default: return null;
   }
+}
+
+/**
+ * Forward-compatible shard/archive validator for cross-version sync:
+ * known event kinds undergo full strict payload validation, while unknown
+ * future event kinds from a newer plugin version pass if their envelope
+ * (`id`, `ts`, `lamport`, `device`, `kind`, `target`, `payload`) is well-formed.
+ */
+export function validateIrEventForRead(value: unknown): {
+  issue: string | null;
+  unknownKind?: string;
+} {
+  const event = record(value);
+  if (!event) return { issue: "event must be an object" };
+  if (isKnownIrEventKind(event.kind)) {
+    return { issue: validateIrEvent(value) };
+  }
+  if (typeof event.id !== "string" || !event.id || !isSafeEventId(event.id)) {
+    return { issue: "id must be a safe ledger identifier" };
+  }
+  if (!finite(event.ts)) return { issue: "ts must be finite" };
+  if (!Number.isInteger(event.lamport) || (event.lamport as number) < 0) {
+    return { issue: "lamport must be a non-negative integer" };
+  }
+  if (typeof event.device !== "string" || !event.device || !isSafeLedgerId(event.device)) {
+    return { issue: "device must be a safe ledger identifier" };
+  }
+  if (
+    typeof event.kind !== "string" ||
+    !SAFE_FUTURE_KIND_RE.test(event.kind) ||
+    FORBIDDEN_LEDGER_IDS.has(event.kind)
+  ) {
+    return { issue: "kind is unsupported" };
+  }
+  const targetValid =
+    isSafeElementId(event.target) ||
+    isSafeTombstoneTarget(event.target, "el_tomb:") ||
+    isSafeTombstoneTarget(event.target, "el_restored:");
+  if (!targetValid) return { issue: "target must be a safe ledger identifier" };
+  if (!record(event.payload)) return { issue: "payload must be an object" };
+  return { issue: null, unknownKind: event.kind };
 }
 
 /** True for the events the fold must never discard on compaction. */
