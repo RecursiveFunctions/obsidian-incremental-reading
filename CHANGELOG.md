@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Bookmark saves, undo refreshes, post-extract view refreshes, Final Drill transitions, and media resume positions now show a visible message when they fail instead of failing silently in the console.
+- Hardened **Report a bug** so Obsidian's version resolves accurately across mobile WebViews, lowercase Electron user agents, and older desktop installers, recent errors stay pinned ahead of debug log chatter, local OS home-directory usernames and URL credentials are scrubbed, and broken views or settings can no longer interrupt opening the bug form.
 
 ## [0.18.1] - 2026-12-07
 

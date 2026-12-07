@@ -1,4 +1,5 @@
 import {
+  apiVersion,
   type Command,
   Editor,
   type EditorSelectionOrCaret,
@@ -27,9 +28,12 @@ import {
   computeSettingsOverrides,
   copyToClipboard,
   diagnostics,
+  extractElectronVersion,
   extractObsidianVersion,
   installConsoleErrorTap,
+  ISSUE_REPORT_URL,
   resolvePlatformLabel,
+  safeJsonStringify,
   type BugReportDraft,
   type BugReportMeta,
 } from "./src/ir/diagnostics";
@@ -10443,15 +10447,38 @@ export default class IncrementalReadingPlugin extends Plugin {
   }
 
   public async copyAndOpenBugReport(draft?: BugReportDraft): Promise<void> {
-    const entries = diagnostics.snapshot();
     let topics = 0;
     let extracts = 0;
     let items = 0;
-    for (const t of this.irLedgerTypeByPath.values()) {
-      if (t === "topic") topics++;
-      else if (t === "extract") extracts++;
-      else if (t === "item") items++;
+    try {
+      for (const t of this.irLedgerTypeByPath.values()) {
+        if (t === "topic") topics++;
+        else if (t === "extract") extracts++;
+        else if (t === "item") items++;
+      }
+    } catch (e) {
+      diagnostics.warn("bug-report", `could not count tracked notes: ${String(e)}`);
     }
+
+    let activeView = "none";
+    let markdownMode: "reading" | "live-preview" | "source" | undefined;
+    try {
+      const leaf = this.app.workspace.getMostRecentLeaf();
+      const view = leaf?.view;
+      activeView = view?.getViewType() ?? "none";
+      if (view instanceof MarkdownView) {
+        if (view.getMode() === "preview") {
+          markdownMode = "reading";
+        } else {
+          const state = view.getState() as { source?: boolean } | undefined;
+          markdownMode = state?.source === true ? "source" : "live-preview";
+        }
+      }
+    } catch (e) {
+      diagnostics.warn("bug-report", `could not inspect active view: ${String(e)}`);
+    }
+
+    const ua = typeof navigator !== "undefined" ? navigator.userAgent ?? "" : "";
     const appPlugins = (
       this.app as unknown as {
         plugins?: {
@@ -10459,34 +10486,88 @@ export default class IncrementalReadingPlugin extends Plugin {
           enabledPlugins?: Set<string>;
         };
       }
-    ).plugins;
+    )?.plugins;
+
+    let vaultName = "unknown";
+    try {
+      vaultName = this.app.vault.getName() || "unknown";
+    } catch {
+      // Fall back to "unknown" if vault adapter threw.
+    }
+
+    let dueCount: number | undefined;
+    try {
+      dueCount = getWorkspaceIrFabDue();
+    } catch {
+      dueCount = undefined;
+    }
+
+    const theme =
+      typeof document !== "undefined" && document.body?.classList?.contains("theme-dark")
+        ? "dark"
+        : "light";
+    const viewport =
+      typeof window !== "undefined"
+        ? `${window.innerWidth}x${window.innerHeight} @${window.devicePixelRatio || 1}x`
+        : undefined;
+
+    const entries = diagnostics.snapshot();
     const meta: BugReportMeta = {
-      pluginVersion: this.manifest.version,
-      obsidianVersion: extractObsidianVersion(appPlugins, navigator.userAgent),
-      platform: resolvePlatformLabel(Platform, navigator.userAgent),
-      userAgent: navigator.userAgent,
-      vaultName: this.app.vault.getName(),
+      pluginVersion: this.manifest?.version || "unknown",
+      obsidianVersion: extractObsidianVersion(appPlugins, ua, apiVersion),
+      platform: resolvePlatformLabel(Platform, ua),
+      userAgent: ua,
+      vaultName,
       capturedAt: new Date().toISOString(),
-      activeView: this.app.workspace.getMostRecentLeaf()?.view?.getViewType() ?? "none",
-      theme: document.body.classList.contains("theme-dark") ? "dark" : "light",
-      viewport: `${window.innerWidth}x${window.innerHeight} @${window.devicePixelRatio || 1}x`,
+      activeView,
+      markdownMode,
+      ledgerReady: Boolean(this.ledger),
+      theme,
+      viewport,
+      electronVersion: extractElectronVersion(ua),
       enabledPluginCount:
         appPlugins?.enabledPlugins instanceof Set ? appPlugins.enabledPlugins.size : undefined,
       trackedNotes: { topics, extracts, items },
-      dueCount: getWorkspaceIrFabDue(),
-      scheduler: this.settings.primaryScheduler,
-      gradingScale: this.settings.gradingScale,
-      debugLogging: this.settings.debugLogging,
+      dueCount,
+      scheduler: this.settings?.primaryScheduler,
+      gradingScale: this.settings?.gradingScale,
+      debugLogging: Boolean(this.settings?.debugLogging),
       settingsOverrides: computeSettingsOverrides(
-        this.settings as unknown as Record<string, unknown>,
+        (this.settings ?? {}) as unknown as Record<string, unknown>,
         DEFAULT_SETTINGS as unknown as Record<string, unknown>,
       ),
-      settingsJson: JSON.stringify(this.settings, null, 2),
+      settingsJson: safeJsonStringify(this.settings, 2),
     };
-    const { url, truncatedLog } = buildBugReportIssueUrl(meta, entries, draft);
+
+    let url = ISSUE_REPORT_URL;
+    let truncatedLog = false;
+    try {
+      const built = buildBugReportIssueUrl(meta, entries, draft);
+      url = built.url;
+      truncatedLog = built.truncatedLog;
+    } catch (e) {
+      diagnostics.warn("bug-report", `URL pre-fill degraded to blank form: ${String(e)}`);
+    }
+
+    let openedBrowser = true;
+    try {
+      window.open(url, "_blank", "noopener,noreferrer");
+    } catch (e) {
+      openedBrowser = false;
+      diagnostics.warn("bug-report", `window.open failed: ${String(e)}`);
+    }
+
     const report = buildBugReport(meta, entries, draft);
-    window.open(url, "_blank", "noopener,noreferrer");
     const copied = await copyToClipboard(report);
+    if (!openedBrowser) {
+      new Notice(
+        copied
+          ? `Incremental Reading: could not open browser automatically. Full bug report copied to clipboard; open ${ISSUE_REPORT_URL}`
+          : `Incremental Reading: could not open browser or access clipboard. Report at ${ISSUE_REPORT_URL}`,
+        10000,
+      );
+      return;
+    }
     if (truncatedLog && copied) {
       new Notice(
         "Incremental Reading: opened pre-filled GitHub bug report (full log also copied to clipboard).",

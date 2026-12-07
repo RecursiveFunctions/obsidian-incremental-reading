@@ -7,6 +7,7 @@ import {
   buildBugReportMetadata,
   computeSettingsOverrides,
   DiagnosticRing,
+  extractElectronVersion,
   extractObsidianVersion,
   formatLogLines,
   installConsoleErrorTap,
@@ -14,7 +15,9 @@ import {
   MAX_ENTRIES,
   MAX_ISSUE_URL_CHARS,
   MAX_MESSAGE_CHARS,
+  redactSecrets,
   resolvePlatformLabel,
+  safeJsonStringify,
   truncateMessage,
 } from "../src/ir/diagnostics";
 
@@ -310,9 +313,99 @@ test("buildBugReportIssueUrl forwards optional draft fields and enforces maxUrlC
   assert.equal(parsed.searchParams.get("extra"), "Reproducible in sandbox vault.");
 
   const consoleBox = parsed.searchParams.get("console") ?? "";
-  assert.match(consoleBox, /# Showing newest \d+ of 120 log entries/);
+  assert.match(consoleBox, /# Showing \d+ of 120 log entries \(errors prioritized/);
   assert.match(consoleBox, /stack trace line 119/);
   assert.doesNotMatch(consoleBox, /stack trace line 0 /);
+});
+
+test("fault injection: extractObsidianVersion handles lowercase Electron UA, stale installers, and Capacitor mobile WebViews", () => {
+  const realElectronUa =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) obsidian/1.11.5 Chrome/142.0.7444.265 Electron/39.8.3 Safari/537.36";
+  // Without apiVersion, lowercase `obsidian/` in real Electron UA still resolves.
+  assert.equal(extractObsidianVersion(undefined, realElectronUa), "1.11.5");
+  assert.equal(extractElectronVersion(realElectronUa), "39.8.3");
+  // Matching apiVersion + installer version reports cleanly without redundancy.
+  assert.equal(extractObsidianVersion(undefined, realElectronUa, "1.11.5"), "1.11.5");
+  // Auto-updated app bundle on an older Electron installer reports both.
+  const staleInstallerUa =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 obsidian/1.7.7 Chrome/128.0 Electron/31.6.0 Safari/537.36";
+  assert.equal(
+    extractObsidianVersion(undefined, staleInstallerUa, "1.11.5"),
+    "1.11.5 (installer 1.7.7)",
+  );
+  // Mobile Capacitor WebViews omit `obsidian/` from UA completely; apiVersion rescues it.
+  const iosWebViewUa =
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148";
+  assert.equal(extractObsidianVersion({ manifests: {} }, iosWebViewUa, "1.11.5"), "1.11.5");
+});
+
+test("fault injection: ring bulkhead and URL builder preserve errors under verbose debug floods", () => {
+  const ring = new DiagnosticRing();
+  ring.enabled = true;
+  ring.error("ledger", "CRITICAL_CORRUPT_CHECKPOINT_E0");
+  for (let i = 0; i < MAX_ENTRIES + 200; i++) {
+    ring.debug("tree", ` noisy scroll tick ${i} ` + "detail ".repeat(8));
+  }
+  const snap = ring.snapshot();
+  assert.equal(snap.length, MAX_ENTRIES);
+  assert.equal(snap[0].level, "error");
+  assert.match(snap[0].message, /CRITICAL_CORRUPT_CHECKPOINT_E0/);
+
+  const res = buildBugReportIssueUrl(meta, snap, { maxUrlChars: 2200 });
+  assert.ok(res.url.length <= 2200);
+  const consoleBox = new URL(res.url).searchParams.get("console") ?? "";
+  assert.match(consoleBox, /CRITICAL_CORRUPT_CHECKPOINT_E0/);
+  assert.match(consoleBox, /noisy scroll tick 699/);
+});
+
+test("fault injection: cyclic, BigInt, non-finite, deep, and __proto__ settings never throw or pollute", () => {
+  const cyclic: Record<string, unknown> = {
+    primaryScheduler: "fsrs",
+    count: BigInt(42),
+    badFloat: Number.NaN,
+  };
+  cyclic.self = cyclic;
+  Object.defineProperty(cyclic, "__proto__", {
+    enumerable: true,
+    value: { polluted: true },
+  });
+  let nested: Record<string, unknown> = { leaf: "secret?password=abc" };
+  for (let i = 0; i < 14; i++) nested = { child: nested };
+  cyclic.deep = nested;
+
+  const diff = computeSettingsOverrides(cyclic, { primaryScheduler: "sm20" });
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+  assert.equal(diff.self, "[Circular]");
+  assert.equal(diff.count, "42");
+  assert.equal(diff.badFloat, "NaN");
+
+  const json = safeJsonStringify(cyclic, 2);
+  assert.match(json, /\[Circular\]/);
+  assert.match(json, /\[MaxDepth\]/);
+});
+
+test("fault injection: surrogate pairs, lone surrogates, ANSI codes, and OS user paths sanitize cleanly", () => {
+  // Emoji🚀 sits across the cut boundary (index 3..4): truncateMessage must not leave a lone high surrogate.
+  const sliced = truncateMessage("abc🚀def", 5);
+  assert.equal(sliced, "abc…");
+  for (let i = 0; i < sliced.length; i++) {
+    const code = sliced.charCodeAt(i);
+    assert.ok(code < 0xd800 || code > 0xdfff, `unexpected lone surrogate at ${i}`);
+  }
+
+  const dirty =
+    "\x1b[31mError\x1b[0m\x00\uD800 at /Users/janedoe/Vault/.ir/x and /home/ray/notes and C:\\Users\\Alice\\Docs via https://bob:s3cr3t@example.org/p";
+  const scrubbed = redactSecrets(dirty);
+  assert.ok(!scrubbed.includes("\x1b"));
+  assert.ok(!scrubbed.includes("\x00"));
+  assert.ok(!scrubbed.includes("janedoe"));
+  assert.ok(!scrubbed.includes("/home/ray/"));
+  assert.ok(!scrubbed.includes("Alice"));
+  assert.ok(!scrubbed.includes("bob:s3cr3t"));
+  assert.match(scrubbed, /\/Users\/\[REDACTED\]\/Vault/);
+  assert.match(scrubbed, /\/home\/\[REDACTED\]\/notes/);
+  assert.match(scrubbed, /C:\\Users\\\[REDACTED\]\\Docs/);
+  assert.match(scrubbed, /https:\/\/\[REDACTED\]@example\.org\/p/);
 });
 
 test("buildBugReportMetadata scrubs query secrets from settingsJson fallback", () => {

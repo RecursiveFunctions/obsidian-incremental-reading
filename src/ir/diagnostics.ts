@@ -1,16 +1,19 @@
 /**
  * Bug-reporting diagnostics: an in-memory ring buffer, pure Markdown report
  * builder, and GitHub Issue Form URL pre-filler. No Obsidian import, so tests
- * can exercise the ring, metadata diffing, and URL assembly without the app.
+ * can exercise the ring, metadata diffing, fault isolation, and URL assembly
+ * without the app.
  *
- * Design (see AGENTS-adjacent decisions):
- * - The ring always records `error` and `warn` entries.
- * - Verbose `debug`/`info` traces are only recorded while `enabled` is true,
- *   which mirrors the `debugLogging` setting (default off).
- * - Entries carry timestamps, a level, a subsystem tag, and a short
- *   message. Never raw note text — paths and ids only, so a report shared
- *   on GitHub doesn't leak note contents.
- * - The buffer is bounded: oldest entries are dropped past MAX_ENTRIES.
+ * Design & robustness invariants:
+ * - The ring always records `error` and `warn` entries; verbose `debug`/`info`
+ *   traces are recorded only while `enabled` is true (default off).
+ * - Bulkhead: up to MAX_RESERVED_ERROR_SLOTS `error` entries are protected from
+ *   eviction by `debug`/`info` floods when verbose logging is active.
+ * - Sanitization: control/ANSI sequences, lone UTF-16 surrogates, credentials,
+ *   URL userinfo, and OS home-directory usernames are scrubbed on ingest.
+ * - Fault isolation: cyclic/deep/corrupt settings objects never throw during
+ *   report generation, and URL assembly enforces MAX_ISSUE_URL_CHARS while
+ *   prioritizing recent `error`/`warn` entries ahead of trailing debug lines.
  */
 
 export type DiagnosticLevel = "debug" | "info" | "warn" | "error";
@@ -24,9 +27,11 @@ export interface DiagnosticEntry {
 
 /** Hard cap on retained entries (~small: strings are truncated too). */
 export const MAX_ENTRIES = 500;
+/** Error slots protected from eviction by verbose debug/info floods. */
+export const MAX_RESERVED_ERROR_SLOTS = 100;
 /** Per-entry message cap so one stack trace can't evict the whole ring. */
 export const MAX_MESSAGE_CHARS = 900;
-/** Entries included in a bug report (newest). */
+/** Entries considered for a bug report (newest). */
 export const MAX_REPORT_ENTRIES = 200;
 /**
  * Conservative ceiling on the assembled GitHub new-issue URL so browsers and
@@ -34,22 +39,74 @@ export const MAX_REPORT_ENTRIES = 200;
  */
 export const MAX_ISSUE_URL_CHARS = 6500;
 
+const FORBIDDEN_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const MAX_SETTING_DEPTH = 8;
+
+/**
+ * Strip ANSI terminal CSI escapes, non-whitespace ASCII control bytes, and
+ * unpaired UTF-16 surrogates so diagnostic strings cannot trigger HTTP 400s
+ * or malformed URI errors downstream.
+ */
+export function sanitizeControlAndSurrogates(text: string): string {
+  const noAnsi = text
+    // eslint-disable-next-line no-control-regex
+    .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "")
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "");
+
+  let out = "";
+  for (let i = 0; i < noAnsi.length; i++) {
+    const code = noAnsi.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < noAnsi.length ? noAnsi.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += noAnsi[i] + noAnsi[i + 1];
+        i++;
+      } else {
+        out += "\uFFFD";
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += "\uFFFD";
+    } else {
+      out += noAnsi[i];
+    }
+  }
+  return out;
+}
+
 /**
  * Scrub common credential / token patterns (Bearer tokens, GitHub PATs, API
- * keys, and query-string secrets) before storing diagnostic messages so a
- * shared bug report never leaks secrets from error stacks.
+ * keys, URL basic-auth userinfo, query-string secrets) and OS home-directory
+ * usernames so a shared bug report never leaks secrets or local OS usernames.
  */
 export function redactSecrets(text: string): string {
-  return text
+  return sanitizeControlAndSurrogates(text)
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, "Bearer [REDACTED]")
-    .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|sk-[A-Za-z0-9_-]{16,})\b/g, "[REDACTED]")
-    .replace(/([?&](?:token|access_token|api_key|apikey|secret|password|auth|sig|signature)=)[^&\s#]+/gi, "$1[REDACTED]");
+    .replace(
+      /\b(?:gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|sk-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})\b/g,
+      "[REDACTED]",
+    )
+    .replace(/\b([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+:[^/\s@]+)@/gi, "$1[REDACTED]@")
+    .replace(
+      /([?&](?:token|access_token|api_key|apikey|secret|password|auth|sig|signature)=)[^&\s#]+/gi,
+      "$1[REDACTED]",
+    )
+    .replace(/(\/(?:Users|home)\/)(?!Shared\/)([^/\s"'`:;<>|]+)(?=\/)/g, "$1[REDACTED]")
+    .replace(/(\b[A-Za-z]:[\\/]Users[\\/])(?!Public[\\/])([^\\/\s"'`:;<>|]+)(?=[\\/])/gi, "$1[REDACTED]");
 }
 
 export function truncateMessage(text: string, max = MAX_MESSAGE_CHARS): string {
   const clean = redactSecrets(text);
+  if (max <= 0) return "";
   if (clean.length <= max) return clean;
-  return clean.slice(0, max - 1) + "…";
+  if (max === 1) return "…";
+  let cut = max - 1;
+  const hi = clean.charCodeAt(cut - 1);
+  const lo = clean.charCodeAt(cut);
+  if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) {
+    cut--;
+  }
+  return clean.slice(0, cut) + "…";
 }
 
 export class DiagnosticRing {
@@ -59,9 +116,30 @@ export class DiagnosticRing {
 
   push(level: DiagnosticLevel, tag: string, message: string, ts = Date.now()): void {
     if ((level === "debug" || level === "info") && !this.enabled) return;
-    this.entries.push({ ts, level, tag, message: truncateMessage(message) });
-    if (this.entries.length > MAX_ENTRIES) {
-      this.entries.splice(0, this.entries.length - MAX_ENTRIES);
+    const safeTs = Number.isFinite(ts) ? ts : Date.now();
+    this.entries.push({
+      ts: safeTs,
+      level,
+      tag: truncateMessage(tag || "ir", 48),
+      message: truncateMessage(message),
+    });
+    while (this.entries.length > MAX_ENTRIES) {
+      if (this.entries[0].level === "error") {
+        let errorCount = 0;
+        for (const e of this.entries) {
+          if (e.level === "error") errorCount++;
+        }
+        if (errorCount <= MAX_RESERVED_ERROR_SLOTS) {
+          const verboseIdx = this.entries.findIndex(
+            (e) => e.level === "debug" || e.level === "info",
+          );
+          if (verboseIdx !== -1) {
+            this.entries.splice(verboseIdx, 1);
+            continue;
+          }
+        }
+      }
+      this.entries.shift();
     }
   }
 
@@ -100,14 +178,30 @@ export const diagnostics = new DiagnosticRing();
 
 /** Format one entry for console output when verbose tracing is on. */
 export function formatForConsole(entry: DiagnosticEntry): string {
-  const time = new Date(entry.ts).toISOString().slice(11, 23);
+  const iso = Number.isFinite(entry.ts) ? new Date(entry.ts).toISOString() : "0000-00-00T00:00:00.000Z";
+  const time = iso.slice(11, 23);
   return `[ir ${entry.level} ${time} ${entry.tag}] ${entry.message}`;
+}
+
+/**
+ * Select up to `limit` entries from `entries` in chronological order, keeping
+ * the newest `error` (up to 40) and `warn` (up to 20) entries across the full
+ * ring when `entries.length > limit` so verbose debug floods never hide errors.
+ */
+export function selectReportEntries(
+  entries: ReadonlyArray<DiagnosticEntry>,
+  limit = MAX_REPORT_ENTRIES,
+): DiagnosticEntry[] {
+  if (limit <= 0) return [];
+  if (entries.length <= limit) return [...entries];
+  const order = buildPriorityOrder(entries, Math.min(40, limit), Math.min(20, limit));
+  const chosen = order.slice(0, limit).sort((a, b) => a - b);
+  return chosen.map((idx) => entries[idx]);
 }
 
 /** Format the ring as log lines, newest last, capped at MAX_REPORT_ENTRIES. */
 export function formatLogLines(entries: DiagnosticEntry[], limit = MAX_REPORT_ENTRIES): string[] {
-  if (limit <= 0) return [];
-  return entries.slice(-limit).map(formatForConsole);
+  return selectReportEntries(entries, limit).map(formatForConsole);
 }
 
 export interface PlatformFlags {
@@ -188,10 +282,16 @@ export interface BugReportMeta {
   capturedAt: string;
   /** Active workspace leaf view type (e.g. "ir-review", "markdown", "pdf"). */
   activeView?: string;
+  /** Sub-mode when `activeView === "markdown"` ("reading" | "live-preview" | "source"). */
+  markdownMode?: "reading" | "live-preview" | "source";
+  /** Whether `.ir/` ledger initialization completed. */
+  ledgerReady?: boolean;
   /** Active color scheme ("dark" | "light"). */
   theme?: string;
   /** Viewport dimensions and device pixel ratio (e.g. "1440x900 @2x"). */
   viewport?: string;
+  /** Electron runtime version parsed from desktop UA if present. */
+  electronVersion?: string;
   /** Count of enabled community plugins in the vault. */
   enabledPluginCount?: number;
   /** Element counts by IR type (counts only, never note paths). */
@@ -227,64 +327,128 @@ export interface BugReportIssueUrlResult {
 
 const SKIPPED_SETTING_KEYS = new Set(["fsrsPreviousParams", "notices"]);
 
-function sanitizeSettingValue(key: string, value: unknown): unknown {
+function sanitizeSettingValue(
+  key: string,
+  value: unknown,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet(),
+): unknown {
+  if (value === null || value === undefined) return value;
   if (typeof value === "string") return redactSecrets(value);
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeSettingValue(key, item));
-  }
-  if (value !== null && typeof value === "object") {
-    const obj = value as Record<string, unknown>;
-    if (key === "fsrsParams" && Array.isArray(obj.w)) {
-      const compact: Record<string, unknown> = {};
-      for (const k of Object.keys(obj).sort()) {
-        if (k === "w") {
-          compact.w = (obj.w as unknown[]).map((n) =>
-            typeof n === "number" && Number.isFinite(n) ? Number(n.toFixed(4)) : n,
-          );
-        } else {
-          compact[k] = sanitizeSettingValue(k, obj[k]);
-        }
-      }
-      return compact;
+  if (typeof value === "bigint") return String(value);
+  if (typeof value === "number") return Number.isFinite(value) ? value : String(value);
+  if (typeof value === "boolean") return value;
+  if (typeof value !== "object") return String(value);
+
+  if (seen.has(value)) return "[Circular]";
+  if (depth >= MAX_SETTING_DEPTH) return "[MaxDepth]";
+
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => sanitizeSettingValue(key, item, depth + 1, seen));
     }
+    const obj = value as Record<string, unknown>;
     const out: Record<string, unknown> = {};
     for (const k of Object.keys(obj).sort()) {
-      out[k] = sanitizeSettingValue(k, obj[k]);
+      if (FORBIDDEN_OBJECT_KEYS.has(k)) continue;
+      if (key === "fsrsParams" && k === "w" && Array.isArray(obj[k])) {
+        Object.defineProperty(out, k, {
+          enumerable: true,
+          configurable: true,
+          writable: true,
+          value: (obj[k] as unknown[]).map((n) =>
+            typeof n === "number" && Number.isFinite(n) ? Number(n.toFixed(4)) : String(n),
+          ),
+        });
+      } else {
+        Object.defineProperty(out, k, {
+          enumerable: true,
+          configurable: true,
+          writable: true,
+          value: sanitizeSettingValue(k, obj[k], depth + 1, seen),
+        });
+      }
     }
     return out;
+  } finally {
+    seen.delete(value);
   }
-  return value;
 }
 
-function stableJson(value: unknown): string {
-  if (value === null || typeof value !== "object") {
+function stableJson(
+  value: unknown,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet(),
+): string {
+  if (value === null) return "null";
+  if (value === undefined) return "undefined";
+  if (typeof value === "bigint") return JSON.stringify(String(value));
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? JSON.stringify(value) : JSON.stringify(String(value));
+  }
+  if (typeof value !== "object") {
     return JSON.stringify(value) ?? "undefined";
   }
-  if (Array.isArray(value)) {
-    return `[${value.map(stableJson).join(",")}]`;
+  if (seen.has(value)) return '"[Circular]"';
+  if (depth >= MAX_SETTING_DEPTH) return '"[MaxDepth]"';
+
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return `[${value.map((v) => stableJson(v, depth + 1, seen)).join(",")}]`;
+    }
+    const obj = value as Record<string, unknown>;
+    const keys = Object.keys(obj)
+      .filter((k) => !FORBIDDEN_OBJECT_KEYS.has(k) && obj[k] !== undefined)
+      .sort();
+    return `{${keys
+      .map((k) => `${JSON.stringify(k)}:${stableJson(obj[k], depth + 1, seen)}`)
+      .join(",")}}`;
+  } finally {
+    seen.delete(value);
   }
-  const obj = value as Record<string, unknown>;
-  const keys = Object.keys(obj)
-    .filter((k) => obj[k] !== undefined)
-    .sort();
-  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableJson(obj[k])}`).join(",")}}`;
+}
+
+/**
+ * Cycle-safe, BigInt-safe JSON serializer for diagnostic payloads so corrupted
+ * in-memory state can never crash the bug-reporting path.
+ */
+export function safeJsonStringify(value: unknown, space?: number): string {
+  const sanitized = sanitizeSettingValue("root", value);
+  try {
+    return redactSecrets(JSON.stringify(sanitized, null, space) ?? "null");
+  } catch {
+    return '"[Unserializable]"';
+  }
 }
 
 /**
  * Compute the subset of user settings that differ from `defaults`, with
  * fitted FSRS weight vectors rounded to 4 decimals and string values scrubbed.
+ * Never throws on cyclic, prototype-polluted, or non-JSON values.
  */
 export function computeSettingsOverrides(
   current: Record<string, unknown>,
   defaults: Record<string, unknown>,
 ): Record<string, unknown> {
   const overrides: Record<string, unknown> = {};
+  if (!current || typeof current !== "object") return overrides;
+  const safeDefaults = defaults && typeof defaults === "object" ? defaults : {};
   for (const key of Object.keys(current).sort()) {
-    if (SKIPPED_SETTING_KEYS.has(key)) continue;
+    if (SKIPPED_SETTING_KEYS.has(key) || FORBIDDEN_OBJECT_KEYS.has(key)) continue;
     const curVal = current[key];
     if (curVal === undefined) continue;
-    if (stableJson(curVal) !== stableJson(defaults[key])) {
-      overrides[key] = sanitizeSettingValue(key, curVal);
+    if (
+      stableJson(curVal, 0, new WeakSet([current])) !==
+      stableJson(safeDefaults[key], 0, new WeakSet([safeDefaults]))
+    ) {
+      Object.defineProperty(overrides, key, {
+        enumerable: true,
+        configurable: true,
+        writable: true,
+        value: sanitizeSettingValue(key, curVal, 0, new WeakSet([current])),
+      });
     }
   }
   return overrides;
@@ -299,8 +463,11 @@ export function buildBugReportMetadata(meta: BugReportMeta, compact = false): st
     capturedAt: meta.capturedAt,
   };
   if (meta.activeView !== undefined) payload.activeView = meta.activeView;
+  if (meta.markdownMode !== undefined) payload.markdownMode = meta.markdownMode;
+  if (meta.ledgerReady !== undefined) payload.ledgerReady = meta.ledgerReady;
   if (meta.theme !== undefined) payload.theme = meta.theme;
   if (meta.viewport !== undefined) payload.viewport = meta.viewport;
+  if (meta.electronVersion !== undefined) payload.electronVersion = meta.electronVersion;
   if (meta.scheduler !== undefined) payload.scheduler = meta.scheduler;
   if (meta.gradingScale !== undefined) payload.gradingScale = meta.gradingScale;
   if (meta.debugLogging !== undefined) payload.debugLogging = meta.debugLogging;
@@ -349,9 +516,16 @@ export function buildBugReport(
   lines.push(`- Platform: ${meta.platform}`);
   lines.push(`- Vault: ${redactSecrets(meta.vaultName)}`);
   lines.push(`- Captured: ${meta.capturedAt}`);
-  if (meta.activeView) lines.push(`- Active view: ${meta.activeView}`);
+  if (meta.activeView) {
+    const modeSuffix = meta.markdownMode ? ` (${meta.markdownMode})` : "";
+    lines.push(`- Active view: ${meta.activeView}${modeSuffix}`);
+  }
+  if (meta.ledgerReady !== undefined) {
+    lines.push(`- Ledger ready: ${meta.ledgerReady}`);
+  }
   if (meta.theme) lines.push(`- Theme: ${meta.theme}`);
   if (meta.viewport) lines.push(`- Viewport: ${meta.viewport}`);
+  if (meta.electronVersion) lines.push(`- Electron: ${meta.electronVersion}`);
   if (meta.scheduler) {
     const scale = meta.gradingScale ? ` (${meta.gradingScale})` : "";
     lines.push(`- Scheduler: ${meta.scheduler}${scale}`);
@@ -398,7 +572,9 @@ export const ISSUE_REPORT_URL = `${ISSUE_REPORT_BASE_URL}?template=bug_report.ym
 const EMPTY_CONSOLE_PLACEHOLDER =
   "(no console errors or warnings recorded this session; enable Debug logging in IR Settings for verbose traces)";
 
-function assembleIssueFormUrl(fields: ReadonlyArray< readonly [string, string | undefined] >): string {
+function assembleIssueFormUrl(
+  fields: ReadonlyArray<readonly [string, string | undefined]>,
+): string {
   const params = new URLSearchParams();
   for (const [key, value] of fields) {
     if (value !== undefined && value !== "") {
@@ -406,6 +582,50 @@ function assembleIssueFormUrl(fields: ReadonlyArray< readonly [string, string | 
     }
   }
   return `${ISSUE_REPORT_BASE_URL}?${params.toString().replace(/\+/g, "%20")}`;
+}
+
+/**
+ * Rank entry indices in `windowEntries` so that when URL space is limited:
+ * 1. The newest `error` entries (up to 20) come first,
+ * 2. Followed by the newest `warn` entries (up to 10),
+ * 3. Followed by the remaining newest trailing activity entries.
+ * Taking the first `keepCount` ranked indices and sorting ascending yields a
+ * monotonic, chronological subset that never buries an error under debug spam.
+ */
+function buildPriorityOrder(
+  windowEntries: ReadonlyArray<DiagnosticEntry>,
+  maxErrors = 20,
+  maxWarns = 10,
+): number[] {
+  const order: number[] = [];
+  const picked = new Set<number>();
+
+  let errorsPicked = 0;
+  for (let i = windowEntries.length - 1; i >= 0 && errorsPicked < maxErrors; i--) {
+    if (windowEntries[i].level === "error") {
+      order.push(i);
+      picked.add(i);
+      errorsPicked++;
+    }
+  }
+
+  let warnsPicked = 0;
+  for (let i = windowEntries.length - 1; i >= 0 && warnsPicked < maxWarns; i--) {
+    if (windowEntries[i].level === "warn" && !picked.has(i)) {
+      order.push(i);
+      picked.add(i);
+      warnsPicked++;
+    }
+  }
+
+  for (let i = windowEntries.length - 1; i >= 0; i--) {
+    if (!picked.has(i)) {
+      order.push(i);
+      picked.add(i);
+    }
+  }
+
+  return order;
 }
 
 /**
@@ -435,9 +655,9 @@ export function buildBugReportIssueUrl(
       ["template", "bug_report.yml"],
       ["title", title],
       ["what-happened", whatHappened],
-      ["plugin-version", meta.pluginVersion || "unknown"],
-      ["obsidian-version", meta.obsidianVersion || "unknown"],
-      ["os", meta.platform || "unknown"],
+      ["plugin-version", truncateMessage(meta.pluginVersion || "unknown", 64)],
+      ["obsidian-version", truncateMessage(meta.obsidianVersion || "unknown", 80)],
+      ["os", truncateMessage(meta.platform || "unknown", 80)],
       ["console", consoleText],
       ["metadata", metaField],
       ["extra", extra],
@@ -459,7 +679,8 @@ export function buildBugReportIssueUrl(
     }
   }
 
-  const allLines = formatLogLines(entries, MAX_REPORT_ENTRIES);
+  const windowEntries = selectReportEntries(entries, MAX_REPORT_ENTRIES);
+  const allLines = windowEntries.map(formatForConsole);
   if (allLines.length === 0) {
     const withPlaceholder = makeUrl(EMPTY_CONSOLE_PLACEHOLDER, metadataText);
     return {
@@ -480,17 +701,20 @@ export function buildBugReportIssueUrl(
   }
 
   const totalEntries = entries.length;
+  const priorityOrder = buildPriorityOrder(windowEntries);
   const formatTrimmed = (keepCount: number): string => {
-    const tail = allLines.slice(allLines.length - keepCount);
-    const header = `# Showing newest ${keepCount} of ${totalEntries} log entries (full report copied to clipboard)`;
-    return `${header}\n${tail.join("\n")}`;
+    const chosenIndices = priorityOrder.slice(0, keepCount).sort((a, b) => a - b);
+    const chosenLines = chosenIndices.map((idx) => allLines[idx]);
+    const header = `# Showing ${keepCount} of ${totalEntries} log entries (errors prioritized; full report copied to clipboard)`;
+    return `${header}\n${chosenLines.join("\n")}`;
   };
 
   if (fullUrl.length <= maxUrlChars && totalEntries > allLines.length) {
     const cappedWithHeader = formatTrimmed(allLines.length);
-    if (makeUrl(cappedWithHeader, metadataText).length <= maxUrlChars) {
+    const cappedUrl = makeUrl(cappedWithHeader, metadataText);
+    if (cappedUrl.length <= maxUrlChars) {
       return {
-        url: makeUrl(cappedWithHeader, metadataText),
+        url: cappedUrl,
         includedLogCount: allLines.length,
         truncatedLog: true,
       };
@@ -514,7 +738,6 @@ export function buildBugReportIssueUrl(
   }
 
   if (bestCount > 0) {
-    // Re-verify exact neighbor in case digit width grew across 9->10 or 99->100.
     while (bestCount < allLines.length) {
       const nextUrl = makeUrl(formatTrimmed(bestCount + 1), metadataText);
       if (nextUrl.length > maxUrlChars) break;
@@ -528,14 +751,14 @@ export function buildBugReportIssueUrl(
     };
   }
 
-  // Even a single full line exceeded the remaining budget: slice the newest line to fit.
-  const newest = allLines[allLines.length - 1];
-  let charHi = newest.length;
+  // Even a single full line exceeded the remaining budget: slice the highest-priority line to fit.
+  const topLine = allLines[priorityOrder[0]];
+  let charHi = topLine.length;
   let charLo = 16;
   let slicedUrl = "";
   while (charLo <= charHi) {
     const mid = (charLo + charHi) >> 1;
-    const candidate = makeUrl(truncateMessage(newest, mid), metadataText);
+    const candidate = makeUrl(truncateMessage(topLine, mid), metadataText);
     if (candidate.length <= maxUrlChars) {
       slicedUrl = candidate;
       charLo = mid + 1;
@@ -589,19 +812,48 @@ export async function copyToClipboard(text: string, doc: Document = document): P
 }
 
 /**
- * Extract Obsidian's app version defensively. Community plugins reach the
- * app's plugin manager at runtime, but the field is not in the type defs;
- * fall back to the Obsidian token in the user agent.
+ * Extract Obsidian's app version across Desktop (Electron) and Mobile
+ * (Capacitor iOS/Android).
+ *
+ * Why all three sources matter:
+ * - `obsidianApiVersion` (`apiVersion` exported by `"obsidian"`) reflects the
+ *   actual running app bundle version on both Desktop and Mobile (where the
+ *   Capacitor WebView UA contains no `obsidian/` token at all).
+ * - Electron's UA uses lowercase `obsidian/<installerVersion>` (the binary
+ *   installer version, which lags behind auto-updated app versions). When both
+ *   are present and differ, reporting `1.11.5 (installer 1.7.7)` surfaces
+ *   stale Electron shells immediately.
+ * - `appPlugins.manifests["obsidian"].version` is retained for custom hosts
+ *   and test mocks.
  */
 export function extractObsidianVersion(
   appPlugins: unknown,
   userAgent: string,
+  obsidianApiVersion?: string,
 ): string {
+  const apiVer = typeof obsidianApiVersion === "string" ? obsidianApiVersion.trim() : "";
   const plugins = appPlugins as { manifests?: Record<string, { version?: string }> } | undefined;
-  const version = plugins?.manifests?.["obsidian"]?.version;
-  if (typeof version === "string" && version) return version;
-  const match = /Obsidian\/([\d.]+)/.exec(userAgent);
-  return match ? match[1] : "unknown";
+  const manifestVerRaw = plugins?.manifests?.["obsidian"]?.version;
+  const manifestVer = typeof manifestVerRaw === "string" ? manifestVerRaw.trim() : "";
+  const uaMatch = /\bobsidian\/([\d.]+(?:-[0-9A-Za-z.-]+)?)/i.exec(userAgent);
+  const uaVer = uaMatch ? uaMatch[1] : "";
+
+  const current = apiVer || manifestVer || uaVersionFallback(uaVer);
+  if (!current) return "unknown";
+  if (uaVer && uaVer !== current) {
+    return `${current} (installer ${uaVer})`;
+  }
+  return current;
+}
+
+function uaVersionFallback(uaVer: string): string {
+  return uaVer;
+}
+
+/** Extract Electron runtime version from Desktop User-Agent when present. */
+export function extractElectronVersion(userAgent: string): string | undefined {
+  const match = /\bElectron\/([\d.]+(?:-[0-9A-Za-z.-]+)?)/i.exec(userAgent);
+  return match ? match[1] : undefined;
 }
 
 export interface ConsoleTapTarget {
@@ -721,6 +973,7 @@ export function installConsoleErrorTap(
 }
 
 function safeStringify(value: unknown): string {
+  if (typeof value === "bigint") return String(value);
   try {
     return JSON.stringify(value) ?? String(value);
   } catch {
