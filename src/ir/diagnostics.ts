@@ -1,11 +1,11 @@
 /**
- * Bug-reporting diagnostics: an in-memory ring buffer plus a pure report
- * builder. No Obsidian import, so tests can exercise the ring and the
- * report format without loading the app.
+ * Bug-reporting diagnostics: an in-memory ring buffer, pure Markdown report
+ * builder, and GitHub Issue Form URL pre-filler. No Obsidian import, so tests
+ * can exercise the ring, metadata diffing, and URL assembly without the app.
  *
  * Design (see AGENTS-adjacent decisions):
- * - The ring always records `error`-level entries (rare, high value).
- * - Verbose `debug` traces are only recorded while `enabled` is true,
+ * - The ring always records `error` and `warn` entries.
+ * - Verbose `debug`/`info` traces are only recorded while `enabled` is true,
  *   which mirrors the `debugLogging` setting (default off).
  * - Entries carry timestamps, a level, a subsystem tag, and a short
  *   message. Never raw note text — paths and ids only, so a report shared
@@ -28,6 +28,11 @@ export const MAX_ENTRIES = 500;
 export const MAX_MESSAGE_CHARS = 900;
 /** Entries included in a bug report (newest). */
 export const MAX_REPORT_ENTRIES = 200;
+/**
+ * Conservative ceiling on the assembled GitHub new-issue URL so browsers and
+ * GitHub's HTTP front-end never reject navigation with `414 URI Too Long`.
+ */
+export const MAX_ISSUE_URL_CHARS = 6500;
 
 /**
  * Scrub common credential / token patterns (Bearer tokens, GitHub PATs, API
@@ -49,7 +54,7 @@ export function truncateMessage(text: string, max = MAX_MESSAGE_CHARS): string {
 
 export class DiagnosticRing {
   private entries: DiagnosticEntry[] = [];
-  /** Verbose (debug/info) tracing; errors are recorded regardless. */
+  /** Verbose (debug/info) tracing; errors and warnings are recorded regardless. */
   enabled = false;
 
   push(level: DiagnosticLevel, tag: string, message: string, ts = Date.now()): void {
@@ -101,7 +106,77 @@ export function formatForConsole(entry: DiagnosticEntry): string {
 
 /** Format the ring as log lines, newest last, capped at MAX_REPORT_ENTRIES. */
 export function formatLogLines(entries: DiagnosticEntry[], limit = MAX_REPORT_ENTRIES): string[] {
+  if (limit <= 0) return [];
   return entries.slice(-limit).map(formatForConsole);
+}
+
+export interface PlatformFlags {
+  isMobile?: boolean;
+  isDesktop?: boolean;
+  isMobileApp?: boolean;
+  isDesktopApp?: boolean;
+  isIosApp?: boolean;
+  isAndroidApp?: boolean;
+  isPhone?: boolean;
+  isTablet?: boolean;
+  isWin?: boolean;
+  isMacOS?: boolean;
+  isLinux?: boolean;
+  isSafari?: boolean;
+}
+
+/**
+ * Resolve a descriptive OS + Obsidian runtime label (e.g. `Linux (desktop app)`,
+ * `iOS (mobile app, phone)`). Checks `isIosApp` before `isMacOS` because
+ * Obsidian sets `isMacOS = true` on iPhone/iPad for Cmd-hotkey parity and
+ * iPadOS reports a `Macintosh` user agent.
+ */
+export function resolvePlatformLabel(
+  flags: PlatformFlags | undefined,
+  userAgent: string,
+): string {
+  let os = "";
+  if (flags?.isIosApp) {
+    os = "iOS";
+  } else if (flags?.isAndroidApp) {
+    os = "Android";
+  } else if (flags?.isWin) {
+    os = "Windows";
+  } else if (flags?.isLinux) {
+    os = "Linux";
+  } else if (flags?.isMacOS && !flags?.isMobile) {
+    os = "macOS";
+  } else if (/\b(?:iPhone|iPad|iPod)\b/i.test(userAgent)) {
+    os = "iOS";
+  } else if (/\bAndroid\b/i.test(userAgent)) {
+    os = "Android";
+  } else if (/\bWindows\b/i.test(userAgent)) {
+    os = "Windows";
+  } else if (/\bLinux\b/i.test(userAgent)) {
+    os = "Linux";
+  } else if (/\b(?:Macintosh|Mac OS X)\b/i.test(userAgent)) {
+    os = flags?.isMobile ? "iOS" : "macOS";
+  }
+
+  let runtime = "";
+  if (flags?.isMobile) {
+    const base = flags.isMobileApp ? "mobile app" : "mobile browser";
+    const formFactor = flags.isTablet ? ", tablet" : flags.isPhone ? ", phone" : "";
+    runtime = `${base}${formFactor}`;
+  } else if (flags?.isDesktop || flags?.isDesktopApp) {
+    runtime = flags.isDesktopApp ? "desktop app" : "desktop browser";
+  }
+
+  if (os && runtime) return `${os} (${runtime})`;
+  if (os) return os;
+  if (runtime) return runtime;
+  return "unknown";
+}
+
+export interface BugReportTrackedCounts {
+  topics: number;
+  extracts: number;
+  items: number;
 }
 
 export interface BugReportMeta {
@@ -111,27 +186,186 @@ export interface BugReportMeta {
   userAgent: string;
   vaultName: string;
   capturedAt: string;
-  /** Serialized user settings, or undefined to omit (privacy). */
+  /** Active workspace leaf view type (e.g. "ir-review", "markdown", "pdf"). */
+  activeView?: string;
+  /** Active color scheme ("dark" | "light"). */
+  theme?: string;
+  /** Viewport dimensions and device pixel ratio (e.g. "1440x900 @2x"). */
+  viewport?: string;
+  /** Count of enabled community plugins in the vault. */
+  enabledPluginCount?: number;
+  /** Element counts by IR type (counts only, never note paths). */
+  trackedNotes?: BugReportTrackedCounts;
+  /** Current due count if known. */
+  dueCount?: number;
+  /** Active primary scheduler ("sm20" | "fsrs"). */
+  scheduler?: string;
+  /** Active grading scale ("4-point" | "sm20-6-point"). */
+  gradingScale?: string;
+  /** Whether verbose Debug logging is enabled. */
+  debugLogging?: boolean;
+  /** Compact diff of user settings that differ from defaults. */
+  settingsOverrides?: Record<string, unknown>;
+  /** Full serialized user settings, or undefined to omit (privacy). */
   settingsJson?: string;
 }
 
+export interface BugReportDraft {
+  title?: string;
+  whatHappened?: string;
+  extra?: string;
+  maxUrlChars?: number;
+}
+
+export interface BugReportIssueUrlResult {
+  url: string;
+  /** Number of diagnostic entries included in the `console` field. */
+  includedLogCount: number;
+  /** True when older log entries were trimmed to stay under GitHub's URL limit. */
+  truncatedLog: boolean;
+}
+
+const SKIPPED_SETTING_KEYS = new Set(["fsrsPreviousParams", "notices"]);
+
+function sanitizeSettingValue(key: string, value: unknown): unknown {
+  if (typeof value === "string") return redactSecrets(value);
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeSettingValue(key, item));
+  }
+  if (value !== null && typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    if (key === "fsrsParams" && Array.isArray(obj.w)) {
+      const compact: Record<string, unknown> = {};
+      for (const k of Object.keys(obj).sort()) {
+        if (k === "w") {
+          compact.w = (obj.w as unknown[]).map((n) =>
+            typeof n === "number" && Number.isFinite(n) ? Number(n.toFixed(4)) : n,
+          );
+        } else {
+          compact[k] = sanitizeSettingValue(k, obj[k]);
+        }
+      }
+      return compact;
+    }
+    const out: Record<string, unknown> = {};
+    for (const k of Object.keys(obj).sort()) {
+      out[k] = sanitizeSettingValue(k, obj[k]);
+    }
+    return out;
+  }
+  return value;
+}
+
+function stableJson(value: unknown): string {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value) ?? "undefined";
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map(stableJson).join(",")}]`;
+  }
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj)
+    .filter((k) => obj[k] !== undefined)
+    .sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableJson(obj[k])}`).join(",")}}`;
+}
+
 /**
- * Build the full markdown bug report. Pure: callers gather the meta,
- * callers decide what goes in settingsJson.
+ * Compute the subset of user settings that differ from `defaults`, with
+ * fitted FSRS weight vectors rounded to 4 decimals and string values scrubbed.
  */
-export function buildBugReport(meta: BugReportMeta, entries: DiagnosticEntry[]): string {
+export function computeSettingsOverrides(
+  current: Record<string, unknown>,
+  defaults: Record<string, unknown>,
+): Record<string, unknown> {
+  const overrides: Record<string, unknown> = {};
+  for (const key of Object.keys(current).sort()) {
+    if (SKIPPED_SETTING_KEYS.has(key)) continue;
+    const curVal = current[key];
+    if (curVal === undefined) continue;
+    if (stableJson(curVal) !== stableJson(defaults[key])) {
+      overrides[key] = sanitizeSettingValue(key, curVal);
+    }
+  }
+  return overrides;
+}
+
+/**
+ * Build the structured JSON payload for the GitHub bug report `metadata` box.
+ * Never includes note contents or vault file paths.
+ */
+export function buildBugReportMetadata(meta: BugReportMeta, compact = false): string {
+  const payload: Record<string, unknown> = {
+    capturedAt: meta.capturedAt,
+  };
+  if (meta.activeView !== undefined) payload.activeView = meta.activeView;
+  if (meta.theme !== undefined) payload.theme = meta.theme;
+  if (meta.viewport !== undefined) payload.viewport = meta.viewport;
+  if (meta.scheduler !== undefined) payload.scheduler = meta.scheduler;
+  if (meta.gradingScale !== undefined) payload.gradingScale = meta.gradingScale;
+  if (meta.debugLogging !== undefined) payload.debugLogging = meta.debugLogging;
+  if (meta.enabledPluginCount !== undefined) {
+    payload.enabledCommunityPlugins = meta.enabledPluginCount;
+  }
+  if (meta.trackedNotes !== undefined) payload.trackedElements = meta.trackedNotes;
+  if (meta.dueCount !== undefined) payload.dueCount = meta.dueCount;
+  payload.userAgent = truncateMessage(meta.userAgent, 240);
+
+  if (meta.settingsOverrides !== undefined) {
+    payload.settingsOverrides = sanitizeSettingValue("settingsOverrides", meta.settingsOverrides);
+  } else if (meta.settingsJson !== undefined) {
+    try {
+      payload.settings = sanitizeSettingValue("settings", JSON.parse(meta.settingsJson));
+    } catch {
+      payload.settings = redactSecrets(meta.settingsJson);
+    }
+  }
+
+  return redactSecrets(JSON.stringify(payload, null, compact ? undefined : 2));
+}
+
+/**
+ * Build the full markdown bug report (copied to clipboard as an untruncated
+ * backup alongside the pre-filled GitHub form). Pure: callers gather the meta.
+ */
+export function buildBugReport(
+  meta: BugReportMeta,
+  entries: DiagnosticEntry[],
+  draft?: BugReportDraft,
+): string {
   const lines: string[] = [];
   lines.push("## What happened");
   lines.push("");
-  lines.push("<!-- Describe the bug here, then keep everything below. -->");
+  if (draft?.whatHappened?.trim()) {
+    lines.push(redactSecrets(draft.whatHappened.trim()));
+  } else {
+    lines.push("<!-- Describe the bug here, then keep everything below. -->");
+  }
   lines.push("");
   lines.push("## Diagnostics");
   lines.push("");
   lines.push(`- Plugin version: ${meta.pluginVersion}`);
   lines.push(`- Obsidian version: ${meta.obsidianVersion}`);
   lines.push(`- Platform: ${meta.platform}`);
-  lines.push(`- Vault: ${meta.vaultName}`);
+  lines.push(`- Vault: ${redactSecrets(meta.vaultName)}`);
   lines.push(`- Captured: ${meta.capturedAt}`);
+  if (meta.activeView) lines.push(`- Active view: ${meta.activeView}`);
+  if (meta.theme) lines.push(`- Theme: ${meta.theme}`);
+  if (meta.viewport) lines.push(`- Viewport: ${meta.viewport}`);
+  if (meta.scheduler) {
+    const scale = meta.gradingScale ? ` (${meta.gradingScale})` : "";
+    lines.push(`- Scheduler: ${meta.scheduler}${scale}`);
+  }
+  if (meta.enabledPluginCount !== undefined) {
+    lines.push(`- Enabled community plugins: ${meta.enabledPluginCount}`);
+  }
+  if (meta.trackedNotes) {
+    const { topics, extracts, items } = meta.trackedNotes;
+    lines.push(`- Tracked elements: ${topics} topics, ${extracts} extracts, ${items} items`);
+  }
+  if (meta.dueCount !== undefined) {
+    lines.push(`- Due count: ${meta.dueCount}`);
+  }
   lines.push(`- User agent: \`${truncateMessage(meta.userAgent, 240)}\``);
   lines.push("");
   lines.push("### Recent activity log");
@@ -148,10 +382,180 @@ export function buildBugReport(meta: BugReportMeta, entries: DiagnosticEntry[]):
     lines.push("### Settings");
     lines.push("");
     lines.push("```json");
-    lines.push(meta.settingsJson);
+    lines.push(redactSecrets(meta.settingsJson));
     lines.push("```");
   }
   return lines.join("\n");
+}
+
+/** Base GitHub new-issue endpoint (allowlisted in `scripts/check-zero-network.mjs`). */
+export const ISSUE_REPORT_BASE_URL =
+  "https://github.com/RecursiveFunctions/obsidian-incremental-reading/issues/new";
+
+/** Default issues URL targeting the structured bug report form. */
+export const ISSUE_REPORT_URL = `${ISSUE_REPORT_BASE_URL}?template=bug_report.yml`;
+
+const EMPTY_CONSOLE_PLACEHOLDER =
+  "(no console errors or warnings recorded this session; enable Debug logging in IR Settings for verbose traces)";
+
+function assembleIssueFormUrl(fields: ReadonlyArray< readonly [string, string | undefined] >): string {
+  const params = new URLSearchParams();
+  for (const [key, value] of fields) {
+    if (value !== undefined && value !== "") {
+      params.set(key, value);
+    }
+  }
+  return `${ISSUE_REPORT_BASE_URL}?${params.toString().replace(/\+/g, "%20")}`;
+}
+
+/**
+ * Build a GitHub Issue Form URL (`bug_report.yml`) that pre-populates the
+ * `plugin-version`, `obsidian-version`, `os`, `console`, and `metadata` boxes
+ * (plus `title`, `what-happened`, and `extra` when supplied in `draft`),
+ * keeping the encoded URL within `maxUrlChars` so GitHub never returns 414.
+ */
+export function buildBugReportIssueUrl(
+  meta: BugReportMeta,
+  entries: DiagnosticEntry[],
+  draft?: BugReportDraft,
+): BugReportIssueUrlResult {
+  const maxUrlChars = Math.max(512, draft?.maxUrlChars ?? MAX_ISSUE_URL_CHARS);
+  const title = draft?.title?.trim() ? truncateMessage(draft.title.trim(), 200) : undefined;
+  const whatHappened = draft?.whatHappened?.trim()
+    ? truncateMessage(draft.whatHappened.trim(), 2000)
+    : undefined;
+  const extra = draft?.extra?.trim()
+    ? truncateMessage(draft.extra.trim(), 1200)
+    : undefined;
+
+  let metadataText: string | undefined = buildBugReportMetadata(meta, false);
+
+  const makeUrl = (consoleText: string | undefined, metaField: string | undefined): string =>
+    assembleIssueFormUrl([
+      ["template", "bug_report.yml"],
+      ["title", title],
+      ["what-happened", whatHappened],
+      ["plugin-version", meta.pluginVersion || "unknown"],
+      ["obsidian-version", meta.obsidianVersion || "unknown"],
+      ["os", meta.platform || "unknown"],
+      ["console", consoleText],
+      ["metadata", metaField],
+      ["extra", extra],
+    ]);
+
+  // Reserve room for recent console entries by compacting metadata first when tight.
+  if (makeUrl(undefined, metadataText).length > maxUrlChars - 512) {
+    metadataText = buildBugReportMetadata(meta, true);
+  }
+  if (makeUrl(undefined, metadataText).length > maxUrlChars) {
+    const slimMeta: BugReportMeta = {
+      ...meta,
+      settingsOverrides: undefined,
+      settingsJson: undefined,
+    };
+    metadataText = buildBugReportMetadata(slimMeta, true);
+    if (makeUrl(undefined, metadataText).length > maxUrlChars) {
+      metadataText = undefined;
+    }
+  }
+
+  const allLines = formatLogLines(entries, MAX_REPORT_ENTRIES);
+  if (allLines.length === 0) {
+    const withPlaceholder = makeUrl(EMPTY_CONSOLE_PLACEHOLDER, metadataText);
+    return {
+      url: withPlaceholder.length <= maxUrlChars ? withPlaceholder : makeUrl(undefined, metadataText),
+      includedLogCount: 0,
+      truncatedLog: false,
+    };
+  }
+
+  const fullConsole = allLines.join("\n");
+  const fullUrl = makeUrl(fullConsole, metadataText);
+  if (fullUrl.length <= maxUrlChars && entries.length <= allLines.length) {
+    return {
+      url: fullUrl,
+      includedLogCount: allLines.length,
+      truncatedLog: false,
+    };
+  }
+
+  const totalEntries = entries.length;
+  const formatTrimmed = (keepCount: number): string => {
+    const tail = allLines.slice(allLines.length - keepCount);
+    const header = `# Showing newest ${keepCount} of ${totalEntries} log entries (full report copied to clipboard)`;
+    return `${header}\n${tail.join("\n")}`;
+  };
+
+  if (fullUrl.length <= maxUrlChars && totalEntries > allLines.length) {
+    const cappedWithHeader = formatTrimmed(allLines.length);
+    if (makeUrl(cappedWithHeader, metadataText).length <= maxUrlChars) {
+      return {
+        url: makeUrl(cappedWithHeader, metadataText),
+        includedLogCount: allLines.length,
+        truncatedLog: true,
+      };
+    }
+  }
+
+  let lo = 1;
+  let hi = allLines.length;
+  let bestCount = 0;
+  let bestUrl = "";
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const candidate = makeUrl(formatTrimmed(mid), metadataText);
+    if (candidate.length <= maxUrlChars) {
+      bestCount = mid;
+      bestUrl = candidate;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+
+  if (bestCount > 0) {
+    // Re-verify exact neighbor in case digit width grew across 9->10 or 99->100.
+    while (bestCount < allLines.length) {
+      const nextUrl = makeUrl(formatTrimmed(bestCount + 1), metadataText);
+      if (nextUrl.length > maxUrlChars) break;
+      bestCount++;
+      bestUrl = nextUrl;
+    }
+    return {
+      url: bestUrl,
+      includedLogCount: bestCount,
+      truncatedLog: true,
+    };
+  }
+
+  // Even a single full line exceeded the remaining budget: slice the newest line to fit.
+  const newest = allLines[allLines.length - 1];
+  let charHi = newest.length;
+  let charLo = 16;
+  let slicedUrl = "";
+  while (charLo <= charHi) {
+    const mid = (charLo + charHi) >> 1;
+    const candidate = makeUrl(truncateMessage(newest, mid), metadataText);
+    if (candidate.length <= maxUrlChars) {
+      slicedUrl = candidate;
+      charLo = mid + 1;
+    } else {
+      charHi = mid - 1;
+    }
+  }
+  if (slicedUrl) {
+    return {
+      url: slicedUrl,
+      includedLogCount: 1,
+      truncatedLog: true,
+    };
+  }
+
+  return {
+    url: makeUrl(undefined, metadataText),
+    includedLogCount: 0,
+    truncatedLog: true,
+  };
 }
 
 /**
@@ -184,11 +588,6 @@ export async function copyToClipboard(text: string, doc: Document = document): P
   }
 }
 
-/** Issues page for one-click "Report bug" (body kept short; report goes via clipboard). */
-export const ISSUE_REPORT_URL =
-  "https://github.com/RecursiveFunctions/obsidian-incremental-reading/issues/new" +
-  "?template=bug_report.yml";
-
 /**
  * Extract Obsidian's app version defensively. Community plugins reach the
  * app's plugin manager at runtime, but the field is not in the type defs;
@@ -205,35 +604,119 @@ export function extractObsidianVersion(
   return match ? match[1] : "unknown";
 }
 
+export interface ConsoleTapTarget {
+  error: (...args: unknown[]) => void;
+  warn?: (...args: unknown[]) => void;
+  info?: (...args: unknown[]) => void;
+  debug?: (...args: unknown[]) => void;
+}
+
+function formatConsoleArgs(args: unknown[]): string {
+  return args
+    .map((arg) =>
+      arg instanceof Error
+        ? `${arg.message}${arg.stack ? `\n${arg.stack}` : ""}`
+        : typeof arg === "string"
+          ? arg
+          : safeStringify(arg),
+    )
+    .join(" ");
+}
+
 /**
- * Install a console.error tap so every existing `console.error(...)` site
- * in the plugin lands in the ring without editing each catch block. The
- * wrapper always passes through to the original. Returns a restore fn.
+ * Install console taps so `console.error` and `console.warn` sites (plus
+ * `Incremental Reading:` `console.info`/`console.debug` calls when debug
+ * logging is active) land in the ring automatically without editing every
+ * catch block. Always passes through to the originals and returns a restore fn.
  */
 export function installConsoleErrorTap(
   ring: DiagnosticRing,
-  target: { error: (...args: unknown[]) => void } = console,
+  target: ConsoleTapTarget = console,
 ): () => void {
-  const original = target.error.bind(target);
+  let inTap = false;
+  const origError = target.error.bind(target);
+  const origWarn = typeof target.warn === "function" ? target.warn.bind(target) : undefined;
+  const origInfo = typeof target.info === "function" ? target.info.bind(target) : undefined;
+  const origDebug = typeof target.debug === "function" ? target.debug.bind(target) : undefined;
+
+  const savedError = target.error;
+  const savedWarn = target.warn;
+  const savedInfo = target.info;
+  const savedDebug = target.debug;
+
   target.error = (...args: unknown[]) => {
-    try {
-      const message = args
-        .map((arg) =>
-          arg instanceof Error
-            ? `${arg.message}${arg.stack ? `\n${arg.stack}` : ""}`
-            : typeof arg === "string"
-              ? arg
-              : safeStringify(arg),
-        )
-        .join(" ");
-      ring.error("console", message);
-    } catch {
-      // A tap that throws would break the app's logging; swallow.
+    if (!inTap) {
+      inTap = true;
+      try {
+        ring.error("console", formatConsoleArgs(args));
+      } catch {
+        // Never break host logging.
+      } finally {
+        inTap = false;
+      }
     }
-    original(...args);
+    origError(...args);
   };
+
+  if (origWarn) {
+    target.warn = (...args: unknown[]) => {
+      if (!inTap) {
+        inTap = true;
+        try {
+          ring.warn("console", formatConsoleArgs(args));
+        } catch {
+          // Never break host logging.
+        } finally {
+          inTap = false;
+        }
+      }
+      origWarn(...args);
+    };
+  }
+
+  if (origInfo) {
+    target.info = (...args: unknown[]) => {
+      if (!inTap && ring.enabled) {
+        inTap = true;
+        try {
+          const msg = formatConsoleArgs(args);
+          if (/^(?:Incremental Reading|\s*\[ir\b)/i.test(msg)) {
+            ring.info("console", msg);
+          }
+        } catch {
+          // Never break host logging.
+        } finally {
+          inTap = false;
+        }
+      }
+      origInfo(...args);
+    };
+  }
+
+  if (origDebug) {
+    target.debug = (...args: unknown[]) => {
+      if (!inTap && ring.enabled) {
+        inTap = true;
+        try {
+          const msg = formatConsoleArgs(args);
+          if (/^(?:Incremental Reading|\s*\[ir\b)/i.test(msg)) {
+            ring.debug("console", msg);
+          }
+        } catch {
+          // Never break host logging.
+        } finally {
+          inTap = false;
+        }
+      }
+      origDebug(...args);
+    };
+  }
+
   return () => {
-    target.error = original;
+    target.error = savedError;
+    if (origWarn) target.warn = savedWarn;
+    if (origInfo) target.info = savedInfo;
+    if (origDebug) target.debug = savedDebug;
   };
 }
 

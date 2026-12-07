@@ -23,11 +23,15 @@ import {
 } from "./src/ir/settings-resolve";
 import {
   buildBugReport,
+  buildBugReportIssueUrl,
+  computeSettingsOverrides,
   copyToClipboard,
   diagnostics,
   extractObsidianVersion,
   installConsoleErrorTap,
-  ISSUE_REPORT_URL,
+  resolvePlatformLabel,
+  type BugReportDraft,
+  type BugReportMeta,
 } from "./src/ir/diagnostics";
 import {
   captureRefToReferenceMetadata,
@@ -1583,7 +1587,7 @@ export default class IncrementalReadingPlugin extends Plugin {
 
     this.irCommand({
       id: "report-bug",
-      name: "Report a bug (copy diagnostics & open GitHub)",
+      name: "Report a bug (pre-fill GitHub form & copy diagnostics)",
       icon: "bug",
       callback: () => {
         void this.copyAndOpenBugReport();
@@ -10401,37 +10405,67 @@ export default class IncrementalReadingPlugin extends Plugin {
     diagnostics.info("startup", `Incremental Reading v${this.manifest.version} loaded`);
   }
 
-  public async copyAndOpenBugReport(): Promise<void> {
-    const report = buildBugReport(
-      {
-        pluginVersion: this.manifest.version,
-        obsidianVersion: extractObsidianVersion(
-          (this.app as unknown as { plugins?: unknown }).plugins,
-          navigator.userAgent,
-        ),
-        platform: Platform.isMobile
-          ? Platform.isMobileApp
-            ? "mobile app"
-            : "mobile browser"
-          : Platform.isDesktopApp
-            ? "desktop app"
-            : "desktop browser",
-        userAgent: navigator.userAgent,
-        vaultName: this.app.vault.getName(),
-        capturedAt: new Date().toISOString(),
-        settingsJson: JSON.stringify(this.settings, null, 2),
-      },
-      diagnostics.snapshot(),
-    );
-    if (!(await copyToClipboard(report))) {
-      new Notice("Incremental Reading: could not copy the report to the clipboard.", 6000);
-      return;
+  public async copyAndOpenBugReport(draft?: BugReportDraft): Promise<void> {
+    const entries = diagnostics.snapshot();
+    let topics = 0;
+    let extracts = 0;
+    let items = 0;
+    for (const t of this.irLedgerTypeByPath.values()) {
+      if (t === "topic") topics++;
+      else if (t === "extract") extracts++;
+      else if (t === "item") items++;
     }
-    window.open(ISSUE_REPORT_URL, "_blank", "noopener,noreferrer");
-    new Notice(
-      "Incremental Reading: report copied to clipboard — paste it into the GitHub form that just opened.",
-      8000,
-    );
+    const appPlugins = (
+      this.app as unknown as {
+        plugins?: {
+          manifests?: Record<string, { version?: string }>;
+          enabledPlugins?: Set<string>;
+        };
+      }
+    ).plugins;
+    const meta: BugReportMeta = {
+      pluginVersion: this.manifest.version,
+      obsidianVersion: extractObsidianVersion(appPlugins, navigator.userAgent),
+      platform: resolvePlatformLabel(Platform, navigator.userAgent),
+      userAgent: navigator.userAgent,
+      vaultName: this.app.vault.getName(),
+      capturedAt: new Date().toISOString(),
+      activeView: this.app.workspace.getMostRecentLeaf()?.view?.getViewType() ?? "none",
+      theme: document.body.classList.contains("theme-dark") ? "dark" : "light",
+      viewport: `${window.innerWidth}x${window.innerHeight} @${window.devicePixelRatio || 1}x`,
+      enabledPluginCount:
+        appPlugins?.enabledPlugins instanceof Set ? appPlugins.enabledPlugins.size : undefined,
+      trackedNotes: { topics, extracts, items },
+      dueCount: getWorkspaceIrFabDue(),
+      scheduler: this.settings.primaryScheduler,
+      gradingScale: this.settings.gradingScale,
+      debugLogging: this.settings.debugLogging,
+      settingsOverrides: computeSettingsOverrides(
+        this.settings as unknown as Record<string, unknown>,
+        DEFAULT_SETTINGS as unknown as Record<string, unknown>,
+      ),
+      settingsJson: JSON.stringify(this.settings, null, 2),
+    };
+    const { url, truncatedLog } = buildBugReportIssueUrl(meta, entries, draft);
+    const report = buildBugReport(meta, entries, draft);
+    window.open(url, "_blank", "noopener,noreferrer");
+    const copied = await copyToClipboard(report);
+    if (truncatedLog && copied) {
+      new Notice(
+        "Incremental Reading: opened pre-filled GitHub bug report (full log also copied to clipboard).",
+        8000,
+      );
+    } else if (copied) {
+      new Notice(
+        "Incremental Reading: opened pre-filled GitHub bug report (backup copy in clipboard).",
+        7000,
+      );
+    } else {
+      new Notice(
+        "Incremental Reading: opened pre-filled GitHub bug report.",
+        6000,
+      );
+    }
   }
 
   private async handleObsidianIrCaptureProtocol(

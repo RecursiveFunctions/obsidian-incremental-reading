@@ -125,7 +125,7 @@ The mobile layout is built around one-handed thumb use rather than shrunk deskto
 | :--- | :--- | :--- |
 | **Notes, schedules & review log** | Stored in your vault (notes + `.ir/` folder). Syncs only through whatever vault sync you use. | Nothing. |
 | **Error ring & opt-in Debug logging** | Session errors (and extra activity only when you turn on **Debug logging** in Settings, off by default) stay in temporary memory and clear when Obsidian closes. Never written to disk. | Nothing. |
-| **Report a bug button** | Copies a Markdown summary (plugin/Obsidian versions, settings, and sanitized activity with IDs and file paths only, never note text, with token patterns scrubbed) to your clipboard and opens this repo's GitHub issue form in your browser. | Nothing is sent automatically. You inspect and edit the whole report before pasting it yourself. |
+| **Report a bug button** | Opens this repo's GitHub bug report form in your browser with plugin and Obsidian versions, platform, sanitized console/activity logs (IDs and file paths only, never note text, with token patterns scrubbed), and non-default settings already filled into each box, plus a full backup copy on your clipboard. | Nothing is submitted automatically. You can review, edit, or expand every box before clicking Create on GitHub. |
 | **Browser clips & book imports** | Clips from the companion **IR Capture** extension and EPUB, HTML, or SuperMemo imports strip scripts and remote tracking images locally before touching your vault. | Nothing. |
 
 ---

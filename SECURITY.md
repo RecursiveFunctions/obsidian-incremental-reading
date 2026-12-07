@@ -41,7 +41,7 @@ flowchart LR
 | **Imports, clipboard & browser clips** | EPUB, HTML, SuperMemo, clipboard imports, mobile quick captures, `.ir/inbox/cap_*.json` files, and `obsidian://ir-capture` links (behind a confirmation prompt) strip `<script>`, `<iframe>`, raw HTML, and remote tracking images locally. | None. |
 | **External media links** | Notes pointing to remote video/audio streams stay idle until you explicitly click approve on that card. | None from `main.js`. |
 | **Error ring & Debug logging** | Session errors (and extra activity when **Debug logging** is enabled in Settings, off by default) sit in a 500-entry memory buffer and clear when Obsidian closes. Never written to disk. | None. |
-| **Report a bug button** | Copies versions, settings, and sanitized activity (no note text, tokens scrubbed) to your clipboard and opens the GitHub new-issue form in your browser. | User decides what to submit. |
+| **Report a bug button** | Opens the GitHub new-issue form in your browser with versions, platform, non-default settings, and sanitized console/activity logs (no note text, tokens scrubbed) pre-filled into the form boxes, and copies the full report to your clipboard. | User reviews, edits, and decides whether to submit. |
 
 ---
 

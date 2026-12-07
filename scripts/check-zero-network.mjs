@@ -33,11 +33,13 @@ const BANNED = [
 
 // Allowlisted literals, stripped from the bundle text before counting.
 // Reason: the settings page's "Report a bug" button embeds this GitHub
-// issues URL to open in the user's browser after the user clicks it. The
-// plugin itself never contacts the network — no request is made from
-// plugin code, the report reaches GitHub only via the user's clipboard
-// and paste. The full URL literal is pinned here, so any *other* remote
-// URL still trips the http(s):// wire above.
+// issues URL to open in the user's browser after the user clicks it,
+// pre-filling version, platform, sanitized console log, and metadata query
+// fields on the form (and copying a full backup to the clipboard). The
+// plugin itself never contacts the network — no request is made from plugin
+// code, and nothing is submitted unless the user clicks Create on GitHub.
+// The repo URL prefix is pinned here, so any *other* remote URL still trips
+// the http(s):// wire above.
 const ALLOWED_LITERALS = [
   "https://github.com/RecursiveFunctions/obsidian-incremental-reading",
 ];

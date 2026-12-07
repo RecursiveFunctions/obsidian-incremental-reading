@@ -886,14 +886,15 @@ export class IrSettingTab extends PluginSettingTab {
     new Setting(containerEl)
       .setName("Report a bug")
       .setDesc(
-        "Copies a diagnostic report (versions, settings, and the recent " +
-          "activity log — paths and ids, never note text) to your " +
-          "clipboard and opens the GitHub issues page. Paste it into the " +
-          "form and submit.",
+        "Opens the GitHub bug report form with your plugin version, Obsidian " +
+          "version, platform, recent console/activity log, and sanitized " +
+          "metadata already filled into each box (and copies the full " +
+          "report to your clipboard as a backup). Review, edit, or expand " +
+          "anything before submitting.",
       )
       .addButton((b) =>
         b
-          .setButtonText("Copy report & open GitHub")
+          .setButtonText("Report a bug on GitHub")
           .onClick(() => void this.reportBug()),
       );
 

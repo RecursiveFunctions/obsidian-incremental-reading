@@ -82,7 +82,7 @@ flowchart TB
 | **Oversized XML, polygons, sidecars & simulation** | **D**enial of service | Stage-1 XML scanner capped iteratively at depth `64` and `50,000` nodes (`32 MB`); `.ir/` JSON sidecars capped at `8-16 MB`, checkpoints at `32 MB`, JSONL shards at `64 MB`, occlusion JSON at `1 MB` and `200` total shapes x `500` vertices, and references at `2,048` chars; 3-year simulator runs in `~12 ms` async slices with close cancellation. |
 | **Corrupt card fields** | **D**enial of service | Ledger event and checkpoint validators enforce card state enums (`0..3`), non-negative integer counters, and valid epoch bounds, while `sanitizeCard()` clamps out-of-range positive stabilities/difficulties and resets irreparable zero/negative cards to `New`. |
 | **Browser capture (`.ir/inbox`, `obsidian://ir-capture`)** | **S** / **T** / **I** / **D** | Both payload and empty inbox-scan `obsidian://ir-capture` links require confirmation (showing item count, first item, and distinct source domains) with a `32 KB` URI cap; `.ir/inbox` enforces strict `cap_*.json` filenames, `4 MB` / `50`-file batch caps, prototype-key blocks, and full HTML + remote-image scrubbing across body, titles, references, and cloze hints. |
-| **Diagnostics & clipboard bug report** | **I**nfo disclosure | Ring buffer stays in memory only (`500` entries max), scrubs `Bearer` / `gh*_*` / `sk-*` / query secrets, and opens GitHub only on explicit user action with `noopener,noreferrer`. |
+| **Diagnostics & pre-filled bug report** | **I**nfo disclosure | Ring buffer stays in memory only (`500` entries max), scrubs `Bearer` / `gh*_*` / `sk-*` / query secrets, bounds pre-filled GitHub form URLs to `6.5 KB`, and opens GitHub only on explicit user action with `noopener,noreferrer`. |
 
 ---
 

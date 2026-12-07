@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for taking the time to report a bug. The more detail you can give, the faster it can be fixed.
+        Thanks for taking the time to report a bug. Tip: running **Incremental Reading: Report a bug** (or clicking **Report a bug** in plugin settings) opens this form with your versions, platform, console log, and metadata already filled in.
 
   - type: textarea
     id: what-happened
@@ -27,8 +27,8 @@ body:
     id: plugin-version
     attributes:
       label: Plugin version
-      description: From the plugin settings page, or the `version` field in `manifest.json`.
-      placeholder: 0.0.1
+      description: Auto-filled when opened from Obsidian, or check the plugin settings page / `manifest.json`.
+      placeholder: 0.18.0
     validations:
       required: true
 
@@ -36,29 +36,33 @@ body:
     id: obsidian-version
     attributes:
       label: Obsidian version
-      description: Settings → About → Current version.
-      placeholder: 1.5.x
+      description: Auto-filled when opened from Obsidian, or check Settings -> About -> Current version.
+      placeholder: 1.8.x
     validations:
       required: true
 
-  - type: dropdown
+  - type: input
     id: os
     attributes:
-      label: Operating system
-      options:
-        - Windows
-        - macOS
-        - Linux
-        - Other
+      label: Platform / OS
+      description: Auto-filled when opened from Obsidian, or enter e.g. Windows, macOS, Linux, iOS, Android.
+      placeholder: macOS (desktop app)
     validations:
       required: true
 
   - type: textarea
     id: console
     attributes:
-      label: Console output (optional)
-      description: Open the developer console (Ctrl/Cmd+Shift+I) and paste any errors prefixed with `[Incremental Reading]` or related stack traces.
+      label: Console & diagnostic log (optional)
+      description: Auto-filled from Obsidian's session diagnostic ring (console errors, warnings, and debug traces with secrets scrubbed), or paste errors from the developer console (Ctrl/Cmd+Shift+I).
       render: shell
+
+  - type: textarea
+    id: metadata
+    attributes:
+      label: Environment & plugin metadata (optional)
+      description: Auto-filled runtime context and non-default plugin settings (note contents and file paths are never included).
+      render: json
 
   - type: textarea
     id: extra

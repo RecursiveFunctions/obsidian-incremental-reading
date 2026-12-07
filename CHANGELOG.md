@@ -9,9 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Selection bundles now let you hold `Ctrl`/`Cmd` while selecting text, `Ctrl`/`Cmd`+click whole images, or drag PDF and note image regions into one ordered bundle (with paragraph, `{...}`, or custom text separators in Settings), then commit everything together as a single extract (`Alt+X`, `Alt+Shift+X`, or **Extract with priority**).
-- Upgraded scheduler interval alerts to match SuperMemo 20 across all five Arena models (`SM-2`, `SM-15`, `SM-19`, `SM-20`, and `FSRS`) with configurable minimum days (`14d`), model difference (`40%`), and jump factor (`2.5x`) settings, an inline **Ask less** button on the review bar, and `Escape` keeping your default interval instead of dropping the grade.
-- Wired permanent grade history into the FSRS optimizer, Stats, and two-way SuperMemo `.xml` and binary exports, published `schemas/ir-inbox-envelope.schema.json`, harvested Zotero/Citations frontmatter citations automatically, and upgraded Anki TSV exports to translate typed clozes, quizzes, wikilinks, images, and line breaks.
+- Selection bundles let you hold `Ctrl`/`Cmd` while selecting text, `Ctrl`/`Cmd`+click whole images, or drag PDF and note image regions into one ordered bundle (with paragraph, `{...}`, or custom separators in Settings), then commit them together as one extract (`Alt+X`, `Alt+Shift+X`, or **Extract with priority**).
+- Upgraded scheduler interval alerts to match SuperMemo 20 across all five Arena models (`SM-2`, `SM-15`, `SM-19`, `SM-20`, and `FSRS`) with minimum days (`14d`), model difference (`40%`), and jump factor (`2.5x`) settings, an inline **Ask less** button on the review bar, and `Escape` keeping your default interval.
+- Wired permanent grade history into the FSRS optimizer, Stats, and two-way SuperMemo `.xml` and binary exports, harvested Zotero/Citations frontmatter automatically, upgraded Anki TSV exports to translate typed clozes, quizzes, wikilinks, images, and line breaks, and updated **Report a bug** to auto-fill versions, platform, console logs, and metadata into the GitHub bug report boxes.
 
 ### Fixed
 
