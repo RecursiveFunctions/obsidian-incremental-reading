@@ -185,6 +185,8 @@ export function resolveSettings(saved: Partial<IrSettings> | null | undefined): 
   } else {
     result.extractFolder = "";
   }
+  result.lastSeenVersion =
+    typeof saved.lastSeenVersion === "string" ? saved.lastSeenVersion : "";
   return result;
 }
 

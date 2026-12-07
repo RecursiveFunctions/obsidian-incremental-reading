@@ -75,8 +75,12 @@ export function registerWorkspaceIrFab(
   // badge added before it would be wiped out.
   const badge = fab.createDiv({ cls: BADGE_CLASS });
   badge.addClass("is-hidden");
+  // Live region: the badge text is the due count; skipping identical repaints
+  // keeps screen readers from repeating the same number on every refresh.
+  badge.setAttr("aria-live", "polite");
   let lastDue = 0;
   const paintBadge = (due: number) => {
+    if (due === lastDue) return;
     lastDue = due;
     if (due <= 0) {
       badge.addClass("is-hidden");

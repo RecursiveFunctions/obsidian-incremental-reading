@@ -26,6 +26,11 @@ export interface IrSettings {
   reprioritizationPolicy: ReprioritizationPolicy;
   mercyWeights: MercyWeights;
   notices: NoticeAcknowledgements;
+  /**
+   * Plugin version last announced through the in-app "What's new" notice.
+   * Empty until the first run stamps it (nothing to compare against).
+   */
+  lastSeenVersion: string;
   treeDisplayMode: "priority" | "sources";
   /** Priority assigned to a note when it's first marked as a topic. */
   defaultPriority: number;
@@ -265,6 +270,7 @@ export const DEFAULT_SETTINGS: IrSettings = {
     collectionRedesign: false,
     sm20SchedulerOffer: true,
   },
+  lastSeenVersion: "",
   treeDisplayMode: "priority",
   defaultPriority: 33,
   extractFolder: "",

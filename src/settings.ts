@@ -14,6 +14,7 @@ import {
 } from "./ir/diagnostics";
 import { normalizeOcclusionMode, OCCLUSION_MODES } from "./ir/occlusion";
 import { cloneDefaultSettings, type SpanSeparatorMode } from "./ir/settings-data";
+import { filterSettingsRows } from "./ir/settings-filter";
 import { resolveSpanSeparator, unescapeSeparator } from "./ir/separator";
 import { normalizeLeechPolicy } from "./ir/leech";
 import { getSm20MatrixStats } from "./ir/sm20-matrix";
@@ -42,6 +43,36 @@ export class IrSettingTab extends PluginSettingTab {
   display(): void {
     const { containerEl } = this;
     containerEl.empty();
+
+    // Search box for the options below: filters every setting row and keeps
+    // section headings whose titles (or visible children) still match. The
+    // visibility rules live in the pure filterSettingsRows() module so they
+    // are unit-tested without mounting the tab. Rows are collected in
+    // document order, so settings nested in drawer bodies filter like
+    // top-level ones, and focus stays in the box (no container rebuild).
+    const filterRow = containerEl.createDiv({ cls: "ir-settings-filter" });
+    const filterInput = filterRow.createEl("input", {
+      attr: {
+        type: "search",
+        placeholder: "Filter settings…",
+        "aria-label": "Filter settings",
+      },
+    });
+    filterInput.addEventListener("input", () => {
+      const rows = Array.from(
+        containerEl.querySelectorAll("h3, .setting-item, .setting-item-heading"),
+      );
+      const visible = filterSettingsRows(
+        rows.map((el) => ({
+          kind: el.tagName === "H3" ? ("heading" as const) : ("setting" as const),
+          text: el.textContent ?? "",
+        })),
+        filterInput.value,
+      );
+      rows.forEach((el, i) => {
+        (el as HTMLElement).style.display = visible[i] ? "" : "none";
+      });
+    });
 
     new Setting(containerEl)
       .setName("Restore defaults")

@@ -182,10 +182,12 @@ import {
   computeUpcoming,
   disposeStatusBar,
   endOfDayMs,
+  queueLoadSignature,
   renderStatusBar,
   renderStatusBarError,
   type UpcomingLoad,
 } from "./src/status-bar";
+import { latestWhatsNewAbove } from "./src/ir/whats-new";
 import {
   ObsidianVaultFs,
   type ObsidianDataAdapter,
@@ -605,6 +607,14 @@ export default class IncrementalReadingPlugin extends Plugin {
   private statusBarEl?: HTMLElement;
 
   /**
+   * Signature of the last painted status-bar numbers. The bar is an aria-live
+   * region, so identical repaints are skipped to keep screen-reader
+   * announcements meaningful. Null forces the next paint (first run, or
+   * after an error render).
+   */
+  private lastStatusBarSignature: string | null = null;
+
+  /**
    * Markdown selection captured on FAB pointerdown before mobile blur clears
    * it; used to build the radial and restore cursors when a petal runs.
    */
@@ -683,6 +693,23 @@ export default class IncrementalReadingPlugin extends Plugin {
   async onload() {
     await this.loadSettings();
     this.installDiagnostics();
+    // In-app "What's new": announce the newest headline since the version the
+    // user last saw, then stamp the current version so it fires once per
+    // update. First run (empty stamp) records the version silently.
+    if (this.settings.lastSeenVersion !== this.manifest.version) {
+      const entry = latestWhatsNewAbove(
+        this.settings.lastSeenVersion,
+        this.manifest.version,
+      );
+      if (entry) {
+        new Notice(
+          `Incremental Reading ${entry.version}: ${entry.headline}`,
+          12_000,
+        );
+      }
+      this.settings.lastSeenVersion = this.manifest.version;
+      await this.saveSettings();
+    }
     if (!this.settings.notices.collectionRedesign) {
       new Notice("Collection now separates global Priority from source structure.", 8_000);
       this.settings.notices.collectionRedesign = true;
@@ -2424,18 +2451,28 @@ export default class IncrementalReadingPlugin extends Plugin {
       // Mobile has no status bar; the FAB badge is the same number.
       setWorkspaceIrFabDue(load.due);
       if (this.statusBarEl) {
-        renderStatusBar(
-          this.statusBarEl,
-          load,
-          () => void this.startReview(),
-          (evt) => this.showStatusBarMenu(evt),
-        );
+        // Repaint only when the numbers actually changed: the bar is an
+        // aria-live region, and redundant repaints would re-announce
+        // unchanged counts on every refresh tick.
+        const sig = queueLoadSignature(load);
+        if (sig !== this.lastStatusBarSignature) {
+          this.lastStatusBarSignature = sig;
+          renderStatusBar(
+            this.statusBarEl,
+            load,
+            () => void this.startReview(),
+            (evt) => this.showStatusBarMenu(evt),
+          );
+        }
       }
       this.refreshAuxiliaryViews();
       if (refreshDecorations) void this.refreshExtractDecorations(state);
     } catch (e) {
       console.error("Incremental Reading: status bar refresh failed", e);
       setWorkspaceIrFabDue(0);
+      // Force a repaint on the next successful refresh even if the numbers
+      // match the last successful paint.
+      this.lastStatusBarSignature = null;
       if (this.statusBarEl) {
         renderStatusBarError(
           this.statusBarEl,

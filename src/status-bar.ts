@@ -233,6 +233,27 @@ export function formatLoadTooltip(load: QueueLoad): string {
 }
 
 /**
+ * A compact string that changes exactly when the painted queue numbers
+ * change. main.ts uses it to skip redundant status-bar repaints, which also
+ * keeps the bar's aria-live announcements meaningful (one per real change
+ * instead of one per refresh tick).
+ */
+export function queueLoadSignature(load: QueueLoad): string {
+  return [
+    load.due,
+    load.later,
+    load.postponed,
+    load.inflow7d,
+    load.dueByType.topic,
+    load.dueByType.extract,
+    load.dueByType.item,
+    load.protection
+      ? `${load.protection.item}:${load.protection.reading}:${load.protection.exact}`
+      : "",
+  ].join("|");
+}
+
+/**
  * Render the queue-load indicator into the Obsidian status bar element. The
  * element is the one returned by `Plugin.addStatusBarItem()`; we own its
  * contents while the plugin is loaded, and `dispose` clears it on unload.
@@ -267,6 +288,9 @@ export function renderStatusBar(
   });
 
   el.setAttribute("aria-label", formatLoadTooltip(load));
+  // Live region: main.ts skips identical repaints, so announcements only
+  // fire when the queue numbers actually change.
+  el.setAttribute("aria-live", "polite");
 
   if (onClick) {
     el.onclick = () => onClick();
@@ -292,6 +316,7 @@ export function renderStatusBarError(
     "aria-label",
     "IR queue: could not read the ledger. Click to inspect or see the developer console.",
   );
+  el.setAttribute("aria-live", "polite");
   el.onclick = onClick ? () => onClick() : null;
   el.oncontextmenu = onContextMenu
     ? (evt) => onContextMenu(evt)
@@ -306,4 +331,5 @@ export function disposeStatusBar(el: HTMLElement): void {
   el.onclick = null;
   el.oncontextmenu = null;
   el.removeAttribute("aria-label");
+  el.removeAttribute("aria-live");
 }

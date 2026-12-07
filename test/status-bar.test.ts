@@ -7,6 +7,7 @@ import {
   endOfDayMs,
   formatLoad,
   formatLoadTooltip,
+  queueLoadSignature,
   renderStatusBar,
   renderStatusBarError,
 } from "../src/status-bar";
@@ -446,4 +447,52 @@ test("renderStatusBarError replaces stale due counts and clears has-due (#32)", 
   });
   assert.equal(classes.has("ir-status-bar-error"), false);
   assert.equal(spans[0]?.text, "0 due");
+});
+
+test("queueLoadSignature changes exactly when the painted numbers change", () => {
+  const base = {
+    due: 5,
+    later: 0,
+    postponed: 2,
+    inflow7d: 3,
+    dueByType: { topic: 2, extract: 1, item: 2 },
+  };
+  assert.equal(queueLoadSignature(base), queueLoadSignature({ ...base }));
+  assert.notEqual(queueLoadSignature(base), queueLoadSignature({ ...base, due: 6 }));
+  assert.notEqual(queueLoadSignature(base), queueLoadSignature({ ...base, later: 1 }));
+  assert.notEqual(queueLoadSignature(base), queueLoadSignature({ ...base, postponed: 3 }));
+  assert.notEqual(queueLoadSignature(base), queueLoadSignature({ ...base, inflow7d: 4 }));
+  assert.notEqual(
+    queueLoadSignature(base),
+    queueLoadSignature({
+      ...base,
+      protection: { item: 1, reading: 2, exact: true },
+    }),
+  );
+});
+
+test("renderStatusBar marks the bar as a polite live region", () => {
+  const attrs = new Map<string, string>();
+  const fakeEl = {
+    empty() {},
+    addClass() {},
+    removeClass() {},
+    createSpan() {
+      return {};
+    },
+    setAttribute(k: string, v: string) {
+      attrs.set(k, v);
+    },
+    onclick: null as (() => void) | null,
+    oncontextmenu: null as ((evt: MouseEvent) => void) | null,
+  } as unknown as HTMLElement;
+  renderStatusBar(fakeEl, {
+    due: 5,
+    later: 0,
+    postponed: 2,
+    inflow7d: 3,
+    dueByType: { topic: 2, extract: 1, item: 2 },
+  });
+  assert.equal(attrs.get("aria-live"), "polite");
+  assert.match(attrs.get("aria-label") ?? "", /5 due now/);
 });

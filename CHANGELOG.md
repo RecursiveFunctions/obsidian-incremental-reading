@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A filter box at the top of the IR settings page: type to narrow the options by name and description, and sections with no matches fold away.
+- A one-time "What's new" notice after an update, plus a permanent What's new list in the Help panel.
+- Loading placeholders in Collection and the review pane while the ledger or a source note is read.
+- The status bar announces due-count changes to screen readers and only repaints when the numbers actually change; the mobile brain badge does the same.
+
+### Fixed
+
+- Bookmark saves, undo refreshes, post-extract view refreshes, Final Drill transitions, and media resume positions now show a visible message when they fail instead of failing silently in the console.
+
 ## [0.18.1] - 2026-12-07
 
 ### Added

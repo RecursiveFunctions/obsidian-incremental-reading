@@ -165,6 +165,7 @@ import {
   canAdvanceReadingInSession,
   canGradeInSession,
   digitGradeAllowed,
+  GRADES,
   isSpaceAfterReveal,
   resolveSm20SixPointDigit,
   resolveSpaceConfirmGrade,
@@ -311,13 +312,6 @@ const DEFAULT_CONTEXT_COL_WIDTH_PCT = 38;
 /** How the divergence bar sizes its segments. "log" keeps a 5-year and a
  *  47-year proposal both visible; "linear" is proportional but hides the small one. */
 const DIVERGENCE_TRACK_SCALE: DivergenceScale = "log";
-
-const GRADES: { grade: Grade; label: string; key: string }[] = [
-  { grade: "again", label: "Again", key: "1" },
-  { grade: "hard", label: "Hard", key: "2" },
-  { grade: "good", label: "Good", key: "3" },
-  { grade: "easy", label: "Easy", key: "4" },
-];
 
 export interface IrReviewViewHost {
   plugin: Component;
@@ -2462,6 +2456,7 @@ export class IrReviewView extends ItemView {
       this.elementsById.set(slot.id, slot.element);
     } catch (err) {
       console.warn("Incremental Reading: could not persist media resume timestamp", err);
+      this.flash("Playback position not saved");
     }
   }
 
@@ -3361,6 +3356,9 @@ export class IrReviewView extends ItemView {
       await this.ledger.saveBookmarks(this.bookmarks);
     } catch (e) {
       console.error("Incremental Reading: saving bookmarks failed", e);
+      new Notice(
+        "Incremental Reading: could not save your bookmark. It will retry on your next bookmark change.",
+      );
     }
   }
 
@@ -3558,6 +3556,12 @@ export class IrReviewView extends ItemView {
       window.setTimeout(() => this.leaf.detach(), 0);
       return;
     }
+
+    // Loading feedback while the source note (and source context) resolve;
+    // the card repaint below clears it via host.empty().
+    const loadingEl = host.createDiv({ cls: "ir-review-loading" });
+    loadingEl.setAttr("role", "status");
+    loadingEl.createSpan({ text: "Loading card…" });
 
     await this.ensureLoaded(slot);
     if (seq !== this.renderSeq) return;
@@ -5388,6 +5392,9 @@ export class IrReviewView extends ItemView {
         "Incremental Reading: refresh after undo failed",
         err,
       );
+      new Notice(
+        "Incremental Reading: undo applied, but the queue could not refresh. Reopen Review if the counts look stale.",
+      );
     }
     const decision = resolvePostUndoCursor({
       targetId: result.targetId,
@@ -6689,6 +6696,9 @@ export class IrReviewView extends ItemView {
         await this.renderCard();
       } catch (post) {
         console.error("Incremental Reading: post-extract refresh failed", post);
+        new Notice(
+          "Incremental Reading: the extract was recorded, but the view could not refresh.",
+        );
       }
       return true;
     } catch (e) {
@@ -7534,6 +7544,9 @@ export class IrReviewView extends ItemView {
         }
       } catch (e) {
         console.warn("Incremental Reading: could not transition to Final Drill", e);
+        new Notice(
+          "Incremental Reading: could not start Final Drill, so the session will end instead.",
+        );
       }
     }
     this.sessionComplete = true;

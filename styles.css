@@ -5475,3 +5475,23 @@ button.ir-concept-chip {
   padding: 6px 12px;
   font-size: var(--font-ui-small);
 }
+
+/* Loading placeholders: Collection first paint and the review card body
+   while the source note resolves (mirrors the Stats "Loading..." pattern). */
+.ir-tree-loading,
+.ir-review-loading {
+  color: var(--text-muted);
+  font-style: italic;
+  padding: 6px 2px;
+  margin: 0;
+}
+
+/* Settings search box above the option list. */
+.ir-settings-filter {
+  margin-bottom: 14px;
+}
+
+.ir-settings-filter input {
+  width: 100%;
+  min-width: 0;
+}

@@ -30,6 +30,23 @@ export const SM20_SIX_POINT_GRADES: ReadonlyArray<{
   { smGrade: 5, label: "Bright", compactLabel: "5 · Bright", key: "5", description: "Instant, effortless recall", group: "pass" },
 ];
 
+/**
+ * The 4-point grading scale (default for new vaults) and its digit keys.
+ * Moved here from `src/review-view.ts` so the Help cheat-sheet sync test can
+ * assert the documented keys without importing the view (Obsidian value
+ * imports break `node --test`).
+ */
+export const GRADES: ReadonlyArray<{
+  grade: Grade;
+  label: string;
+  key: string;
+}> = [
+  { grade: "again", label: "Again", key: "1" },
+  { grade: "hard", label: "Hard", key: "2" },
+  { grade: "good", label: "Good", key: "3" },
+  { grade: "easy", label: "Easy", key: "4" },
+];
+
 export function resolveSpaceConfirmGrade(opts: {
   gradingScale: GradingScale;
   spaceAfterReveal: SpaceAfterReveal;

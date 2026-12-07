@@ -708,6 +708,17 @@ export class IrTreeView extends ItemView {
 
     const body = container.createDiv({ cls: "ir-tree-body" });
 
+    // Loading feedback for the first (uncached) ledger read; the chunked row
+    // paint below replaces this placeholder. Cached re-renders are instant
+    // and skip it.
+    const loadingEl =
+      this.cachedSnapshot === null
+        ? body.createEl("p", {
+            cls: "ir-tree-loading",
+            text: "Loading collection…",
+          })
+        : null;
+
     let state: Awaited<ReturnType<IrLedger["load"]>>;
     let events: Awaited<ReturnType<IrLedger["loadEvents"]>> = [];
     if (this.cachedSnapshot) {
@@ -722,6 +733,7 @@ export class IrTreeView extends ItemView {
       } catch (e) {
         if (token !== this.renderToken) return;
         console.error("Incremental Reading: tree view load failed", e);
+        loadingEl?.remove();
         body.createEl("p", {
           text:
             "Could not load the IR ledger. See the developer console.",
@@ -729,6 +741,7 @@ export class IrTreeView extends ItemView {
         return;
       }
       if (token !== this.renderToken) return;
+      loadingEl?.remove();
       this.cachedSnapshot = { state, events };
     }
 
