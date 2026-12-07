@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-07
+
 ### Added
 
 - Selection bundles let you hold `Ctrl`/`Cmd` while selecting text, `Ctrl`/`Cmd`+click whole images, or drag PDF and note image regions into one ordered bundle (with paragraph, `{...}`, or custom separators in Settings), then commit them together as one extract (`Alt+X`, `Alt+Shift+X`, or **Extract with priority**).
