@@ -847,15 +847,20 @@ export default class IncrementalReadingPlugin extends Plugin {
         }
         void this.reconcileMissingSources().then(() => this.offerPendingRelinks());
         void this.consumeInboxDirectory({ silentIfEmpty: true });
+        this.registerDomEvent(window, "focus", () => {
+          void this.consumeInboxDirectory({ silentIfEmpty: true });
+        });
       });
     });
 
-    // Background tick: refreshes the "+N/7d" rolling window so it does not
-    // drift when nothing in the plugin is triggering a redraw. Cheap (reads
-    // a folded in-memory state). Cleaned up automatically on unload via
-    // registerInterval.
+    // Background tick: refreshes the "+N/7d" rolling window and drains any
+    // newly dropped .ir/inbox browser captures when Obsidian sits open on a
+    // second monitor. Cleaned up automatically on unload via registerInterval.
     this.registerInterval(
-      window.setInterval(() => void this.refreshStatusBar(false), 60_000),
+      window.setInterval(() => {
+        void this.refreshStatusBar(false);
+        void this.consumeInboxDirectory({ silentIfEmpty: true });
+      }, 60_000),
     );
 
     if (Platform.isMobile) {
