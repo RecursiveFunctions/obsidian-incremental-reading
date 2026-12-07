@@ -2361,7 +2361,35 @@ export default class IncrementalReadingPlugin extends Plugin {
    * status bar does (ledger changed) and pushing them on every reconcile from
    * its caller would require touching ~20 sites instead of one.
    */
+  private statusBarRefreshInFlight: Promise<void> | null = null;
+  private statusBarRefreshQueued: { refreshDecorations: boolean } | null = null;
+
   private async refreshStatusBar(refreshDecorations = true): Promise<void> {
+    if (!this.ledger) return;
+    if (this.statusBarRefreshInFlight) {
+      this.statusBarRefreshQueued = {
+        refreshDecorations:
+          (this.statusBarRefreshQueued?.refreshDecorations ?? false) || refreshDecorations,
+      };
+      return this.statusBarRefreshInFlight;
+    }
+    const run = (async () => {
+      let nextDecorations = refreshDecorations;
+      for (;;) {
+        this.statusBarRefreshQueued = null;
+        await this.refreshStatusBarOnce(nextDecorations);
+        const queued = this.statusBarRefreshQueued as { refreshDecorations: boolean } | null;
+        if (!queued) break;
+        nextDecorations = queued.refreshDecorations;
+      }
+    })().finally(() => {
+      this.statusBarRefreshInFlight = null;
+    });
+    this.statusBarRefreshInFlight = run;
+    return run;
+  }
+
+  private async refreshStatusBarOnce(refreshDecorations: boolean): Promise<void> {
     if (!this.ledger) return;
     try {
       const { state, recentEvents, lastDueChange, createdTimestamps } = await this.ledger.loadView();

@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Multi-device sync now gives every phone, tablet, and desktop its own local device ID, records bookmarks, concepts, queues, session state, auto-postpone markers, and SuperMemo baselines in per-device append-only logs, and tolerates newer event kinds synced from updated devices without blocking older installs.
-- Source Markdown notes stay untouched on disk when marking topics, advancing schedules, or creating extracts, bundles, and clozes; promoted PDF extracts keep source highlights; SuperMemo XML/binary dates stay on your local calendar day across European and US formats; and duplicate-quote anchors, Reading-mode highlights, mature SM-20 FSRS switches, recreated paths, and capture cleanup are hardened.
+- Source Markdown notes stay untouched on disk when marking topics, advancing schedules, or creating extracts, bundles, and clozes; promoted PDF extracts keep source highlights; SuperMemo XML/binary dates stay on your local calendar day across European and US formats; large collections (`25,000+` elements) stay responsive across grading, priority spreads, tree scrolling, and background Stats tabs; and duplicate-quote anchors, Reading-mode highlights, mature SM-20 FSRS switches, recreated paths, and capture cleanup are hardened.
 
 ## [0.18.0] - 2026-12-06
 

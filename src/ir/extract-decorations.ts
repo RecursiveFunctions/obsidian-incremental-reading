@@ -40,6 +40,7 @@ import {
 } from "./extract-reading-marks";
 import {
   clozeRangesInBody,
+  itemSourcePath,
   type SourceMarkKind,
 } from "./cloze-marks";
 import { FRONTMATTER_RE, stripExtractMarks } from "./frontmatter-body";
@@ -133,6 +134,33 @@ export class IrDecorationCache {
  *
  * Idempotent; safe to call after every reconcile.
  */
+interface PerPathMemoEntry {
+  body: string;
+  sig: string;
+  ranges: CachedAnchor[];
+}
+
+const perCachePathMemo = new WeakMap<object, Map<string, PerPathMemoEntry>>();
+
+function anchorMemoSig(
+  extracts: ReadonlyArray<{ id: ElementId; anchorState: IrElement["anchorState"]; anchor: Anchor }>,
+  items: readonly IrElement[],
+): string {
+  const parts: string[] = [];
+  for (let i = 0; i < extracts.length; i += 1) {
+    const ex = extracts[i]!;
+    const pos = ex.anchor.position ? `${ex.anchor.position.start}:${ex.anchor.position.end}` : "";
+    const spansLen = ex.anchor.spans?.length ?? 0;
+    parts.push(`E:${ex.id}:${ex.anchorState}:${pos}:${spansLen}:${ex.anchor.quote.exact}`);
+  }
+  for (let i = 0; i < items.length; i += 1) {
+    const it = items[i]!;
+    const pos = it.anchor?.position ? `${it.anchor.position.start}:${it.anchor.position.end}` : "";
+    parts.push(`I:${it.id}:${pos}:${it.text}`);
+  }
+  return parts.join("\u0001");
+}
+
 export async function refreshIrDecorationCache(
   app: App,
   ledger: IrLedger,
@@ -144,40 +172,37 @@ export async function refreshIrDecorationCache(
     string,
     Array<{ id: ElementId; anchorState: IrElement["anchorState"]; anchor: Anchor }>
   >();
+  const itemsByPath = new Map<string, IrElement[]>();
+  const paths = new Set<string>();
+
   for (const [, el] of state.elements) {
-    if (el.type !== "extract") continue;
-    // Promoted (standalone-note) extracts keep their anchors so the source
-    // topic can still show what was pulled out. Skip only when there is no
-    // markdown anchor left to paint.
-    if (!el.anchor) continue;
-    if (el.anchor.pdf) continue; // painted by pdf-decorations, not CM6
-    if (el.anchorState === "detached") continue;
-    const bucket = byPath.get(el.anchor.sourcePath) ?? [];
-    bucket.push({ id: el.id, anchorState: el.anchorState, anchor: el.anchor });
-    byPath.set(el.anchor.sourcePath, bucket);
+    if (el.type === "extract") {
+      // Promoted (standalone-note) extracts keep their anchors so the source
+      // topic can still show what was pulled out. Skip only when there is no
+      // markdown anchor left to paint.
+      if (!el.anchor || el.anchor.pdf || el.anchorState === "detached") continue;
+      const bucket = byPath.get(el.anchor.sourcePath) ?? [];
+      bucket.push({ id: el.id, anchorState: el.anchorState, anchor: el.anchor });
+      byPath.set(el.anchor.sourcePath, bucket);
+      paths.add(el.anchor.sourcePath);
+    } else if (el.type === "item") {
+      const srcPath = itemSourcePath(el, state.elements);
+      if (srcPath) {
+        const bucket = itemsByPath.get(srcPath) ?? [];
+        bucket.push(el);
+        itemsByPath.set(srcPath, bucket);
+        paths.add(srcPath);
+      }
+    }
   }
 
-  const items = Array.from(state.elements.values()).filter(
-    (e: IrElement) => e.type === "item",
-  );
-  const paths = new Set<string>(byPath.keys());
-  for (const el of items) {
-    const p = el.anchor?.sourcePath;
-    if (p) paths.add(p);
-    if (el.notePath) {
-      /* item notes are not the source; parent path is resolved below */
-    }
+  let pathMemo = perCachePathMemo.get(cache);
+  if (!pathMemo) {
+    pathMemo = new Map<string, PerPathMemoEntry>();
+    perCachePathMemo.set(cache, pathMemo);
   }
-  for (const el of items) {
-    let cur: IrElement | undefined = el;
-    const seen = new Set<string>([el.id]);
-    while (cur?.parentId) {
-      if (seen.has(cur.parentId)) break;
-      seen.add(cur.parentId);
-      cur = state.elements.get(cur.parentId);
-      if (cur?.notePath) paths.add(cur.notePath);
-      if (cur?.anchor?.sourcePath) paths.add(cur.anchor.sourcePath);
-    }
+  for (const staleKey of pathMemo.keys()) {
+    if (!paths.has(staleKey)) pathMemo.delete(staleKey);
   }
 
   const next = new Map<string, CachedAnchor[]>();
@@ -192,8 +217,17 @@ export async function refreshIrDecorationCache(
       liveEditorTextForPath(app, path) ??
       (await app.vault.cachedRead(file as TFile));
     const body = stripFrontmatterPlain(full);
+    const pathExtracts = byPath.get(path) ?? [];
+    const pathItems = itemsByPath.get(path) ?? [];
+    const sig = anchorMemoSig(pathExtracts, pathItems);
+    const prevMemo = pathMemo.get(path);
+    if (prevMemo && prevMemo.body === body && prevMemo.sig === sig) {
+      if (prevMemo.ranges.length > 0) next.set(path, prevMemo.ranges);
+      continue;
+    }
+
     const ranges: CachedAnchor[] = [];
-    for (const { id, anchorState, anchor } of byPath.get(path) ?? []) {
+    for (const { id, anchorState, anchor } of pathExtracts) {
       const parts =
         anchor.spans && anchor.spans.length > 1
           ? anchor.spans.map((sp) => ({
@@ -237,7 +271,10 @@ export async function refreshIrDecorationCache(
         });
       }
     }
-    ranges.push(...clozeRangesInBody(items, body, path, state.elements));
+    if (pathItems.length > 0) {
+      ranges.push(...clozeRangesInBody(pathItems, body, path, state.elements));
+    }
+    pathMemo.set(path, { body, sig, ranges });
     if (ranges.length > 0) next.set(path, ranges);
   }
   cache.set(next);

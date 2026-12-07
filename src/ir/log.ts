@@ -22,9 +22,8 @@ import {
 } from "./model";
 import type { ElementId, EventId } from "./ids";
 import {
-  applyPriorityPlacement,
+  applyPriorityPlacementsBatch,
   collectionSortOrder,
-  projectRelativePriorities,
   type PriorityPlacement,
 } from "./relative-priority";
 
@@ -429,20 +428,27 @@ export function foldFrom(
  * priorities. The input is left untouched, so a persisted checkpoint keeps
  * its raw priorities.
  */
-export function finalizeFold(base: FoldIntermediate): LogState {
+export function finalizeFold(
+  base: FoldIntermediate,
+  precomputedOrder?: readonly ElementId[],
+): LogState {
   // The intermediate is a parsed checkpoint (or a freshly built one) and is
   // not reused after this call, so the projection can run in place.
   const elements = base.elements;
 
-  let order = collectionSortOrder(elements.values());
-  for (const { target, placement } of base.placements) {
-    if (!elements.has(target)) continue;
-    order = applyPriorityPlacement(order, target, placement);
-  }
-  const priorities = projectRelativePriorities(order);
-  for (const [id, priority] of priorities) {
-    const element = elements.get(id);
-    if (element) element.priority = priority;
+  const order = precomputedOrder
+    ? precomputedOrder
+    : applyPriorityPlacementsBatch(
+        collectionSortOrder(elements.values()),
+        base.placements,
+        (id) => elements.has(id),
+      );
+  const denominator = order.length - 1;
+  for (let i = 0; i < order.length; i += 1) {
+    const element = elements.get(order[i]!);
+    if (element) {
+      element.priority = denominator <= 0 ? 0 : (i * 100) / denominator;
+    }
   }
 
   return { elements, tombstones: new Map(base.tombstones) };
@@ -608,8 +614,12 @@ export function compact(
 }
 
 export function nextLamport(events: IrEvent[]): number {
-  if (events.length === 0) return 1;
-  return Math.max(...events.map((e) => e.lamport)) + 1;
+  let max = 0;
+  for (let i = 0; i < events.length; i += 1) {
+    const l = events[i]!.lamport;
+    if (l > max) max = l;
+  }
+  return max + 1;
 }
 
 /**

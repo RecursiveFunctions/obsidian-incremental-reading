@@ -100,6 +100,155 @@ export function buildPriorityPlacement(
   };
 }
 
+const CHUNK_TARGET_SIZE = 256;
+const CHUNK_SPLIT_SIZE = 512;
+
+/**
+ * Two-level chunked sequence with an `ElementId -> chunk` map so `indexOf`,
+ * `remove`, `at`, and `insertAt` run in `O(N / B + B)` (`~200` array steps at
+ * `N = 50,000`) instead of `O(N)` full-array copies per placement.
+ */
+export class ChunkedOrder {
+  private readonly chunks: ElementId[][] = [];
+  private readonly loc = new Map<ElementId, ElementId[]>();
+  private count = 0;
+
+  constructor(initial: Iterable<ElementId>) {
+    let bucket: ElementId[] = [];
+    for (const id of initial) {
+      if (this.loc.has(id)) continue;
+      bucket.push(id);
+      this.loc.set(id, bucket);
+      this.count += 1;
+      if (bucket.length >= CHUNK_TARGET_SIZE) {
+        this.chunks.push(bucket);
+        bucket = [];
+      }
+    }
+    if (bucket.length > 0 || this.chunks.length === 0) {
+      this.chunks.push(bucket);
+    }
+  }
+
+  get length(): number {
+    return this.count;
+  }
+
+  has(id: ElementId): boolean {
+    return this.loc.has(id);
+  }
+
+  indexOf(id: ElementId): number {
+    const targetChunk = this.loc.get(id);
+    if (!targetChunk) return -1;
+    let offset = 0;
+    for (let i = 0; i < this.chunks.length; i += 1) {
+      const c = this.chunks[i]!;
+      if (c === targetChunk) {
+        const local = c.indexOf(id);
+        return local >= 0 ? offset + local : -1;
+      }
+      offset += c.length;
+    }
+    return -1;
+  }
+
+  at(index: number): ElementId | undefined {
+    if (index < 0 || index >= this.count) return undefined;
+    let rem = index;
+    for (let i = 0; i < this.chunks.length; i += 1) {
+      const c = this.chunks[i]!;
+      if (rem < c.length) return c[rem];
+      rem -= c.length;
+    }
+    return undefined;
+  }
+
+  remove(id: ElementId): boolean {
+    const chunk = this.loc.get(id);
+    if (!chunk) return false;
+    const local = chunk.indexOf(id);
+    if (local >= 0) chunk.splice(local, 1);
+    this.loc.delete(id);
+    this.count -= 1;
+    if (chunk.length === 0 && this.chunks.length > 1) {
+      const cIdx = this.chunks.indexOf(chunk);
+      if (cIdx >= 0) this.chunks.splice(cIdx, 1);
+    }
+    return true;
+  }
+
+  insertAt(index: number, id: ElementId): void {
+    if (this.loc.has(id)) this.remove(id);
+    const clamped = Math.max(0, Math.min(this.count, index));
+    if (this.chunks.length === 0) {
+      const single = [id];
+      this.chunks.push(single);
+      this.loc.set(id, single);
+      this.count = 1;
+      return;
+    }
+    let rem = clamped;
+    let cIdx = this.chunks.length - 1;
+    for (let i = 0; i < this.chunks.length; i += 1) {
+      const c = this.chunks[i]!;
+      if (rem <= c.length) {
+        cIdx = i;
+        break;
+      }
+      rem -= c.length;
+    }
+    const chunk = this.chunks[cIdx]!;
+    chunk.splice(rem, 0, id);
+    this.loc.set(id, chunk);
+    this.count += 1;
+    if (chunk.length >= CHUNK_SPLIT_SIZE) {
+      const right = chunk.splice(CHUNK_TARGET_SIZE);
+      for (let i = 0; i < right.length; i += 1) {
+        this.loc.set(right[i]!, right);
+      }
+      this.chunks.splice(cIdx + 1, 0, right);
+    }
+  }
+
+  /**
+   * Exact ChunkedOrder equivalent of `applyPriorityPlacement`. Returns `true`
+   * when placement fell back to `insertionIndexForPriority` because neither
+   * `beforeId` nor `afterId` was present.
+   */
+  applyPlacement(targetId: ElementId, placement: PriorityPlacement): boolean {
+    this.remove(targetId);
+    const beforeIndex = placement.beforeId === undefined ? -1 : this.indexOf(placement.beforeId);
+    const afterIndex = placement.afterId === undefined ? -1 : this.indexOf(placement.afterId);
+    let index: number;
+    let usedFallback = false;
+    if (beforeIndex >= 0 && afterIndex >= 0 && afterIndex < beforeIndex) {
+      index = afterIndex + 1;
+    } else if (beforeIndex >= 0) {
+      index = beforeIndex;
+    } else if (afterIndex >= 0) {
+      index = afterIndex + 1;
+    } else {
+      index = insertionIndexForPriority(placement.requestedPriority, this.count + 1);
+      usedFallback = true;
+    }
+    this.insertAt(index, targetId);
+    return usedFallback;
+  }
+
+  toArray(): ElementId[] {
+    const out = new Array<ElementId>(this.count);
+    let k = 0;
+    for (let i = 0; i < this.chunks.length; i += 1) {
+      const c = this.chunks[i]!;
+      for (let j = 0; j < c.length; j += 1) {
+        out[k++] = c[j]!;
+      }
+    }
+    return out;
+  }
+}
+
 export function applyPriorityPlacement(
   currentOrder: readonly ElementId[],
   targetId: ElementId,
@@ -128,6 +277,47 @@ export function applyPriorityPlacement(
   return order;
 }
 
+export function applyPriorityPlacementsWithMeta(
+  initialOrder: readonly ElementId[],
+  placements: ReadonlyArray<{ target: ElementId; placement: PriorityPlacement }>,
+  hasElement?: (id: ElementId) => boolean,
+): { order: ElementId[]; usedLengthFallback: boolean } {
+  if (placements.length === 0) {
+    return { order: [...initialOrder], usedLengthFallback: false };
+  }
+  const chunked = new ChunkedOrder(initialOrder);
+  let usedLengthFallback = false;
+  for (let i = 0; i < placements.length; i += 1) {
+    const { target, placement } = placements[i]!;
+    if (hasElement && !hasElement(target)) continue;
+    // Consecutive placements of the same target immediately remove the prior
+    // insertion before inspecting neighbors, so only the last in a run has effect.
+    let nextIdx = i + 1;
+    while (
+      nextIdx < placements.length &&
+      hasElement &&
+      !hasElement(placements[nextIdx]!.target)
+    ) {
+      nextIdx += 1;
+    }
+    if (nextIdx < placements.length && placements[nextIdx]!.target === target) {
+      continue;
+    }
+    if (chunked.applyPlacement(target, placement)) {
+      usedLengthFallback = true;
+    }
+  }
+  return { order: chunked.toArray(), usedLengthFallback };
+}
+
+export function applyPriorityPlacementsBatch(
+  initialOrder: readonly ElementId[],
+  placements: ReadonlyArray<{ target: ElementId; placement: PriorityPlacement }>,
+  hasElement?: (id: ElementId) => boolean,
+): ElementId[] {
+  return applyPriorityPlacementsWithMeta(initialOrder, placements, hasElement).order;
+}
+
 export function projectRelativePriorities(
   order: readonly ElementId[],
 ): Map<ElementId, number> {
@@ -147,18 +337,18 @@ function stableSelection(
   return order.filter((value) => selectedSet.has(value));
 }
 
-function placementAtIndex(
-  orderWithoutTarget: readonly ElementId[],
+function placementAtChunkedIndex(
+  without: ChunkedOrder,
   targetId: ElementId,
   index: number,
 ): PriorityPlacementIntent {
-  const clamped = Math.min(orderWithoutTarget.length, Math.max(0, index));
-  const total = orderWithoutTarget.length + 1;
+  const clamped = Math.min(without.length, Math.max(0, index));
+  const total = without.length + 1;
   return {
     targetId,
     requestedPriority: priorityForPosition(clamped + 1, total),
-    beforeId: orderWithoutTarget[clamped],
-    afterId: clamped > 0 ? orderWithoutTarget[clamped - 1] : undefined,
+    beforeId: without.at(clamped),
+    afterId: clamped > 0 ? without.at(clamped - 1) : undefined,
   };
 }
 
@@ -167,25 +357,18 @@ function planFinalOrder(
   selectedIds: readonly ElementId[],
   finalOrder: readonly ElementId[],
 ): PriorityBatchPlan {
-  let working = [...initialOrder];
+  const working = new ChunkedOrder(initialOrder);
   const intents: PriorityPlacementIntent[] = [];
   const selectedSet = new Set(selectedIds);
   for (let desiredIndex = 0; desiredIndex < finalOrder.length; desiredIndex += 1) {
-    const targetId = finalOrder[desiredIndex];
+    const targetId = finalOrder[desiredIndex]!;
     if (!selectedSet.has(targetId)) continue;
-    const without = working.filter((id) => id !== targetId);
-    const posInWithout = new Map<ElementId, number>();
-    for (let i = 0; i < without.length; i += 1) {
-      posInWithout.set(without[i], i);
-    }
-    let index = 0;
-    for (let i = 0; i < desiredIndex; i += 1) {
-      const candidate = posInWithout.get(finalOrder[i]);
-      if (candidate !== undefined && candidate >= index) index = candidate + 1;
-    }
-    const intent = placementAtIndex(without, targetId, index);
+    working.remove(targetId);
+    const index =
+      desiredIndex === 0 ? 0 : working.indexOf(finalOrder[desiredIndex - 1]!) + 1;
+    const intent = placementAtChunkedIndex(working, targetId, index);
     intents.push(intent);
-    working = applyPriorityPlacement(working, targetId, intent);
+    working.applyPlacement(targetId, intent);
   }
   return {
     initialOrder: [...initialOrder],
@@ -216,7 +399,6 @@ export function planAdjacentBlockMove(
   const selectedIds = stableSelection(initialOrder, selected);
   if (selectedIds.length === 0) return planFinalOrder(initialOrder, [], initialOrder);
   const selectedSet = new Set(selectedIds);
-  const remaining = initialOrder.filter((id) => !selectedSet.has(id));
   const first = initialOrder.indexOf(selectedIds[0]);
   const before = initialOrder.slice(0, first).filter((id) => !selectedSet.has(id)).length;
   return planBlockInsertion(initialOrder, selectedIds, before + 1 + direction);
@@ -228,16 +410,16 @@ export function planMultiplierChange(
   multiplier: number,
 ): PriorityBatchPlan {
   const selectedIds = stableSelection(initialOrder, selected);
-  let finalOrder = [...initialOrder];
+  const working = new ChunkedOrder(initialOrder);
+  const total = initialOrder.length;
   for (const targetId of selectedIds) {
-    const current = finalOrder.indexOf(targetId);
-    const currentPriority = priorityForPosition(current + 1, finalOrder.length);
-    const without = finalOrder.filter((id) => id !== targetId);
-    const targetIndex = insertionIndexForPriority(currentPriority * multiplier, finalOrder.length);
-    without.splice(targetIndex, 0, targetId);
-    finalOrder = without;
+    const current = working.indexOf(targetId);
+    const currentPriority = priorityForPosition(current + 1, total);
+    working.remove(targetId);
+    const targetIndex = insertionIndexForPriority(currentPriority * multiplier, total);
+    working.insertAt(targetIndex, targetId);
   }
-  return planFinalOrder(initialOrder, selectedIds, finalOrder);
+  return planFinalOrder(initialOrder, selectedIds, working.toArray());
 }
 
 export function planSpread(
@@ -260,8 +442,12 @@ export function planAdjust(
   endPriority: number,
 ): PriorityBatchPlan {
   const selectedIds = stableSelection(initialOrder, selected);
+  const initialIndexById = new Map<ElementId, number>();
+  for (let i = 0; i < initialOrder.length; i += 1) {
+    initialIndexById.set(initialOrder[i]!, i);
+  }
   const original = selectedIds.map((id) =>
-    priorityForPosition(initialOrder.indexOf(id) + 1, initialOrder.length));
+    priorityForPosition((initialIndexById.get(id) ?? 0) + 1, initialOrder.length));
   const min = original[0] ?? 0;
   const max = original[original.length - 1] ?? min;
   return planPriorityTargets(initialOrder, selectedIds, (index) => {
@@ -278,14 +464,14 @@ function planPriorityTargets(
   target: (index: number, count: number) => number,
 ): PriorityBatchPlan {
   const selectedIds = stableSelection(initialOrder, selected);
-  let finalOrder = [...initialOrder];
+  const working = new ChunkedOrder(initialOrder);
+  const total = initialOrder.length;
   for (let index = 0; index < selectedIds.length; index += 1) {
-    const targetId = selectedIds[index];
-    const without = finalOrder.filter((id) => id !== targetId);
-    without.splice(insertionIndexForPriority(target(index, selectedIds.length), finalOrder.length), 0, targetId);
-    finalOrder = without;
+    const targetId = selectedIds[index]!;
+    working.remove(targetId);
+    working.insertAt(insertionIndexForPriority(target(index, selectedIds.length), total), targetId);
   }
-  return planFinalOrder(initialOrder, selectedIds, finalOrder);
+  return planFinalOrder(initialOrder, selectedIds, working.toArray());
 }
 
 export function formatPriority(priority: number): string {

@@ -937,6 +937,7 @@ export class IrTreeView extends ItemView {
   ): void {
     const INITIAL_BUDGET = 120;
     const CHUNK_BUDGET = 150;
+    const AUTO_PUMP_CAP = 300;
     const targetIds = new Set<string>();
     if (this.currentElementId) targetIds.add(this.currentElementId);
     if (this.focusedId) targetIds.add(this.focusedId);
@@ -969,7 +970,7 @@ export class IrTreeView extends ItemView {
       renderedRows += this.renderNode(ul, root);
     }
 
-    const pump = () => {
+    const pumpBatch = () => {
       if (token !== this.renderToken || !this.pendingRootUl) {
         this.chunkRafId = null;
         return;
@@ -982,15 +983,53 @@ export class IrTreeView extends ItemView {
         const root = this.pendingRootList[this.pendingRootIndex++];
         batchRows += this.renderNode(this.pendingRootUl, root);
       }
-      if (this.pendingRootIndex < this.pendingRootList.length) {
-        this.chunkRafId = requestAnimationFrame(pump);
+      renderedRows += batchRows;
+      if (
+        this.pendingRootIndex < this.pendingRootList.length &&
+        renderedRows < AUTO_PUMP_CAP
+      ) {
+        this.chunkRafId = requestAnimationFrame(pumpBatch);
       } else {
         this.chunkRafId = null;
       }
     };
 
     if (this.pendingRootIndex < roots.length) {
-      this.chunkRafId = requestAnimationFrame(pump);
+      if (renderedRows < AUTO_PUMP_CAP) {
+        this.chunkRafId = requestAnimationFrame(pumpBatch);
+      }
+      // Beyond AUTO_PUMP_CAP (300 rows), materialize additional chunks lazily as
+      // the user scrolls near the bottom rather than creating 25,000+ idle DOM rows.
+      const scrollHost = ul.parentElement ?? this.contentEl;
+      if (typeof scrollHost?.addEventListener === "function") {
+        const onScroll = () => {
+          if (token !== this.renderToken || !this.pendingRootUl) {
+            scrollHost.removeEventListener("scroll", onScroll);
+            return;
+          }
+          if (this.pendingRootIndex >= this.pendingRootList.length) {
+            scrollHost.removeEventListener("scroll", onScroll);
+            return;
+          }
+          const nearBottom =
+            scrollHost.scrollTop + scrollHost.clientHeight * 3 >= scrollHost.scrollHeight - 200;
+          if (nearBottom && this.chunkRafId === null) {
+            this.chunkRafId = requestAnimationFrame(() => {
+              this.chunkRafId = null;
+              if (token !== this.renderToken || !this.pendingRootUl) return;
+              let batchRows = 0;
+              while (
+                this.pendingRootIndex < this.pendingRootList.length &&
+                batchRows < CHUNK_BUDGET
+              ) {
+                const root = this.pendingRootList[this.pendingRootIndex++];
+                batchRows += this.renderNode(this.pendingRootUl, root);
+              }
+            });
+          }
+        };
+        scrollHost.addEventListener("scroll", onScroll, { passive: true });
+      }
     }
   }
 
@@ -1051,25 +1090,35 @@ export class IrTreeView extends ItemView {
     elements: IrElement[],
   ): Promise<Map<string, string>> {
     const out = new Map<string, string>();
-    const items = elements.filter(
-      (e) => e.type === "item" && !e.dismissed && e.notePath,
-    );
-    await Promise.all(
-      items.map(async (e) => {
-        try {
-          const file = this.app.vault.getAbstractFileByPath(e.notePath!);
-          if (!(file instanceof TFile)) return;
-          const raw = await this.app.vault.cachedRead(file);
-          const body = stripFrontmatter(raw);
-          if (hasCloze(body)) out.set(e.id, body);
-        } catch (err) {
-          console.error(
-            "Incremental Reading: tree masked-cloze body load failed",
-            err,
-          );
-        }
-      }),
-    );
+    const needDiskRead: IrElement[] = [];
+    for (let i = 0; i < elements.length; i += 1) {
+      const e = elements[i]!;
+      if (e.type !== "item" || e.dismissed) continue;
+      if (e.text && e.text.trim().length > 0) {
+        const body = stripFrontmatter(e.text);
+        if (hasCloze(body)) out.set(e.id, body);
+      } else if (e.notePath) {
+        needDiskRead.push(e);
+      }
+    }
+    if (needDiskRead.length > 0) {
+      await Promise.all(
+        needDiskRead.map(async (e) => {
+          try {
+            const file = this.app.vault.getAbstractFileByPath(e.notePath!);
+            if (!(file instanceof TFile)) return;
+            const raw = await this.app.vault.cachedRead(file);
+            const body = stripFrontmatter(raw);
+            if (hasCloze(body)) out.set(e.id, body);
+          } catch (err) {
+            console.error(
+              "Incremental Reading: tree masked-cloze body load failed",
+              err,
+            );
+          }
+        }),
+      );
+    }
     return out;
   }
 

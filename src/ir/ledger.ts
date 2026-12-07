@@ -22,6 +22,11 @@ import {
   type FoldIntermediate,
   type SerializedFoldIntermediate,
 } from "./log";
+import {
+  applyPriorityPlacementsBatch,
+  applyPriorityPlacementsWithMeta,
+  collectionSortOrder,
+} from "./relative-priority";
 import { newDeviceId, newEventId, type DeviceId, type ElementId } from "./ids";
 import { diagnostics } from "./diagnostics";
 import {
@@ -163,8 +168,23 @@ const SIDECAR_COMPACT_MIN_EVENTS = 250;
 interface CheckpointView {
   seq: number;
   watermark: number;
-  covered: Map<string, string>;
+  covered: ReadonlyMap<string, string>;
   intermediate: FoldIntermediate;
+  baseOrder?: readonly ElementId[];
+  basePlacementCount?: number;
+  usedLengthFallback?: boolean;
+  baseElementIds?: ReadonlySet<ElementId>;
+}
+
+interface CachedCheckpointEntry {
+  generation: string | null;
+  seq: number;
+  payload: CheckpointPayloadV1;
+  covered: Map<string, string>;
+  baseIntermediate: FoldIntermediate;
+  baseOrder: ElementId[];
+  usedLengthFallback: boolean;
+  baseElementIds: Set<ElementId>;
 }
 
 interface CheckpointPayloadV1 {
@@ -198,11 +218,39 @@ function digest64(value: string): string {
   return (a >>> 0).toString(16).padStart(8, "0") + (b >>> 0).toString(16).padStart(8, "0");
 }
 
+const eventDigestMemo = new WeakMap<IrEvent, string>();
+
 function eventDigest(event: IrEvent): string {
-  return digest64(deterministicJsonStringify(event));
+  const hit = eventDigestMemo.get(event);
+  if (hit !== undefined) return hit;
+  const computed = digest64(deterministicJsonStringify(event));
+  eventDigestMemo.set(event, computed);
+  return computed;
 }
 
-function checkpointView(payload: CheckpointPayloadV1, seq: number): CheckpointView {
+function cloneFoldIntermediateFast(src: FoldIntermediate): FoldIntermediate {
+  const elements = new Map<ElementId, IrElement>();
+  for (const [id, el] of src.elements) {
+    elements.set(id, { ...el });
+  }
+  const tombstones = new Map(src.tombstones);
+  const dueChange = new Map(src.dueChange);
+  return {
+    elements,
+    tombstones,
+    placements: src.placements.slice(),
+    undone: new Set(src.undone),
+    dueChange,
+    createdTimestamps: src.createdTimestamps.slice(),
+    seenElementIds: new Set(src.seenElementIds),
+  };
+}
+
+function buildCachedCheckpointEntry(
+  generation: string | null,
+  seq: number,
+  payload: CheckpointPayloadV1,
+): CachedCheckpointEntry {
   const covered = new Map<string, string>();
   for (const entry of payload.covered) {
     if (!Array.isArray(entry) || entry.length !== 2) {
@@ -210,11 +258,35 @@ function checkpointView(payload: CheckpointPayloadV1, seq: number): CheckpointVi
     }
     covered.set(String(entry[0]), String(entry[1]));
   }
+  const baseIntermediate = deserializeFoldIntermediate(payload.state);
+  const { order: baseOrder, usedLengthFallback } = applyPriorityPlacementsWithMeta(
+    collectionSortOrder(baseIntermediate.elements.values()),
+    baseIntermediate.placements,
+    (id) => baseIntermediate.elements.has(id),
+  );
+  const baseElementIds = new Set<ElementId>(baseIntermediate.elements.keys());
   return {
+    generation,
     seq,
-    watermark: payload.watermark,
+    payload,
     covered,
-    intermediate: deserializeFoldIntermediate(payload.state),
+    baseIntermediate,
+    baseOrder,
+    usedLengthFallback,
+    baseElementIds,
+  };
+}
+
+function checkpointViewFromCache(entry: CachedCheckpointEntry): CheckpointView {
+  return {
+    seq: entry.seq,
+    watermark: entry.payload.watermark,
+    covered: entry.covered,
+    intermediate: cloneFoldIntermediateFast(entry.baseIntermediate),
+    baseOrder: entry.baseOrder,
+    basePlacementCount: entry.baseIntermediate.placements.length,
+    usedLengthFallback: entry.usedLengthFallback,
+    baseElementIds: entry.baseElementIds,
   };
 }
 
@@ -234,20 +306,20 @@ function viewFromIntermediate(
   watermark: number,
   recentEvents: IrEvent[],
   coveredEventDigests?: ReadonlyMap<string, string>,
+  precomputedOrder?: readonly ElementId[],
 ): LedgerView {
   const lastDueChange = new Map<ElementId, IrEvent["kind"]>();
   for (const [id, record] of intermediate.dueChange) lastDueChange.set(id, record.kind);
   let maxLamport = watermark;
   for (const event of recentEvents) if (event.lamport > maxLamport) maxLamport = event.lamport;
-  const coveredElementIds = new Set<ElementId>(intermediate.seenElementIds);
   return {
-    state: finalizeFold(intermediate),
+    state: finalizeFold(intermediate, precomputedOrder),
     maxLamport,
     lastDueChange,
     createdTimestamps: intermediate.createdTimestamps,
     recentEvents,
     coveredEventDigests,
-    coveredElementIds,
+    coveredElementIds: intermediate.seenElementIds,
   };
 }
 
@@ -441,11 +513,9 @@ export class IrLedger {
   /** One bootstrap attempt per session, so a failed write cannot loop. */
   private checkpointAttempted = false;
   /** Parsed checkpoint payload, keyed by generation+seq (see readCheckpoint). */
-  private checkpointCache?: {
-    generation: string | null;
-    seq: number;
-    payload: CheckpointPayloadV1;
-  };
+  private checkpointCache?: CachedCheckpointEntry;
+  /** Per-shard append-incremental JSONL parse cache (bounded to <= 64 paths). */
+  private shardParseCache = new Map<string, { raw: string; events: IrEvent[] }>();
 
   constructor(fs: VaultFs, opts?: StoreOptions) {
     this.fs = fs;
@@ -806,7 +876,7 @@ export class IrLedger {
     this.pendingShardRepairs.delete(path);
   }
 
-  private parseJsonl(path: string, content: string): IrEvent[] {
+  private parseJsonlLines(path: string, content: string, lineOffset = 0): IrEvent[] {
     const out: IrEvent[] = [];
     const lines = content.split("\n");
 
@@ -830,11 +900,53 @@ export class IrLedger {
           }
           out.push(event as IrEvent);
         } catch (error) {
-          throw new Error(`IrLedger: invalid JSONL in ${path} at line ${index + 1}: ${(error as Error).message}`);
+          throw new Error(`IrLedger: invalid JSONL in ${path} at line ${lineOffset + index + 1}: ${(error as Error).message}`);
         }
       }
     }
     return out;
+  }
+
+  private parseJsonl(path: string, content: string): IrEvent[] {
+    const isCacheableShard = path.includes("/log/") || path.startsWith(".ir/log/");
+    if (isCacheableShard) {
+      const cached = this.shardParseCache.get(path);
+      if (cached) {
+        if (cached.raw === content) {
+          return cached.events.slice();
+        }
+        if (
+          cached.raw.length > 0 &&
+          cached.raw.endsWith("\n") &&
+          content.length > cached.raw.length &&
+          content.startsWith(cached.raw)
+        ) {
+          let priorNewlines = 0;
+          for (let i = 0; i < cached.raw.length; i += 1) {
+            if (cached.raw.charCodeAt(i) === 10) priorNewlines += 1;
+          }
+          const suffixEvents = this.parseJsonlLines(
+            path,
+            content.slice(cached.raw.length),
+            priorNewlines,
+          );
+          const combined = [...cached.events, ...suffixEvents];
+          this.shardParseCache.set(path, { raw: content, events: combined });
+          return combined.slice();
+        }
+      }
+    }
+
+    const parsed = this.parseJsonlLines(path, content, 0);
+    if (isCacheableShard) {
+      if (this.shardParseCache.size >= 64 && !this.shardParseCache.has(path)) {
+        const oldestKey = this.shardParseCache.keys().next().value;
+        if (oldestKey !== undefined) this.shardParseCache.delete(oldestKey);
+      }
+      this.shardParseCache.set(path, { raw: content, events: parsed });
+      return parsed.slice();
+    }
+    return parsed;
   }
 
   /**
@@ -1137,16 +1249,19 @@ export class IrLedger {
    * older checkpoint plus the live shard could silently miss compacted
    * events. A torn newest slot therefore means "rebuild from the archives".
    */
-  private async readCheckpointWithoutLock(): Promise<CheckpointView | null> {
+  private async readCheckpointEntryWithoutLock(): Promise<CachedCheckpointEntry | null> {
     const deviceId = await this.checkpointDeviceId();
     if (!deviceId) return null;
     const paths = this.pathsFor();
     const candidate = (await this.listCheckpointFiles(paths, deviceId))[0];
     if (!candidate) return null;
     const cached = this.checkpointCache;
-    if (cached && cached.seq === candidate.seq &&
-        cached.generation === (this.generation ?? null)) {
-      return checkpointView(cached.payload, candidate.seq);
+    if (
+      cached &&
+      cached.seq === candidate.seq &&
+      cached.generation === (this.generation ?? null)
+    ) {
+      return cached;
     }
     try {
       const rawText = await this.fs.read(candidate.path);
@@ -1159,15 +1274,21 @@ export class IrLedger {
       if (raw.digest !== digest64(deterministicJsonStringify(raw.payload))) {
         return null;
       }
-      this.checkpointCache = {
-        generation: this.generation ?? null,
-        seq: candidate.seq,
-        payload: raw.payload,
-      };
-      return checkpointView(raw.payload, candidate.seq);
+      const entry = buildCachedCheckpointEntry(
+        this.generation ?? null,
+        candidate.seq,
+        raw.payload,
+      );
+      this.checkpointCache = entry;
+      return entry;
     } catch {
       return null;
     }
+  }
+
+  private async readCheckpointWithoutLock(): Promise<CheckpointView | null> {
+    const entry = await this.readCheckpointEntryWithoutLock();
+    return entry ? checkpointViewFromCache(entry) : null;
   }
 
   private async writeCheckpointWithoutLock(
@@ -1207,47 +1328,53 @@ export class IrLedger {
     if (this.fs.remove) {
       for (const stale of existing.slice(1)) await this.fs.remove(stale.path);
     }
-    this.checkpointCache = {
-      generation: this.generation ?? null,
+    this.checkpointCache = buildCachedCheckpointEntry(
+      this.generation ?? null,
       seq,
       payload,
-    };
+    );
   }
 
   /**
-   * Id → content digest for every event the ledger knows about, from the
-   * checkpoint's coverage plus the live shards. This is what `appendEvents`
-   * checks against, so an append no longer re-reads the archive history.
+   * Id → content digest check for incoming events against the checkpoint's
+   * read-only coverage map plus the live shards, avoiding cloning the entire
+   * checkpoint coverage map (`100k+` entries) on every single grade append.
    */
   private async loadEventIndexWithoutShardLock(
     incoming: readonly IrEvent[],
-  ): Promise<Map<string, string>> {
-    if ((await this.readMetaForLoad()).reset) return new Map();
-    const checkpoint = await this.readCheckpointWithoutLock();
-    const byId = new Map<string, string>(checkpoint?.covered ?? []);
+  ): Promise<ReadonlySet<string>> {
+    if ((await this.readMetaForLoad()).reset) return new Set();
+    const checkpointEntry = await this.readCheckpointEntryWithoutLock();
+    const covered = checkpointEntry?.covered;
+    const liveById = new Map<string, string>();
     let events: IrEvent[];
     try {
       events = await this.collectEventsWithoutShardLock(false, {
-        skipMigrationLog: checkpoint !== null,
+        skipMigrationLog: checkpointEntry !== null,
       });
     } catch {
       events = await this.loadEventsWithoutShardLock();
     }
     for (const event of events) {
       const digest = eventDigest(event);
-      const prior = byId.get(event.id);
+      const prior = liveById.get(event.id) ?? covered?.get(event.id);
       if (prior !== undefined && prior !== digest) {
         throw new Error(`IrLedger: conflicting duplicate event id ${event.id}`);
       }
-      byId.set(event.id, digest);
+      liveById.set(event.id, digest);
     }
+    const existingIds = new Set<string>();
     for (const event of incoming) {
-      const prior = byId.get(event.id);
-      if (prior !== undefined && prior !== eventDigest(event)) {
-        throw new Error(`IrLedger.appendEvents: conflicting duplicate event id ${event.id}`);
+      const prior = liveById.get(event.id) ?? covered?.get(event.id);
+      if (prior !== undefined) {
+        if (prior !== eventDigest(event)) {
+          throw new Error(`IrLedger.appendEvents: conflicting duplicate event id ${event.id}`);
+        }
+        existingIds.add(event.id);
       }
+      liveById.set(event.id, eventDigest(event));
     }
-    return byId;
+    return existingIds;
   }
 
   async load(): Promise<LogState> {
@@ -1320,11 +1447,50 @@ export class IrLedger {
     }
 
     foldFrom(checkpoint.intermediate, uncovered, { conflict: this.opts.conflict });
+
+    let precomputedOrder: ElementId[] | undefined;
+    if (
+      checkpoint.baseOrder &&
+      checkpoint.basePlacementCount !== undefined &&
+      !checkpoint.usedLengthFallback &&
+      checkpoint.baseElementIds
+    ) {
+      let canExtendBaseOrder = true;
+      for (const ev of uncovered) {
+        if (!isKnownIrEventKind(ev.kind)) continue;
+        if (ev.kind === "element-deleted") {
+          canExtendBaseOrder = false;
+          break;
+        }
+        if (ev.kind === "element-created") {
+          if (checkpoint.baseElementIds.has(ev.target) || ev.payload.placement === undefined) {
+            canExtendBaseOrder = false;
+            break;
+          }
+        }
+        if (ev.kind === "priority-set" && ev.payload.placement === undefined) {
+          canExtendBaseOrder = false;
+          break;
+        }
+      }
+      if (canExtendBaseOrder) {
+        const uncoveredPlacements = checkpoint.intermediate.placements.slice(
+          checkpoint.basePlacementCount,
+        );
+        precomputedOrder = applyPriorityPlacementsBatch(
+          checkpoint.baseOrder,
+          uncoveredPlacements,
+          (id) => checkpoint.intermediate.elements.has(id),
+        );
+      }
+    }
+
     return viewFromIntermediate(
       checkpoint.intermediate,
       checkpoint.watermark,
       uncovered,
       checkpoint.covered,
+      precomputedOrder,
     );
   }
 
@@ -1444,10 +1610,11 @@ export class IrLedger {
     }
 
     const ageCutoff = now - maxAgeDays * dayMs;
-    const oldestTs =
-      localEvents.length === 0
-        ? Number.POSITIVE_INFINITY
-        : Math.min(...localEvents.map((e) => e.ts));
+    let oldestTs = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < localEvents.length; i += 1) {
+      const ts = localEvents[i]!.ts;
+      if (ts < oldestTs) oldestTs = ts;
+    }
 
     if (localEvents.length <= maxEvents && oldestTs >= ageCutoff) {
       return { compacted: false, archived: 0, dropped: 0 };

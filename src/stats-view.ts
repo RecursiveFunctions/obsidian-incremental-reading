@@ -120,9 +120,22 @@ export class IrStatsView extends ItemView {
   async onClose(): Promise<void> {
     this.fitCancelled = true;
     this.simRenderGeneration += 1;
+    this.pendingRefreshWhileHidden = false;
     this.leafCapHandle?.destroy();
     this.leafCapHandle = undefined;
     this.cachedSnapshot = null;
+  }
+
+  onResize(): void {
+    if (this.pendingRefreshWhileHidden && this.isLeafVisible()) {
+      this.pendingRefreshWhileHidden = false;
+      void this.render();
+    }
+  }
+
+  private isLeafVisible(): boolean {
+    const maybeShown = (this.contentEl as unknown as { isShown?: () => boolean })?.isShown;
+    return typeof maybeShown === "function" ? maybeShown.call(this.contentEl) : true;
   }
 
   setTab(tab: StatsTabId): void {
@@ -137,10 +150,16 @@ export class IrStatsView extends ItemView {
   /** Re-render from the ledger. Safe to call from the host plugin onChange. */
   refresh(): Promise<void> {
     this.cachedSnapshot = null;
+    if (!this.isLeafVisible()) {
+      this.pendingRefreshWhileHidden = true;
+      return Promise.resolve();
+    }
+    this.pendingRefreshWhileHidden = false;
     return this.render();
   }
 
   private renderToken = 0;
+  private pendingRefreshWhileHidden = false;
   private simRenderGeneration = 0;
   private leechMinLapses = DEFAULT_LEECH_CRITERIA.minLapses;
   private leechMaxInterval = DEFAULT_LEECH_CRITERIA.maxLapseIntervalDays;
@@ -157,12 +176,14 @@ export class IrStatsView extends ItemView {
     this.fitCancelled = true;
     const container = this.contentEl;
     if (!this.cachedSnapshot) {
-      container.empty();
-      container.addClass("ir-stats-view");
-      const header = container.createDiv({ cls: "ir-stats-header" });
-      header.createEl("h4", { text: "IR stats" });
-      const body = container.createDiv({ cls: "ir-stats-body" });
-      body.createEl("p", { cls: "ir-stats-empty", text: "Loading..." });
+      if (container.childElementCount === 0) {
+        container.empty();
+        container.addClass("ir-stats-view");
+        const header = container.createDiv({ cls: "ir-stats-header" });
+        header.createEl("h4", { text: "IR stats" });
+        const body = container.createDiv({ cls: "ir-stats-body" });
+        body.createEl("p", { cls: "ir-stats-empty", text: "Loading..." });
+      }
 
       const [events, state] = await Promise.all([
         this.ledger.loadReviewHistory(),
