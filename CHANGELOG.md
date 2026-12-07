@@ -9,13 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Selection bundles now let you hold `Ctrl`/`Cmd` while selecting text, `Ctrl`/`Cmd`+click whole images, or drag PDF and note image regions into one ordered bundle (with paragraph, `{...}`, or custom text separators in Settings), then commit everything together as a single extract (`Alt+X`, `Alt+Shift+X`, or **Extract with priority**).
 - Upgraded scheduler interval alerts to match SuperMemo 20 across all five Arena models (`SM-2`, `SM-15`, `SM-19`, `SM-20`, and `FSRS`) with configurable minimum days (`14d`), model difference (`40%`), and jump factor (`2.5x`) settings, an inline **Ask less** button on the review bar, and `Escape` keeping your default interval instead of dropping the grade.
 - Wired permanent grade history logs into the FSRS optimizer, Stats, and SuperMemo `.xml` and binary collection exports while merging older compacted archives cleanly.
 
 ### Fixed
 
 - Multi-device sync now gives every phone, tablet, and desktop its own local device ID (preventing mobile log collisions) and records bookmarks, concept groups, active drill and neural queues, session state, auto-postpone markers, and imported SuperMemo baselines in per-device append-only logs with consistent merge ordering and verified checkpoints.
-- Source Markdown notes now stay completely untouched on disk when you mark topics, advance reading schedules, or create extracts and clozes.
+- Source Markdown notes now stay completely untouched on disk when you mark topics, advance reading schedules, or create extracts, selection bundles, and clozes, and promoted PDF extracts now keep their source page highlights and focus emphasis.
 - Ambiguous duplicate-quote extracts now save a needs-reanchor status and show the repair banner instead of guessing, Reading-mode highlights stay accurate after extract edits or across multi-paragraph selections, switching mature SM-20 cards (`100+` year stability) to FSRS-6 clamps cleanly without resetting progress, recreating deleted notes at the same path no longer collides with archived IDs, and clipboard, mobile, EPUB, SuperMemo, and browser captures enforce full markup and path cleanup.
 
 ## [0.18.0] - 2026-12-06

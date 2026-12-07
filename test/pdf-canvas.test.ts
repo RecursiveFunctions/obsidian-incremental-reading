@@ -67,3 +67,10 @@ test("buildExtractEvent textOverride keeps the anchor on the first span", () => 
   assert.equal(el.anchor?.quote.exact, "alpha");
   assert.deepEqual(findExtractRange(el, src), { start: 0, end: 5 });
 });
+
+test("joinSelectionTexts uses the given separator between text spans", () => {
+  assert.equal(joinSelectionTexts(["a", "b"], "{...} "), "a{...} b");
+  assert.equal(joinSelectionTexts(["a", "b"], " {...} "), "a {...} b");
+  assert.equal(joinSelectionTexts(["a", "b", "c"], " "), "a b c");
+  assert.equal(joinSelectionTexts([" a ", "", "b"], "\n{...} "), "a\n{...} b");
+});

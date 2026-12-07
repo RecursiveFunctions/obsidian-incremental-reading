@@ -81,12 +81,19 @@ export function pdfCropStem(pdfPath: string, page: number): string {
  * becomes its own paragraph, in the order the user made them, so a
  * Ctrl-built extract reads as "passage / passage / passage" the way a
  * SuperMemo multi-fragment extract does.
+ *
+ * `separator` (default "\n\n") goes between text spans only; see
+ * `src/ir/separator.ts`. Callers that mix text with image or region embeds
+ * must keep a block break around those — `buildBundleBody` does.
  */
-export function joinSelectionTexts(texts: ReadonlyArray<string>): string {
+export function joinSelectionTexts(
+  texts: ReadonlyArray<string>,
+  separator = "\n\n",
+): string {
   return texts
     .map((t) => t.trim())
     .filter((t) => t.length > 0)
-    .join("\n\n");
+    .join(separator);
 }
 
 /** Human label for a set of pages: `p. 3` or `pp. 3, 5`. */

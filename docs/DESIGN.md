@@ -12,6 +12,7 @@ Architectural invariants for **Incremental Reading for Obsidian**. For interface
 > 2. Flashcard items and promoted extracts live as normal vault Markdown notes, while `<vault>/.ir/` is the source of truth for schedules, anchors, review history, and sidecar queues.
 > 3. New vaults default to **SuperMemo 20** (`sm20`); existing pre-`0.14` vaults stay on **FSRS-6** (`fsrs`) with a one-time switch prompt, and users can switch schedulers at any time without losing review history or resetting mature cards.
 > 4. Postpones, **Advance**, and **Mercy** move queue dates without recording fake reviews or altering card stability.
+> 5. Selection bundles (text spans, whole image embeds, and cropped PDF or note regions) commit as one extract in capture order.
 
 ---
 
@@ -63,7 +64,7 @@ flowchart TB
 
 | Workflow | How it is represented | Key rules |
 | :--- | :--- | :--- |
-| **Text extracts (`Alt+X`)** | UTF-16 character offset hint + exact quote + surrogate-safe prefix/suffix context in `.ir/` | `Ctrl`-selecting multiple passages joins them under one extract (enforcing a single source per batch so held spans are never silently dropped). |
+| **Text extracts & selection bundles (`Alt+X`)** | UTF-16 character offset hint + exact quote + surrogate-safe prefix/suffix context in `.ir/` | Hold `Ctrl`/`Cmd` while selecting text, `Ctrl`/`Cmd`+clicking images, or dragging PDF/note region crops to collect a bundle in capture order (enforcing a single source per batch and configurable text separators). |
 | **PDF topics & extracts** | `#page=N&selection=...` text-layer locators (`pdf.segments` for multi-span, `pdf.rect` for `Alt+Shift+I` canvas crops) | Private Obsidian PDF viewer hooks stay isolated with a DOM fallback. Clozing a PDF passage follows a two-step "extract first, then cloze" rule. |
 | **Media clips** | `{ resume, start, stop }` timestamps in `.ir/` | Local audio/video plays offline; remote stream URLs require explicit per-card user approval before loading. |
 | **Interactive items** | Typed clozes (`{{c1:=answer}}`), `ir-mcq` multiple choice, `ir-order` step ordering, and `ir-occlusion` JSON blocks (rectangles + polygons in `hide-all`, `hide-one`, or single-card `click-reveal` mode) | Rendered everywhere via Markdown processors. Pre-reveal digit keys (`1-9`) toggle options or click-reveal masks without auto-revealing the card; `Space` reveals and highlights the suggested grade. |

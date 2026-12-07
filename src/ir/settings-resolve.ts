@@ -148,6 +148,16 @@ export function resolveSettings(saved: Partial<IrSettings> | null | undefined): 
   result.neuralUseLexicalLinks = saved.neuralUseLexicalLinks !== false;
   result.neuralDueOnly = saved.neuralDueOnly === true;
   result.occlusionDefaultMode = normalizeOcclusionMode(saved.occlusionDefaultMode);
+  // Span separator: normalize like the other unions so a hand-edited
+  // `data.json` cannot park `null`, an array, or an unknown mode in them.
+  result.spanSeparatorMode =
+    saved.spanSeparatorMode === "custom" || saved.spanSeparatorMode === "ellipsis"
+      ? saved.spanSeparatorMode
+      : defaults.spanSeparatorMode;
+  result.spanSeparatorCustom =
+    typeof saved.spanSeparatorCustom === "string"
+      ? saved.spanSeparatorCustom
+      : defaults.spanSeparatorCustom;
   result.debugLogging = saved.debugLogging === true;
   result.intervalAlertMinDays = Math.round(
     finite(saved.intervalAlertMinDays, defaults.intervalAlertMinDays, 1, 3650),

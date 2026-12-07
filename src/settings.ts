@@ -13,7 +13,8 @@ import {
   formatLogLines,
 } from "./ir/diagnostics";
 import { normalizeOcclusionMode, OCCLUSION_MODES } from "./ir/occlusion";
-import { cloneDefaultSettings } from "./ir/settings-data";
+import { cloneDefaultSettings, type SpanSeparatorMode } from "./ir/settings-data";
+import { resolveSpanSeparator, unescapeSeparator } from "./ir/separator";
 import { normalizeLeechPolicy } from "./ir/leech";
 import { getSm20MatrixStats } from "./ir/sm20-matrix";
 import {
@@ -457,6 +458,52 @@ export class IrSettingTab extends PluginSettingTab {
             await this.plugin.saveSettings();
           }),
       );
+
+    // Separator between text items of a multi-span extract or bundle. Images
+    // and regions always keep a block break, whatever this is set to.
+    new Setting(containerEl)
+      .setName("Separator between extracted text spans")
+      .setDesc(
+        "Paragraph (default): a blank line between spans. Ellipsis: " +
+          '"{...} " on one line. Custom: your own pattern. Escape sequences ' +
+          "are \\n (newline), \\r, \\t, and \\\\ for a literal backslash; " +
+          "other control characters are stripped. Images and regions always " +
+          "keep a block break around them, so your own image CSS decides how " +
+          "they sit.",
+      )
+      .addDropdown((dd) =>
+        dd
+          .addOption("paragraph", "Paragraph  (blank line)")
+          .addOption("ellipsis", "Ellipsis  ({...} )")
+          .addOption("custom", "Custom")
+          .setValue(this.plugin.settings.spanSeparatorMode)
+          .onChange(async (value) => {
+            this.plugin.settings.spanSeparatorMode = value as SpanSeparatorMode;
+            await this.plugin.saveSettings();
+            customSetting.settingEl.style.display =
+              value === "custom" ? "" : "none";
+          }),
+      );
+
+    const customSetting = new Setting(containerEl)
+      .setName("Custom separator")
+      .setDesc(
+        "Type the separator. Use \\n for a newline, \\t for a tab, \\r for a " +
+          "carriage return, and \\\\ for a literal backslash; anything else " +
+          "is kept as typed. Empty or over 32 characters falls back to the " +
+          "paragraph separator.",
+      )
+      .addText((txt) =>
+        txt
+          .setPlaceholder("{...} ")
+          .setValue(this.plugin.settings.spanSeparatorCustom)
+          .onChange(async (value) => {
+            this.plugin.settings.spanSeparatorCustom = value;
+            await this.plugin.saveSettings();
+          }),
+      );
+    customSetting.settingEl.style.display =
+      this.plugin.settings.spanSeparatorMode === "custom" ? "" : "none";
 
     new Setting(containerEl)
       .setName("Image occlusion default mode")

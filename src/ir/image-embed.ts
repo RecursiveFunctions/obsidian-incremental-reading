@@ -43,7 +43,23 @@ export function findImageEmbedRange(
     }
   }
   hits.sort((a, b) => a.start - b.start);
-  return hits[nth] ?? null;
+  // A markdown embed pointing at an absolute URL (`![](https://…)`, `data:`,
+  // `//host`) is a review-time beacon, so it can never be the anchor for a
+  // bundle item. Wiki embeds (`![[…]]`) are always vault-relative.
+  const safe = hits.filter((h) => {
+    if (h.markup.startsWith("![[")) return true;
+    const m = h.markup.match(/\]\(\s*<?([^)\s>]*)/);
+    return m ? !isRemoteImageLink(m[1]) : false;
+  });
+  return safe[nth] ?? null;
+}
+
+/**
+ * A markdown link target that leaves the vault. Shared by the embed scan and
+ * the image-add gesture so neither accepts a review-time beacon.
+ */
+export function isRemoteImageLink(link: string): boolean {
+  return /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(link) && !/^app:/i.test(link);
 }
 
 /** Wikilink embed text for an extract body: `![[path]]`. */

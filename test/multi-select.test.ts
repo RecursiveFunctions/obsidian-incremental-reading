@@ -7,6 +7,7 @@ import {
   isMultiSelectModifier,
   mergeWithLive,
   selectionSourcePath,
+  selectionText,
   type PdfHeldSelection,
 } from "../src/ir/multi-select";
 
@@ -24,10 +25,10 @@ test("PendingSelections accumulates in order and dedupes identical spans", () =>
   assert.equal(p.add(pdfSel("one")), false);
   assert.equal(p.add(pdfSel("   ")), false);
   assert.equal(p.size, 2);
-  assert.deepEqual(p.list().map((s) => s.text), ["one", "two"]);
+  assert.deepEqual(p.list().map(selectionText), ["one", "two"]);
   assert.equal(p.pdf("a.pdf").length, 2);
   assert.equal(p.pdf("b.pdf").length, 0);
-  assert.equal(p.pop()?.text, "two");
+  assert.equal(selectionText(p.pop()!), "two");
   p.clear();
   assert.equal(p.size, 0);
 });
@@ -79,6 +80,20 @@ test("body selections key on path + offsets, and single-source constraint reject
     heldSelectionKey({ kind: "body", sourcePath: "m.md", text: "y", start: 5, end: 6 }),
     "body:m.md:5-6",
   );
+});
+
+test("list() returns a snapshot: a hold taken during a commit does not mutate the list the commit is building from", () => {
+  const p = new PendingSelections();
+  p.add(pdfSel("one"));
+  const snapshot = p.list();
+  p.add(pdfSel("two"));
+  assert.equal(snapshot.length, 1);
+  assert.equal(p.list().length, 2);
+  // Dropping items rebinds the array, so an in-flight snapshot also survives
+  // a clear() that happens while the commit is still awaiting I/O.
+  p.clear();
+  assert.equal(snapshot.length, 1);
+  assert.equal(p.list().length, 0);
 });
 
 test("mergeWithLive appends the live span unless it duplicates a held one", () => {

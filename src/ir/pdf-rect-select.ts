@@ -45,7 +45,9 @@ export function startPdfRectSelect(
   };
 
   const onDown = (evt: MouseEvent) => {
-    if (evt.button !== 0) return;
+    if (evt.button !== 0 && !(evt.button === 2 && (evt.ctrlKey || evt.metaKey))) {
+      return;
+    }
     const target = evt.target as HTMLElement | null;
     const p = target?.closest<HTMLElement>(".page[data-page-number]") ?? null;
     if (!p) return;
