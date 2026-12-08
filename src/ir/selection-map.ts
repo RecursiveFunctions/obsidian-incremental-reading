@@ -4,6 +4,7 @@
 
 import {
   fuzzyLocateInBody,
+  fuzzyLocateWithContext,
   normalizedOccurrencesBefore,
   normalizeNeedle,
 } from "./fuzzy-text";
@@ -34,27 +35,32 @@ const BLOCK_TAGS = new Set([
 ]);
 
 /**
- * The rendered plain text plus where each text node landed inside it.
+ * The rendered plain text plus where each text node and DOM node landed inside
+ * it.
  *
- * The two have to be built together. `renderedPlainText` inserts a `\n` at
- * every block boundary and every `<br>`, so a text node's offset in that
- * string is NOT the sum of the text-node lengths before it. Counting text
- * nodes alone (what this module used to do) drifts by one character per
- * boundary, which silently shifted every mapped selection: the extract
- * stored a span a few characters off from what the user highlighted, and
- * the reading-mode highlight was painted from that shifted text.
+ * `renderedPlainText` inserts a `\n` at every block boundary and every `<br>`,
+ * so a text node's offset in that string is NOT the sum of the text-node
+ * lengths before it. Recording `nodeStart` and `nodeEnd` for every visited DOM
+ * node (including empty blocks, `<br>`, `<hr>`, `<img>`, and skipped preview
+ * chrome like `.mod-footer`) ensures boundary endpoints that land outside a
+ * `Text` node map to their true monotonic offset in `text` instead of `0`.
  */
 interface RenderedIndex {
   text: string;
   offsets: Map<Text, number>;
+  nodeStart: Map<Node, number>;
+  nodeEnd: Map<Node, number>;
 }
 
 const SKIPPED_PREVIEW_CLASSES = [
   "mod-header",
+  "mod-footer",
+  "embedded-backlinks",
   "inline-title",
   "metadata-container",
   "frontmatter-container",
   "heading-collapse-indicator",
+  "list-collapse-indicator",
   "copy-code-button",
 ];
 
@@ -66,9 +72,24 @@ function isSkippedPreviewElement(el: HTMLElement): boolean {
   return SKIPPED_PREVIEW_CLASSES.some((cls) => cl.contains(cls));
 }
 
+function recordSkippedSubtreeOffsets(
+  node: Node,
+  pos: number,
+  nodeStart: Map<Node, number>,
+  nodeEnd: Map<Node, number>,
+): void {
+  nodeStart.set(node, pos);
+  for (const child of Array.from(node.childNodes ?? [])) {
+    recordSkippedSubtreeOffsets(child, pos, nodeStart, nodeEnd);
+  }
+  nodeEnd.set(node, pos);
+}
+
 function buildRenderedIndex(root: HTMLElement): RenderedIndex {
   let text = "";
   const offsets = new Map<Text, number>();
+  const nodeStart = new Map<Node, number>();
+  const nodeEnd = new Map<Node, number>();
 
   const pushNewline = () => {
     if (text.length > 0 && !text.endsWith("\n")) text += "\n";
@@ -77,34 +98,49 @@ function buildRenderedIndex(root: HTMLElement): RenderedIndex {
   const walk = (node: Node): void => {
     if (node.nodeType === Node.TEXT_NODE) {
       const t = node as Text;
+      nodeStart.set(t, text.length);
       offsets.set(t, text.length);
       text += t.textContent ?? "";
+      nodeEnd.set(t, text.length);
       return;
     }
-    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    if (node.nodeType !== Node.ELEMENT_NODE) {
+      nodeStart.set(node, text.length);
+      nodeEnd.set(node, text.length);
+      return;
+    }
     const el = node as HTMLElement;
-    if (isSkippedPreviewElement(el)) return;
+    if (isSkippedPreviewElement(el)) {
+      recordSkippedSubtreeOffsets(el, text.length, nodeStart, nodeEnd);
+      return;
+    }
     const tag = (el.tagName ?? "").toUpperCase();
     if (tag === "BR") {
+      nodeStart.set(el, text.length);
       pushNewline();
+      nodeEnd.set(el, text.length);
       return;
     }
     const isBlock = BLOCK_TAGS.has(tag);
     if (isBlock) pushNewline();
+    nodeStart.set(el, text.length);
     for (const child of Array.from(el.childNodes)) walk(child);
+    nodeEnd.set(el, text.length);
     if (isBlock) pushNewline();
   };
 
   walk(root);
-  return collapseNewlineRuns(text, offsets);
+  return collapseNewlineRuns(text, offsets, nodeStart, nodeEnd);
 }
 
-/** `\n{3,}` -> `\n\n`, carrying the text-node offsets through the edit. */
+/** `\n{3,}` -> `\n\n`, carrying the text-node and element offsets through the edit. */
 function collapseNewlineRuns(
   text: string,
   offsets: Map<Text, number>,
+  nodeStart: Map<Node, number>,
+  nodeEnd: Map<Node, number>,
 ): RenderedIndex {
-  if (!/\n{3,}/.test(text)) return { text, offsets };
+  if (!/\n{3,}/.test(text)) return { text, offsets, nodeStart, nodeEnd };
   let out = "";
   const shift = new Array<number>(text.length + 1);
   let run = 0;
@@ -120,9 +156,13 @@ function collapseNewlineRuns(
     }
   }
   shift[text.length] = out.length;
-  const next = new Map<Text, number>();
-  for (const [node, off] of offsets) next.set(node, shift[off] ?? out.length);
-  return { text: out, offsets: next };
+  const nextOffsets = new Map<Text, number>();
+  for (const [node, off] of offsets) nextOffsets.set(node, shift[off] ?? out.length);
+  const nextStart = new Map<Node, number>();
+  for (const [node, off] of nodeStart) nextStart.set(node, shift[off] ?? out.length);
+  const nextEnd = new Map<Node, number>();
+  for (const [node, off] of nodeEnd) nextEnd.set(node, shift[off] ?? out.length);
+  return { text: out, offsets: nextOffsets, nodeStart: nextStart, nodeEnd: nextEnd };
 }
 
 /** Walk rendered HTML into a plain string with `\n` between block elements. */
@@ -164,12 +204,18 @@ function offsetAtBoundary(
   if (container.nodeType === Node.TEXT_NODE) {
     const t = container as Text;
     const base = index.offsets.get(t);
-    if (base === undefined) return null;
-    return base + Math.max(0, Math.min(offset, t.length));
+    if (base !== undefined) {
+      return base + Math.max(0, Math.min(offset, t.length));
+    }
+    // Text node inside a skipped chrome subtree (e.g. copy-code-button): snap
+    // to where that skipped element sat in `index.text`.
+    const skippedPos = index.nodeStart.get(t);
+    return skippedPos ?? null;
   }
   if (container.nodeType === Node.ELEMENT_NODE) {
     const el = container as Element;
-    for (let i = Math.max(0, offset); i < el.childNodes.length; i += 1) {
+    const childCount = el.childNodes.length;
+    for (let i = Math.max(0, offset); i < childCount; i += 1) {
       const first = firstTextIn(el.childNodes[i]!, index);
       if (first) {
         const base = index.offsets.get(first);
@@ -178,20 +224,28 @@ function offsetAtBoundary(
     }
     // Past the last text-bearing child: the boundary is the END of what came
     // before, skipping non-text siblings like collapse-indicator SVGs or <hr>.
-    for (
-      let i = Math.min(offset - 1, el.childNodes.length - 1);
-      i >= 0;
-      i -= 1
-    ) {
+    for (let i = Math.min(offset - 1, childCount - 1); i >= 0; i -= 1) {
       const last = lastTextIn(el.childNodes[i]!, index);
       if (last) {
         const base = index.offsets.get(last);
         if (base !== undefined) return base + last.length;
       }
     }
-    return offset === 0 ? 0 : null;
+    // Container itself held no indexed text (e.g. `<br>`, `<hr>`, `<img>`, or
+    // trailing `.mod-footer` / empty block): use its recorded position in
+    // `index.text` rather than returning document offset `0`.
+    if (offset >= 0 && offset < childCount) {
+      const childPos = index.nodeStart.get(el.childNodes[offset]!);
+      if (childPos !== undefined) return childPos;
+    }
+    if (offset > 0) {
+      const endPos = index.nodeEnd.get(el);
+      if (endPos !== undefined) return endPos;
+    }
+    const startPos = index.nodeStart.get(el);
+    return startPos ?? null;
   }
-  return null;
+  return index.nodeStart.get(container) ?? null;
 }
 
 /** Character offsets of a DOM Range inside `renderedPlainText(root)`. */
@@ -218,7 +272,7 @@ export function caretOffsetInRendered(
   return Math.max(0, Math.min(pos, index.text.length));
 }
 
-const RAW_MARKUP = /[#*_`~[\]()!>+-]/;
+const RAW_MARKUP = /[#*_`~[\]()!>+-\\]/;
 
 /**
  * Walk `rendered` and `raw` together, skipping markdown punctuation that
@@ -355,14 +409,14 @@ export function mapRenderedCaretToRaw(
     const to = Math.min(rendered.length, pos + width);
     const slice = rendered.slice(from, to);
     if (!slice.trim()) continue;
-    const loc = locateTextInBody(raw, slice);
+    const loc = locateTextInBody(raw, slice) ?? fuzzyLocateInBody(raw, slice);
     if (!loc) continue;
     const rel = pos - from;
     const inner = alignRenderedOffsetToRaw(slice, loc.text, rel);
     return Math.max(loc.start, Math.min(loc.start + inner, loc.end));
   }
 
-  const loc = locateTextInBody(raw, rendered);
+  const loc = locateTextInBody(raw, rendered) ?? fuzzyLocateInBody(raw, rendered);
   if (!loc) return null;
   const inner = alignRenderedOffsetToRaw(rendered, loc.text, pos);
   return Math.max(loc.start, Math.min(loc.start + inner, loc.end));
@@ -459,44 +513,46 @@ export function mapRenderedSelectionToRaw(
   const slice = rendered.slice(rOff.start, rOff.end);
   if (!slice.trim()) return null;
 
+  const leftCtx = rendered.slice(Math.max(0, rOff.start - 64), rOff.start);
+  const rightCtx = rendered.slice(rOff.end, Math.min(rendered.length, rOff.end + 64));
+
   const hit = (() => {
     const exact = raw.indexOf(slice);
-    if (exact !== -1 && raw.indexOf(slice, exact + 1) === -1) {
+    const exactIsUnique = exact !== -1 && raw.indexOf(slice, exact + 1) === -1;
+    // Only trust a unique literal substring directly when normalized space does
+    // not contain a second formatted occurrence (e.g. plain `ipsum lorem` in an
+    // unmounted section above vs `text: *ipsum* lorem` under the user's cursor).
+    if (
+      exactIsUnique &&
+      normalizedOccurrencesBefore(raw, raw.length, slice) <= 1
+    ) {
       return { start: exact, end: exact + slice.length, text: slice };
     }
-    // Prefer occurrence-aware fuzzy matching over `locateTextInBody`: when a
-    // rendered selection begins on a heading like `## examples` and the word
-    // `examples` also appeared earlier in prose, `locateTextInBody`'s
-    // multi-line first..last scan grabs from the prose occurrence down to
-    // the body and ignores `nth`. Keep `locateTextInBody` as fallback for
-    // tiny (<2 char) or symbol-heavy needles that normalization drops.
     const nth = normalizedOccurrencesBefore(rendered, rOff.start, slice);
     const located =
-      fuzzyLocateInBody(raw, slice, nth) ?? locateTextInBody(raw, slice);
+      fuzzyLocateWithContext(raw, slice, leftCtx, rightCtx, nth) ??
+      fuzzyLocateInBody(raw, slice, nth) ??
+      (exactIsUnique
+        ? { start: exact, end: exact + slice.length, text: slice }
+        : locateTextInBody(raw, slice));
     if (located) return located;
-    // Multi-line selections across formatted list items: the whole-slice
-    // needle carries every item's markdown, so one inline bold/link/code
-    // breaks exact, fuzzy (the normalizer keeps the `-` list markers that
-    // rendered text never shows), and line-bridging (the first/last raw
-    // lines are not literal substrings). Locate the first and last lines
-    // individually instead — a single item's text normalizes cleanly
-    // against raw because markers and indent sit before it, outside the
-    // line — occurrence-counted from the rendered side, and adopt the
-    // span between the two hits.
+
     if (slice.includes("\n")) {
       const lines = slice.split("\n").map((l) => l.trim()).filter((l) => l.length > 0);
       if (lines.length >= 2) {
         const firstLine = lines[0]!;
         const lastLine = lines[lines.length - 1]!;
+        const headNth = normalizedOccurrencesBefore(rendered, rOff.start, firstLine);
+        const tailStart = Math.max(rOff.start, rOff.end - lastLine.length);
+        const tailNth = normalizedOccurrencesBefore(rendered, tailStart, lastLine);
         const head =
-          fuzzyLocateInBody(raw, firstLine, normalizedOccurrencesBefore(rendered, rOff.start, firstLine)) ??
+          fuzzyLocateWithContext(raw, firstLine, leftCtx, "", headNth) ??
+          fuzzyLocateInBody(raw, firstLine, headNth) ??
           locateTextInBody(raw, firstLine);
         const tail =
-          fuzzyLocateInBody(
-            raw,
-            lastLine,
-            normalizedOccurrencesBefore(rendered, Math.max(rOff.start, rOff.end - lastLine.length), lastLine),
-          ) ?? locateTextInBody(raw, lastLine);
+          fuzzyLocateWithContext(raw, lastLine, "", rightCtx, tailNth) ??
+          fuzzyLocateInBody(raw, lastLine, tailNth) ??
+          locateTextInBody(raw, lastLine);
         if (head && tail && tail.end > head.start) {
           return {
             start: head.start,
@@ -506,23 +562,14 @@ export function mapRenderedSelectionToRaw(
         }
       }
     }
-    // Last resort: every strategy above searches for the selected slice as
-    // a whole, so a short, repeated, or symbol-heavy slice fails all three
-    // even when the surrounding visible text is plenty unique. Map each
-    // caret with `mapRenderedCaretToRaw` — it locates a wider unique window
-    // around the caret and aligns it back to raw — and adopt the span the
-    // two carets enclose. That is "select a little more or less" done for
-    // the user. The normalized-equality guard rejects spans where the two
-    // carets landed on different occurrences and would invent a span that
-    // does not match what is on screen.
+
     const caretStart = mapRenderedCaretToRaw(raw, rendered, rOff.start);
     const caretEnd = mapRenderedCaretToRaw(raw, rendered, rOff.end);
     if (
       caretStart !== null &&
       caretEnd !== null &&
       caretEnd > caretStart &&
-      normalizeNeedle(raw.slice(caretStart, caretEnd)) ===
-        normalizeNeedle(slice)
+      normalizeNeedle(raw.slice(caretStart, caretEnd)) === normalizeNeedle(slice)
     ) {
       return {
         start: caretStart,
@@ -534,10 +581,6 @@ export function mapRenderedSelectionToRaw(
   })();
   if (!hit) return null;
 
-  // The rendered plain text of `[data.tf](#datatf)` is just `data.tf`, so a
-  // preview selection of the visible label lands *inside* the `[...]` in raw
-  // and would splice link syntax across the extract/cloze boundary. Snap out
-  // to whole-link so callers get a clean token.
   const snappedLinks = expandSelectionAroundLinks(raw, hit.start, hit.end);
   const snapped = opts?.includeHeadingPrefix
     ? expandSelectionAroundHeadingPrefix(raw, snappedLinks.start, snappedLinks.end)
@@ -550,11 +593,6 @@ export function mapRenderedSelectionToRaw(
   };
 }
 
-// Markdown/wiki link tokens we refuse to split across an extract or cloze
-// boundary. `!?\[...\]\(...\)` covers `[label](url)` and `![alt](url)`;
-// `\[\[...\]\]` covers `[[wikilink]]` and `[[wikilink|alias]]`. Both patterns
-// forbid newlines and un-escaped closing brackets so a runaway match can't
-// swallow the rest of the note when the source has stray `[` characters.
 const LINK_PATTERNS: readonly RegExp[] = [
   /!?\[[^\]\n]*\]\([^)\n]*\)/g,
   /\[\[[^\]\n]+?\]\]/g,
@@ -562,11 +600,7 @@ const LINK_PATTERNS: readonly RegExp[] = [
 
 /**
  * If `[start, end]` straddles a markdown link, wikilink, or image token,
- * expand outward so the whole token is inside the selection. A selection
- * that already sits fully outside every link, or fully contains one, is
- * returned unchanged. Splitting a link produces cloze/extract text like
- * `[{{c1::data.tf}}](#datatf)` — valid markdown but the anchored extract
- * quote becomes `data.tf](#dat`, which never round-trips. This is the guard.
+ * expand outward so the whole token is inside the selection.
  */
 export function expandSelectionAroundLinks(
   raw: string,
@@ -576,10 +610,6 @@ export function expandSelectionAroundLinks(
   if (end <= start) return { start, end };
   let s = start;
   let e = end;
-  // Fixed-point: expanding to swallow one link can pull the selection into
-  // an adjacent one (rare, but possible with back-to-back links). Loop
-  // until no pattern moves the bounds; capped so a pathological regex can't
-  // spin forever.
   for (let guard = 0; guard < 8; guard += 1) {
     let moved = false;
     for (const re of LINK_PATTERNS) {
@@ -590,6 +620,10 @@ export function expandSelectionAroundLinks(
         const R = L + m[0].length;
         if (L >= e) break;
         if (R <= s) continue;
+        // Skip backslash-escaped `\[[` or `\[`: not a real link token.
+        let slashes = 0;
+        for (let k = L - 1; k >= 0 && raw[k] === "\\"; k -= 1) slashes += 1;
+        if (slashes % 2 === 1) continue;
         if (s > L && s < R) {
           s = L;
           moved = true;

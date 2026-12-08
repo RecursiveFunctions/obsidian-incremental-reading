@@ -6372,8 +6372,8 @@ export class IrReviewView extends ItemView {
   }
 
   private resolveSelection(opts?: { includeHeadingPrefix?: boolean }):
-    | { ok: true; text: string; start: number; end: number }
-    | { ok: false; reason: string; renderedText?: string } {
+    | { ok: true; text: string; start: number; end: number; surface?: SelectionSurface }
+    | { ok: false; reason: string; renderedText?: string; surface?: SelectionSurface } {
     if (this.editing) {
       if (this.liveEditor) {
         this.currentRaw = this.liveEditor.getBody();
@@ -6398,6 +6398,7 @@ export class IrReviewView extends ItemView {
           text: this.currentRaw.slice(snapped.start, snapped.end),
           start: snapped.start,
           end: snapped.end,
+          surface: "main",
         };
       }
       const active = this.contentEl.ownerDocument.activeElement;
@@ -6429,6 +6430,7 @@ export class IrReviewView extends ItemView {
         text: textarea.value.slice(start, end),
         start,
         end,
+        surface: "main",
       };
     }
     const sel = this.contentEl.ownerDocument.getSelection();
@@ -6437,26 +6439,34 @@ export class IrReviewView extends ItemView {
       const buffered = slot
         ? this.touchSelection.resolveForAction(slot.id, Date.now(), true)
         : null;
-      if (buffered && buffered.surface === "main" && buffered.offsets) {
-        const snapped = opts?.includeHeadingPrefix
-          ? expandSelectionAroundHeadingPrefix(
-              this.currentRaw,
-              buffered.offsets.start,
-              buffered.offsets.end,
-            )
-          : buffered.offsets;
-        return {
-          ok: true,
-          text: this.currentRaw.slice(snapped.start, snapped.end),
-          start: snapped.start,
-          end: snapped.end,
-        };
+      if (buffered && buffered.offsets) {
+        const bufRaw =
+          buffered.surface === "context"
+            ? (this.currentSourceMeta?.raw ?? "")
+            : this.currentRaw;
+        if (bufRaw) {
+          const snapped = opts?.includeHeadingPrefix
+            ? expandSelectionAroundHeadingPrefix(
+                bufRaw,
+                buffered.offsets.start,
+                buffered.offsets.end,
+              )
+            : buffered.offsets;
+          return {
+            ok: true,
+            text: bufRaw.slice(snapped.start, snapped.end),
+            start: snapped.start,
+            end: snapped.end,
+            surface: buffered.surface,
+          };
+        }
       }
-      if (buffered && buffered.surface === "main" && buffered.text.trim()) {
+      if (buffered && buffered.text.trim()) {
         return {
           ok: false,
           reason: SWITCH_TO_EDIT_COPY,
           renderedText: buffered.text,
+          surface: buffered.surface,
         };
       }
       return { ok: false, reason: "Nothing selected." };
@@ -6467,18 +6477,23 @@ export class IrReviewView extends ItemView {
     if (!resolvedContainer) {
       return { ok: false, reason: "Selection must be inside the card body." };
     }
-    const { container: containerEl, clampedRange } = resolvedContainer;
-    const mapped = mapRenderedSelectionToRaw(
-      this.currentRaw,
-      containerEl,
-      clampedRange,
-      opts,
-    );
+    const { surface, container: containerEl, clampedRange } = resolvedContainer;
+    const targetRaw =
+      surface === "context" ? (this.currentSourceMeta?.raw ?? "") : this.currentRaw;
+    const mapped = targetRaw
+      ? mapRenderedSelectionToRaw(
+          targetRaw,
+          containerEl,
+          clampedRange,
+          opts,
+        )
+      : null;
     if (!mapped) {
       return {
         ok: false,
         reason: SWITCH_TO_EDIT_COPY,
         renderedText: clampedRange.toString(),
+        surface,
       };
     }
     return {
@@ -6486,6 +6501,7 @@ export class IrReviewView extends ItemView {
       text: mapped.text,
       start: mapped.start,
       end: mapped.end,
+      surface,
     };
   }
 
@@ -6771,10 +6787,16 @@ export class IrReviewView extends ItemView {
     const held = this.multiSelect?.pending.body(this.heldKey(slot)) ?? [];
     const liveRes =
       preResolved ?? this.resolveSelection({ includeHeadingPrefix: true });
+    const isContextSurface = liveRes.surface === "context" && held.length === 0;
+    const activeRaw = isContextSurface
+      ? (this.currentSourceMeta?.raw ?? "")
+      : this.currentRaw;
     let live: BodyHeldSelection | null = liveRes.ok
       ? {
           kind: "body",
-          sourcePath: this.heldKey(slot),
+          sourcePath: isContextSurface
+            ? (this.currentSourceMeta?.path ?? this.heldKey(slot))
+            : this.heldKey(slot),
           text: liveRes.text,
           start: liveRes.start,
           end: liveRes.end,
@@ -6784,18 +6806,21 @@ export class IrReviewView extends ItemView {
     // back to a formatting-tolerant match instead of dumping the user
     // into edit mode. Extract must never change the view mode.
     const renderedText = liveRes.ok ? "" : (liveRes.renderedText ?? "");
-    if (!live && renderedText.trim()) {
-      const f = fuzzyLocateInBody(this.currentRaw, renderedText);
+    if (!live && renderedText.trim() && activeRaw) {
+      const f = fuzzyLocateInBody(activeRaw, renderedText);
       if (f) {
+        const snappedLinks = expandSelectionAroundLinks(activeRaw, f.start, f.end);
         const expanded = expandSelectionAroundHeadingPrefix(
-          this.currentRaw,
-          f.start,
-          f.end,
+          activeRaw,
+          snappedLinks.start,
+          snappedLinks.end,
         );
         live = {
           kind: "body",
-          sourcePath: this.heldKey(slot),
-          text: this.currentRaw.slice(expanded.start, expanded.end),
+          sourcePath: isContextSurface
+            ? (this.currentSourceMeta?.path ?? this.heldKey(slot))
+            : this.heldKey(slot),
+          text: activeRaw.slice(expanded.start, expanded.end),
           start: expanded.start,
           end: expanded.end,
         };
@@ -6821,16 +6846,23 @@ export class IrReviewView extends ItemView {
       spans.length > 1
         ? joinSelectionTexts(spans.map((s) => s.text), this.spanSeparator())
         : undefined;
-    const sourcePath =
-      slot.file?.path ?? this.resolveProvenanceSourcePath(slot);
+    const sourcePath = isContextSurface
+      ? (this.currentSourceMeta?.path ||
+          slot.file?.path ||
+          this.resolveProvenanceSourcePath(slot))
+      : (slot.file?.path ?? this.resolveProvenanceSourcePath(slot));
     if (!sourcePath) {
       new Notice(
         "Incremental Reading: could not resolve a vault path for this extract.",
       );
       return;
     }
-    if (!(await this.flushEdits())) return;
-    const bodyBeforeExtract = this.currentRaw;
+    if (!isContextSurface && !(await this.flushEdits())) return;
+    const bodyBeforeExtract = isContextSurface ? activeRaw : this.currentRaw;
+    const parentId = isContextSurface
+      ? (this.currentSourceMeta?.parentId ?? slot.id)
+      : slot.id;
+    const parentSlotEl = this.elementsById.get(parentId) ?? slot.element;
     let created: IrElement | undefined;
     try {
       const now = Date.now();
@@ -6839,7 +6871,7 @@ export class IrReviewView extends ItemView {
         textOverride ?? bodyBeforeExtract.slice(sel.start, sel.end);
       const { childSchedule, childPriority, parentAFactorAfter } =
         this.prepareExtractScheduleAndPriority(
-          slot,
+          { ...slot, id: parentId, element: parentSlotEl },
           extractText.length,
           now,
           opts?.priorityOverride,
@@ -6851,7 +6883,7 @@ export class IrReviewView extends ItemView {
         selEnd: sel.end,
         textOverride,
         spans: spans.map((sp) => ({ start: sp.start, end: sp.end })),
-        parentId: slot.id,
+        parentId,
         priority: childPriority,
         elementId,
         eventId: newEventId(),
@@ -6999,13 +7031,53 @@ export class IrReviewView extends ItemView {
   private async handleClozeNow() {
     const slot = this.current;
     if (!slot || !this.canMakeClozeChild()) return;
-    const sel = this.resolveSelection();
-    if (!sel.ok) {
-      if (sel.renderedText?.trim()) {
-        await this.switchToEditForExactSelection(sel.renderedText);
-        return;
+    const rawRes = this.resolveSelection();
+    const isContextSurface = rawRes.surface === "context";
+    const targetRaw = isContextSurface
+      ? (this.currentSourceMeta?.raw ?? "")
+      : this.currentRaw;
+
+    let resolved: {
+      text: string;
+      start: number;
+      end: number;
+      surface?: SelectionSurface;
+    } | null = rawRes.ok
+      ? {
+          text: rawRes.text,
+          start: rawRes.start,
+          end: rawRes.end,
+          surface: rawRes.surface,
+        }
+      : null;
+
+    // Cloze from reading view must never flip the card into raw editor mode
+    // (#153): apply the same formatting-tolerant fallback as Extract.
+    const renderedText = rawRes.ok ? "" : (rawRes.renderedText ?? "");
+    if (!resolved && renderedText.trim() && targetRaw) {
+      const f = fuzzyLocateInBody(targetRaw, renderedText);
+      if (f) {
+        const snapped = expandSelectionAroundLinks(targetRaw, f.start, f.end);
+        resolved = {
+          text: targetRaw.slice(snapped.start, snapped.end),
+          start: snapped.start,
+          end: snapped.end,
+          surface: rawRes.surface,
+        };
       }
-      new Notice(`Incremental Reading: ${sel.reason}`);
+    }
+    if (!resolved) {
+      if (renderedText.trim()) {
+        console.warn(
+          "Incremental Reading: unmapped review cloze selection:",
+          JSON.stringify(renderedText.slice(0, 200)),
+        );
+      }
+      new Notice(
+        renderedText.trim()
+          ? "Incremental Reading: could not map that selection to the source text. Select a little more or less and try again."
+          : `Incremental Reading: ${rawRes.ok ? "Nothing selected." : rawRes.reason}`,
+      );
       return;
     }
     const dock = this.contentEl.querySelector(".ir-review-dock");
@@ -7015,7 +7087,7 @@ export class IrReviewView extends ItemView {
     }
     const hintR = await promptClozeHintInline(dock);
     if (!hintR.ok) return;
-    await this.commitCloze(slot, sel, hintR.hint);
+    await this.commitCloze(slot, resolved, hintR.hint);
   }
 
   /** Vault file for the card under review, when the slot is file-backed. */
@@ -7198,35 +7270,42 @@ export class IrReviewView extends ItemView {
 
   private async commitCloze(
     slot: ReviewSlot,
-    sel: { text: string; start: number; end: number },
+    sel: { text: string; start: number; end: number; surface?: SelectionSurface },
     hint: string,
   ): Promise<void> {
-    // On a cloze item, growing the same note with the next cN group is what
-    // the user expects (Anki-style multi-cloze): the edit appears on the
-    // element being reviewed, and existing groups stay distinct cards.
-    if (slot.element.type === "item" && slot.file) {
+    const fromContext = sel.surface === "context" && Boolean(this.currentSourceMeta?.raw);
+    if (!fromContext && slot.element.type === "item" && slot.file) {
       await this.addClozeToCurrentItem(slot, slot.file, sel, hint);
       return;
     }
-    const placement = slot.file ?? this.resolvePlacementFile(slot);
+    let placement = slot.file ?? this.resolvePlacementFile(slot);
+    if (fromContext && this.currentSourceMeta?.path) {
+      const ctxAf = this.app.vault.getAbstractFileByPath(this.currentSourceMeta.path);
+      if (ctxAf instanceof TFile) placement = ctxAf;
+    }
     if (!placement) {
       new Notice(
         "Incremental Reading: could not find a vault-backed topic to place this cloze item.",
       );
       return;
     }
-    if (!(await this.flushEdits())) return;
+    if (!fromContext && !(await this.flushEdits())) return;
     const conceptRegistry = await this.ledger.readConcepts();
     const parentElement =
-      slot.element.type === "topic" || slot.element.type === "extract"
-        ? slot.element
-        : slot.element.parentId
-          ? this.elementsById.get(slot.element.parentId)
-          : undefined;
+      fromContext && this.currentSourceMeta?.parentId
+        ? this.elementsById.get(this.currentSourceMeta.parentId) ?? slot.element
+        : slot.element.type === "topic" || slot.element.type === "extract"
+          ? slot.element
+          : slot.element.parentId
+            ? this.elementsById.get(slot.element.parentId)
+            : undefined;
+    const sourceBody = fromContext
+      ? (this.currentSourceMeta?.raw ?? this.currentRaw)
+      : this.currentRaw;
     const result = await createClozeFromText(
       this.app,
       placement,
-      this.currentRaw,
+      sourceBody,
       sel.start,
       sel.end,
       { ...this.settings, conceptRegistry, parentElement },

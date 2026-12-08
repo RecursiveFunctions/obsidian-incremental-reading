@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Creating a cloze (`Alt+Z`) from Reading mode or a Review card now creates the cloze directly in place instead of switching you into the raw editor and dropping your selection.
+- Extracting or clozing in Reading mode and Review now maps mid-line selections like `text: ...`, literal or escaped `[[wikilinks]]`, wrapped blockquotes, smart quotes and dashes, Source Context pane selections, and virtualized long notes reliably.
+- Undoing a source note deletion keeps an already-promoted extract's standalone note link intact, and renaming a PDF immediately updates its extract highlights to the new filename.
+
 ## [0.18.2] - 2026-12-08
 
 ### Added

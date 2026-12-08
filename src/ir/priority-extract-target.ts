@@ -1,6 +1,17 @@
 export type CapturedReviewSelection =
-  | { readonly ok: true; readonly text: string; readonly start: number; readonly end: number }
-  | { readonly ok: false; readonly reason: string; readonly renderedText?: string };
+  | {
+      readonly ok: true;
+      readonly text: string;
+      readonly start: number;
+      readonly end: number;
+      readonly surface?: "main" | "context";
+    }
+  | {
+      readonly ok: false;
+      readonly reason: string;
+      readonly renderedText?: string;
+      readonly surface?: "main" | "context";
+    };
 
 export interface PriorityPreviewSummary {
   readonly priority: number;

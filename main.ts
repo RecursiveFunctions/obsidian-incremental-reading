@@ -3058,7 +3058,7 @@ export default class IncrementalReadingPlugin extends Plugin {
   }
 
   private markdownViewHasSelection(mv: MarkdownView): boolean {
-    if (mv.editor.getSelection().trim()) return true;
+    if (mv.getMode() === "source" && mv.editor.getSelection().trim()) return true;
     if (mv.file) {
       if (this.multiSelect.pending.body(mv.file.path).length > 0) return true;
       if (this.multiSelect.pending.sourcePath() === mv.file.path) return true;
@@ -3081,12 +3081,36 @@ export default class IncrementalReadingPlugin extends Plugin {
   }
 
   private previewSelectionRange(mv: MarkdownView): Range | null {
+    if (mv.getMode() !== "preview") return null;
     const root = this.previewRoot(mv);
     if (!root) return null;
-    const sel = window.getSelection();
+    const doc = mv.contentEl.ownerDocument ?? document;
+    const sel = doc.getSelection();
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
-    if (!sel.anchorNode || !root.contains(sel.anchorNode)) return null;
-    return sel.getRangeAt(0);
+    const rawRange = sel.getRangeAt(0);
+    if (root.contains(rawRange.startContainer) && root.contains(rawRange.endContainer)) {
+      return rawRange;
+    }
+    if (!mv.contentEl.contains(rawRange.commonAncestorContainer) || !root.firstChild) {
+      return null;
+    }
+    const bounds = doc.createRange();
+    bounds.selectNodeContents(root);
+    if (
+      rawRange.compareBoundaryPoints(Range.END_TO_START, bounds) >= 0 ||
+      rawRange.compareBoundaryPoints(Range.START_TO_END, bounds) <= 0
+    ) {
+      return null;
+    }
+    const clamped = rawRange.cloneRange();
+    if (clamped.compareBoundaryPoints(Range.START_TO_START, bounds) < 0) {
+      clamped.setStart(bounds.startContainer, bounds.startOffset);
+    }
+    if (clamped.compareBoundaryPoints(Range.END_TO_END, bounds) > 0) {
+      clamped.setEnd(bounds.endContainer, bounds.endOffset);
+    }
+    if (clamped.collapsed || !clamped.toString().trim()) return null;
+    return clamped;
   }
 
   private clozeHintHost(): HTMLElement {
@@ -3370,7 +3394,7 @@ export default class IncrementalReadingPlugin extends Plugin {
       new Notice(formatHeldSelectionConflictNotice(conflict));
       return;
     }
-    if (mv.editor.getSelection().trim()) {
+    if (mv.getMode() === "source" && mv.editor.getSelection().trim()) {
       await this.extractSelection(mv.editor, file, opts);
       return;
     }
@@ -3382,7 +3406,10 @@ export default class IncrementalReadingPlugin extends Plugin {
     const root = this.previewRoot(mv);
     let live: BodyHeldSelection | null = null;
     if (range && root) {
-      const body = stripFrontmatter(await this.app.vault.cachedRead(file));
+      const fullRaw =
+        (typeof mv.getViewData === "function" ? mv.getViewData() : "") ||
+        (await this.app.vault.cachedRead(file));
+      const body = stripFrontmatter(fullRaw);
       const mapped =
         mapRenderedSelectionToRaw(body, root, range, { includeHeadingPrefix: true }) ??
         (() => {
@@ -3549,7 +3576,7 @@ export default class IncrementalReadingPlugin extends Plugin {
   ): Promise<void> {
     const file = mv.file;
     if (!file) return;
-    if (mv.editor.getSelection().trim()) {
+    if (mv.getMode() === "source" && mv.editor.getSelection().trim()) {
       await this.clozeSelection(mv.editor, file);
       return;
     }
@@ -3559,40 +3586,92 @@ export default class IncrementalReadingPlugin extends Plugin {
       new Notice("Incremental Reading: nothing selected.");
       return;
     }
-    const body = stripFrontmatter(await this.app.vault.cachedRead(file));
-    const mapped = mapRenderedSelectionToRaw(body, root, range);
+    const fullRaw =
+      (typeof mv.getViewData === "function" ? mv.getViewData() : "") ||
+      (await this.app.vault.cachedRead(file));
+    const body = stripFrontmatter(fullRaw);
+    const renderedSlice = range.toString();
+    const mapped =
+      mapRenderedSelectionToRaw(body, root, range) ??
+      (() => {
+        const hit = fuzzyLocateInBody(body, renderedSlice);
+        if (!hit) return null;
+        const snapped = expandSelectionAroundLinks(body, hit.start, hit.end);
+        return snapped.start === hit.start && snapped.end === hit.end
+          ? hit
+          : {
+              start: snapped.start,
+              end: snapped.end,
+              text: body.slice(snapped.start, snapped.end),
+            };
+      })();
+    // Never flip a Reading-mode view into raw Editor mode on Alt+Z (#153).
     if (!mapped) {
-      await this.switchMarkdownToSource(mv, range.toString());
-      return;
-    }
-    if (getIrType(this.app, file) === "item") {
-      await this.switchMarkdownToSource(mv, mapped.text);
+      if (renderedSlice.trim()) {
+        console.warn(
+          "Incremental Reading: unmapped reading-mode cloze selection:",
+          JSON.stringify(renderedSlice.slice(0, 200)),
+        );
+      }
+      new Notice(
+        "Incremental Reading: could not map that selection to the note text. Select a little more or less and try again.",
+      );
       return;
     }
     if (!(await this.ensureIrSource(file))) return;
+    if (this.effectiveIrType(file) === "item") {
+      const snapped = expandSelectionAroundLinks(body, mapped.start, mapped.end);
+      const answer = body.slice(snapped.start, snapped.end).trim();
+      if (!answer) {
+        new Notice("Incremental Reading: nothing selected.");
+        return;
+      }
+      const hintR = await promptClozeHintInline(mv.contentEl);
+      if (!hintR.ok) return;
+      const n = nextClozeNumber(fullRaw);
+      const updatedBody =
+        body.slice(0, snapped.start) +
+        wrapCloze(answer, n, hintR.hint) +
+        body.slice(snapped.end);
+      await saveBody(this.app, file, updatedBody);
+      mv.contentEl.ownerDocument?.getSelection()?.removeAllRanges();
+      new Notice(`Added cloze c${n} to "${file.basename}".`);
+      return;
+    }
     const hintR = await promptClozeHintInline(mv.contentEl);
     if (!hintR.ok) return;
-    const conceptRegistry = this.ledger ? await this.ledger.readConcepts() : undefined;
+    const [conceptRegistry, parentId, state] = this.ledger
+      ? await Promise.all([
+          this.ledger.readConcepts(),
+          this.resolveElementIdForFile(file),
+          this.ledger.load(),
+        ])
+      : [undefined, null, null];
+    const parentElement = parentId && state ? state.elements.get(parentId) : undefined;
     const result = await createClozeFromText(
       this.app,
       file,
       body,
       mapped.start,
       mapped.end,
-      { ...this.settings, conceptRegistry },
+      { ...this.settings, conceptRegistry, parentElement },
       hintR.hint,
     );
-    await this.openResult(result, "Cloze item created:");
-    if (result.file) {
-      const snapped = expandSelectionAroundLinks(body, mapped.start, mapped.end);
-      await this.attachClozeSourceAnchor(
-        result.file,
-        file.path,
-        body,
-        snapped.start,
-        snapped.end,
-      );
+    if (!result.file) {
+      new Notice(`Incremental Reading: ${result.error}`);
+      return;
     }
+    await this.recordElement(result.file);
+    const snapped = expandSelectionAroundLinks(body, mapped.start, mapped.end);
+    await this.attachClozeSourceAnchor(
+      result.file,
+      file.path,
+      body,
+      snapped.start,
+      snapped.end,
+    );
+    mv.contentEl.ownerDocument?.getSelection()?.removeAllRanges();
+    new Notice(`Cloze item created: "${result.file.basename}".`);
   }
 
   private async extractSelection(

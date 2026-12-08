@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { locateTextInBody, SWITCH_TO_EDIT_COPY, mapRenderedCaretToRaw, alignRenderedOffsetToRaw, alignRawOffsetToRendered, previewScrollNeedle, uniqueIndex, expandSelectionAroundLinks, expandSelectionAroundHeadingPrefix, mapRenderedSelectionToRaw } from "../src/ir/selection-map";
 
 test("locateTextInBody: finds multi-line text when needle has newlines", () => {
@@ -471,4 +472,131 @@ test("mapRenderedSelectionToRaw: formatted numbered list spans map too", () => {
   } finally {
     (globalThis as Record<string, unknown>).Node = prevNode;
   }
+});
+
+test("#154: dragging mid-line 'text: ipsum lorem' into trailing .mod-footer or <br> maps 'ipsum lorem' instead of returning null", () => {
+  const prevNode = (globalThis as Record<string, unknown>).Node;
+  (globalThis as Record<string, unknown>).Node = { TEXT_NODE: 3, ELEMENT_NODE: 1 };
+  try {
+    const text = (s: string): any => ({ nodeType: 3, childNodes: [], textContent: s, length: s.length });
+    const el = (tag: string, kids: any[], classes: string[] = []): any => ({
+      nodeType: 1, tagName: tag, classList: { contains: (c: string) => classes.includes(c) }, childNodes: kids,
+    });
+    const raw = "text: ipsum lorem";
+    const tNode = text("text: ipsum lorem");
+    const modFooter = el("DIV", [], ["mod-footer"]);
+    const root = el(
+      "DIV",
+      [el("DIV", [el("P", [tNode])], ["el-p"]), modFooter],
+      ["markdown-preview-view"],
+    );
+    // Selection starts after `text: ` (offset 6) and ends at `(modFooter, 0)`.
+    const got = mapRenderedSelectionToRaw(raw, root, {
+      startContainer: tNode,
+      startOffset: 6,
+      endContainer: modFooter,
+      endOffset: 0,
+    } as unknown as Range);
+    assert.ok(got);
+    assert.equal(got!.text, "ipsum lorem");
+    assert.equal(got!.start, 6);
+    assert.equal(got!.end, 17);
+  } finally {
+    (globalThis as Record<string, unknown>).Node = prevNode;
+  }
+});
+
+test("#154: literal or backslash-escaped [[wikilinks]], blockquotes, smart typography, and virtualized context map cleanly", () => {
+  const prevNode = (globalThis as Record<string, unknown>).Node;
+  (globalThis as Record<string, unknown>).Node = { TEXT_NODE: 3, ELEMENT_NODE: 1 };
+  try {
+    const text = (s: string): any => ({ nodeType: 3, childNodes: [], textContent: s, length: s.length });
+    const el = (tag: string, kids: any[], classes: string[] = []): any => ({
+      nodeType: 1, tagName: tag, classList: { contains: (c: string) => classes.includes(c) }, childNodes: kids,
+    });
+
+    // 1. Literal [[...]] in rendered text alongside emphasis in raw (#154 console trace).
+    const sel1 =
+      "Mobility answers what equipment a unit is deploying ([[Unit Deployment List (UDL) in Meridian Mobility]]), how unit items are logically coupled together";
+    const raw1 = `**Summary:** *Mobility* answers what equipment a unit is deploying ([[Unit Deployment List (UDL) in Meridian Mobility]]), how unit items are logically coupled together, and more.`;
+    const t1 = text("Summary: "), t2 = text(`${sel1}, and more.`);
+    const root1 = el("DIV", [el("P", [el("STRONG", [t1]), t2])]);
+    const got1 = mapRenderedSelectionToRaw(raw1, root1, {
+      startContainer: t2,
+      startOffset: 0,
+      endContainer: t2,
+      endOffset: sel1.length,
+    } as unknown as Range);
+    assert.ok(got1);
+    assert.match(got1!.text, /^\*Mobility\* answers/);
+
+    // 2. Backslash-escaped \[\[...\]\] in raw.
+    const raw2 = `Summary: Mobility answers what equipment a unit is deploying (\\[\\[Unit Deployment List (UDL) in Meridian Mobility\\]\\]), how unit items are logically coupled together.`;
+    const t2b = text(`${sel1}.`);
+    const root2 = el("DIV", [el("P", [text("Summary: "), t2b])]);
+    const got2 = mapRenderedSelectionToRaw(raw2, root2, {
+      startContainer: t2b,
+      startOffset: 0,
+      endContainer: t2b,
+      endOffset: sel1.length,
+    } as unknown as Range);
+    assert.ok(got2);
+    assert.equal(got2!.start, raw2.indexOf("Mobility"));
+
+    // 3. Virtualized Reading mode: plain 'ipsum lorem' in unmounted section vs 'text: *ipsum* lorem' in mounted section.
+    const raw3 = "# Intro\n\nEarlier ipsum lorem in prose.\n\n# Details\n\ntext: *ipsum* lorem";
+    const p1 = text("text: "), p2 = text("ipsum"), p3 = text(" lorem");
+    const root3 = el(
+      "DIV",
+      [
+        el("DIV", [el("H1", [text("Details")])], ["el-h1"]),
+        el("DIV", [el("P", [p1, el("EM", [p2]), p3])], ["el-p"]),
+      ],
+      ["markdown-preview-view"],
+    );
+    const got3 = mapRenderedSelectionToRaw(raw3, root3, {
+      startContainer: p2,
+      startOffset: 0,
+      endContainer: p3,
+      endOffset: p3.length,
+    } as unknown as Range);
+    assert.ok(got3);
+    assert.equal(got3!.text, "*ipsum* lorem");
+    assert.equal(got3!.start, raw3.indexOf("*ipsum* lorem"));
+
+    // 4. Multi-line blockquote + smart typography.
+    const raw4 = '> **Note:** "don\'t" split -- across\n> a wrapped blockquote line...';
+    const bqText = text("“don’t” split – across a wrapped blockquote line…");
+    const root4 = el("DIV", [el("BLOCKQUOTE", [el("P", [el("STRONG", [text("Note: ")]), bqText])])]);
+    const got4 = mapRenderedSelectionToRaw(raw4, root4, {
+      startContainer: bqText,
+      startOffset: 0,
+      endContainer: bqText,
+      endOffset: bqText.length,
+    } as unknown as Range);
+    assert.ok(got4);
+    assert.match(got4!.text, /^"don't" split/);
+  } finally {
+    (globalThis as Record<string, unknown>).Node = prevNode;
+  }
+});
+
+test("#153: Reading-view and Review-view cloze handlers never flip into raw Edit mode", () => {
+  const reviewSrc = readFileSync("src/review-view.ts", "utf8");
+  const mainSrc = readFileSync("main.ts", "utf8");
+
+  const handleClozeSlice = reviewSrc.slice(
+    reviewSrc.indexOf("private async handleClozeNow()"),
+    reviewSrc.indexOf("getCurrentReviewFile()"),
+  );
+  assert.ok(handleClozeSlice.length > 100);
+  assert.doesNotMatch(handleClozeSlice, /switchToEditForExactSelection/);
+
+  const clozeMdSlice = mainSrc.slice(
+    mainSrc.indexOf("private async clozeFromMarkdownView("),
+    mainSrc.indexOf("private async extractSelection("),
+  );
+  assert.ok(clozeMdSlice.length > 100);
+  assert.doesNotMatch(clozeMdSlice, /switchMarkdownToSource/);
+  assert.doesNotMatch(clozeMdSlice, /this\.openResult\(/);
 });
