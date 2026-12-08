@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.2] - 2026-12-08
+
 ### Added
 
 - A filter box at the top of the IR settings page: type to narrow the options by name and description, and sections with no matches fold away.

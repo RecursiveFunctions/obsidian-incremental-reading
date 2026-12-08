@@ -18,6 +18,11 @@ export interface WhatsNewEntry {
 /** Newest first. Add an entry when cutting a version with user-visible changes. */
 export const WHATS_NEW: ReadonlyArray<WhatsNewEntry> = [
   {
+    version: "0.18.2",
+    headline:
+      "Settings search filter, What's new history in Help, visible error alerts, and accurate Obsidian version detection in bug reports.",
+  },
+  {
     version: "0.18.1",
     headline:
       "Selection bundles, SuperMemo 20 interval alerts across all five schedulers, and per-device sync so multiple devices stop clobbering each other.",
