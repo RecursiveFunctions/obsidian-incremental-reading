@@ -7670,7 +7670,8 @@ export default class IncrementalReadingPlugin extends Plugin {
         });
         lamport += 1;
       }
-      await this.ledger.reconcile();
+      const reconciled = await this.ledger.reconcile();
+      await this.refreshExtractDecorations(reconciled);
     } catch (e) {
       console.error("Incremental Reading: rename handling failed", e);
     }
