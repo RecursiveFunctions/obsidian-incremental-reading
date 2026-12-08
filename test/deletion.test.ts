@@ -395,3 +395,107 @@ test("liveParentForDelete ignores a stale caller parent", () => {
   assert.equal(liveParentForDelete(live, "C" as any, undefined), null);
   assert.equal(liveParentForDelete(elements, "C" as any, "P" as any), "P");
 });
+
+// --- F2 regression: source deletion must not re-promote an already-promoted extract ---
+
+const PRE_PROMOTED_NOTE = "Promoted/Existing note.md"; // known literal, not recomputed
+const N2_GUESS = "Promoted/el_ex1.md";
+
+test("source-deletion auto-promote skips an extract that already has a standalone note", async (t) => {
+  const m = await load();
+  if (!m) return t.skip("src/ir/deletion.ts not implemented yet");
+
+  const els = world();
+  els.find((e) => e.id === ("el_ex1" as ElementId))!.notePath = PRE_PROMOTED_NOTE;
+  const events = m.planSourceDeletion(
+    els,
+    SRC_PATH,
+    "Source",
+    NOW,
+    100,
+    "dev_test" as DeviceId,
+    (i: number) => `ev_pre_${i}` as EventId,
+    () => N2_GUESS,
+    { autoPromoteRootless: true },
+  ) as IrEvent[];
+  assert.equal(events.filter((e) => e.kind === "promoted" && e.target === "el_ex1").length, 0);
+});
+
+test("source deletion then undo preserves an already-promoted extract's original notePath", async (t) => {
+  const m = await load();
+  if (!m) return t.skip("src/ir/deletion.ts not implemented yet");
+
+  const before = world();
+  before.find((e) => e.id === ("el_ex1" as ElementId))!.notePath = PRE_PROMOTED_NOTE;
+  const deletion = m.planSourceDeletion(
+    before,
+    SRC_PATH,
+    "Source",
+    NOW,
+    100,
+    "dev_test" as DeviceId,
+    (i: number) => `ev_del_${i}` as EventId,
+    () => N2_GUESS,
+    { autoPromoteRootless: true },
+  ) as IrEvent[];
+  const undo = m.planUndoSourceDeletion(
+    before,
+    deletion,
+    NOW + 1,
+    200,
+    "dev_test" as DeviceId,
+    (i: number) => `ev_undo_${i}` as EventId,
+  ) as IrEvent[];
+  const st = fold([...seedEvents(before), ...deletion, ...undo]);
+  const ex1 = st.elements.get("el_ex1" as ElementId)!;
+  assert.equal(ex1.notePath, PRE_PROMOTED_NOTE);
+});
+
+test("source deletion then undo keeps the original note's anchor + no spurious promoted/demoted for it", async (t) => {
+  const m = await load();
+  if (!m) return t.skip("src/ir/deletion.ts not implemented yet");
+
+  const before = world();
+  before.find((e) => e.id === ("el_ex1" as ElementId))!.notePath = PRE_PROMOTED_NOTE;
+  const deletion = m.planSourceDeletion(
+    before, SRC_PATH, "Source", NOW, 100, "dev_test" as DeviceId,
+    (i: number) => `ev_del_${i}` as EventId, () => N2_GUESS, { autoPromoteRootless: true },
+  ) as IrEvent[];
+  const undo = m.planUndoSourceDeletion(
+    before, deletion, NOW + 1, 200, "dev_test" as DeviceId, (i: number) => `ev_undo_${i}` as EventId,
+  ) as IrEvent[];
+  assert.equal(deletion.filter((e) => e.kind === "promoted" && e.target === "el_ex1").length, 0);
+  assert.equal(undo.filter((e) => e.kind === "demoted" && e.target === "el_ex1").length, 0);
+  const st = fold([...seedEvents(before), ...deletion, ...undo]);
+  const ex1 = st.elements.get("el_ex1" as ElementId)!;
+  assert.equal(ex1.anchorState, "ok");
+  assert.equal(ex1.anchor?.sourcePath, SRC_PATH);
+  assert.equal(ex1.text, before.find((e) => e.id === ("el_ex1" as ElementId))!.text);
+});
+
+test("mixed promotion: already-promoted keeps original note; ordinary rootless still promotes + reverses", async (t) => {
+  const m = await load();
+  if (!m) return t.skip("src/ir/deletion.ts not implemented yet");
+
+  const before = world();
+  before.find((e) => e.id === ("el_ex1" as ElementId))!.notePath = PRE_PROMOTED_NOTE;
+  before.push(
+    newElement({
+      id: "el_extra" as ElementId, type: "extract", priority: 50, parentId: null,
+      anchor: anchored(SRC_PATH), now: 0,
+    }),
+  );
+  const deletion = m.planSourceDeletion(
+    before, SRC_PATH, "Source", NOW, 100, "dev_test" as DeviceId,
+    (i: number) => `ev_del_${i}` as EventId, (el: IrElement) => `Promoted/${el.id}.md`, { autoPromoteRootless: true },
+  ) as IrEvent[];
+  const undo = m.planUndoSourceDeletion(
+    before, deletion, NOW + 1, 200, "dev_test" as DeviceId, (i: number) => `ev_undo_${i}` as EventId,
+  ) as IrEvent[];
+  const st = fold([...seedEvents(before), ...deletion, ...undo]);
+  assert.equal(st.elements.get("el_ex1" as ElementId)!.notePath, PRE_PROMOTED_NOTE);
+  assert.equal(st.elements.get("el_extra" as ElementId)!.notePath, undefined);
+  // extra was promoted then reversed
+  assert.ok(deletion.some((e) => e.kind === "promoted" && e.target === "el_extra"));
+  assert.ok(undo.some((e) => e.kind === "demoted" && e.target === "el_extra"));
+});
