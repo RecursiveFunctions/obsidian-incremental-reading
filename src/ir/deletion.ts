@@ -79,7 +79,7 @@ export function planSourceDeletion(
   );
 
   const promoteTargets = opts.autoPromoteRootless
-    ? anchoredToSource.filter((e) => isGenuinelyRootless(e))
+    ? anchoredToSource.filter((e) => isGenuinelyRootless(e) && !e.notePath)
     : [];
 
   const out: IrEvent[] = [];
