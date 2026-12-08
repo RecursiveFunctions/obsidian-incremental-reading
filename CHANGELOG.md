@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.3] - 2026-12-08
+
 ### Fixed
 
 - Creating a cloze (`Alt+Z`) from Reading mode or a Review card now creates the cloze directly in place instead of switching you into the raw editor and dropping your selection.

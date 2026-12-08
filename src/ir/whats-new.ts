@@ -18,6 +18,11 @@ export interface WhatsNewEntry {
 /** Newest first. Add an entry when cutting a version with user-visible changes. */
 export const WHATS_NEW: ReadonlyArray<WhatsNewEntry> = [
   {
+    version: "0.18.3",
+    headline:
+      "Fixed Alt+Z cloze and Alt+X extraction in Reading mode and Review, plus PDF rename highlight sync and promoted-note undo preservation.",
+  },
+  {
     version: "0.18.2",
     headline:
       "Settings search filter, What's new history in Help, visible error alerts, and accurate Obsidian version detection in bug reports.",
