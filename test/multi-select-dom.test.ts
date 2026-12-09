@@ -119,3 +119,18 @@ test("clear drops every hold and the paint together", () => {
   ms.clear();
   assert.equal(lastPaint().length, 0);
 });
+test("controller notifies the held-region painter on hold, undo, clear, and dispose", () => {
+  const seen: number[] = [];
+  const ms = new MultiSelectController(undefined, (items) => {
+    seen.push(items.filter((i) => i.kind === "region").length);
+  });
+  assert.equal(ms.holdWithTarget(regionSel(), TARGET).ok, true);
+  assert.equal(ms.holdWithTarget(bodySel("abc", 0, 3), TARGET, fakeRange()).ok, true);
+  assert.equal(ms.undo(), true);
+  ms.clear();
+  assert.deepEqual(seen, [1, 1, 1, 0]);
+  seen.length = 0;
+  assert.equal(ms.holdWithTarget(regionSel(), TARGET).ok, true);
+  ms.dispose();
+  assert.deepEqual(seen, [1, 0]);
+});

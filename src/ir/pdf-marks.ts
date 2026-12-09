@@ -3,13 +3,15 @@
  * `pdf-decorations.ts` consumes this; tests do not need a pdf.js runtime.
  */
 
-import type { IrElement, PdfSegment } from "./model";
+import type { IrElement, NormalizedRect, PdfSegment } from "./model";
 import { pdfSelectionIsRange } from "./pdf-fragment";
 
 export interface PdfExtractMark {
   elementId: string;
   page: number;
   selection: [number, number, number, number];
+  /** Present on region marks: normalized to the page content box. */
+  rect?: NormalizedRect;
 }
 
 export interface PdfSpanLike {
@@ -108,7 +110,8 @@ export function mergeContiguousPdfSegments(
  * extracts keep their anchors so the source can still show what was pulled
  * out — the markdown decoration cache has applied the same rule since
  * `extract-decorations.ts` gained it, so the PDF painter now agrees.
- * Page-only placeholders (`0,0,0,0`) are not paint targets. A `detached`
+ * Page-only placeholders (`0,0,0,0`) are not *text* paint targets, but when
+ * they carry a `rect` they are region paint targets. A `detached`
  * anchor paints nothing either: its source was deleted, and pdf.js positions
  * marks by text-layer index rather than by a resolved quote, so a stale
  * tuple would repaint on whatever file later occupies that path. The other
@@ -138,6 +141,23 @@ export function pdfMarksBySourcePath(
         elementId: el.id,
         page: span.page,
         selection: span.selection,
+      });
+    }
+    if (pdf.rects && pdf.rects.length > 0) {
+      for (const seg of pdf.rects) {
+        bucket.push({
+          elementId: el.id,
+          page: seg.page,
+          selection: [0, 0, 0, 0],
+          rect: seg.rect,
+        });
+      }
+    } else if (pdf.rect) {
+      bucket.push({
+        elementId: el.id,
+        page: pdf.page,
+        selection: pdf.selection,
+        rect: pdf.rect,
       });
     }
     if (bucket.length > 0) out.set(path, bucket);

@@ -111,6 +111,39 @@ export function selectionSourcePath(sel: HeldSelection): string {
   return sel.kind === "pdf" ? sel.pdfPath : sel.sourcePath;
 }
 
+/** A held PDF page region ready to paint as a held overlay. */
+export interface HeldPdfRegion {
+  sourcePath: string;
+  page: number;
+  rect: NormalizedRect;
+}
+
+/**
+ * PDF page regions in a held set, in capture order. Note-image regions have
+ * no PDF page and are excluded; the PDF painter only understands page rects.
+ */
+export function heldPdfRegions(
+  items: ReadonlyArray<HeldSelection>,
+): HeldPdfRegion[] {
+  return items.flatMap((sel) => {
+    if (sel.kind !== "region" || !sel.rect || sel.page === undefined) return [];
+    const { x, y, w, h } = sel.rect;
+    if (
+      !Number.isInteger(sel.page) ||
+      sel.page < 1 ||
+      !Number.isFinite(x) ||
+      !Number.isFinite(y) ||
+      !Number.isFinite(w) ||
+      !Number.isFinite(h) ||
+      w <= 0 ||
+      h <= 0
+    ) {
+      return [];
+    }
+    return [{ sourcePath: sel.sourcePath, page: sel.page, rect: sel.rect }];
+  });
+}
+
 /** Text carried by a text selection; empty for image/region items. */
 export function selectionText(sel: HeldSelection): string {
   return sel.kind === "pdf" || sel.kind === "body" ? sel.text : "";

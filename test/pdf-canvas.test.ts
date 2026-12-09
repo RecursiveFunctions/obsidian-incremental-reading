@@ -25,7 +25,7 @@ const ids = (n: string) => ({
   now: 1,
 });
 
-test("multi-segment PDF extract paints one mark per segment; rect-only paints none", () => {
+test("multi-segment PDF extract paints one mark per segment; rect-only paints its region", () => {
   const multi = buildPdfExtractEvent({
     ...ids("m"),
     sourcePath: "a.pdf",
@@ -49,8 +49,9 @@ test("multi-segment PDF extract paints one mark per segment; rect-only paints no
   assert.deepEqual(crop.anchor?.pdf?.rect, { x: 0.1, y: 0.1, w: 0.5, h: 0.2 });
   const marks = pdfMarksBySourcePath([multi, crop]);
   const a = marks.get("a.pdf") ?? [];
-  assert.equal(a.length, 2);
-  assert.deepEqual(a.map((m) => m.page), [2, 4]);
+  assert.equal(a.length, 3);
+  assert.deepEqual(a.map((m) => m.page), [2, 4, 3]);
+  assert.deepEqual(a[2]?.rect, { x: 0.1, y: 0.1, w: 0.5, h: 0.2 });
 });
 
 test("buildExtractEvent textOverride keeps the anchor on the first span", () => {

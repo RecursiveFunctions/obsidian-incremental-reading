@@ -218,6 +218,100 @@ test("pdfMarksBySourcePath skips detached extracts", () => {
   assert.deepEqual(marks, ["el_live"]);
 });
 
+
+test("pdfMarksBySourcePath emits a region mark for rect-only extracts and skips detached regions", () => {
+  const rect = { x: 0.1, y: 0.2, w: 0.5, h: 0.3 };
+  const live = extract({
+    id: "el_region",
+    anchor: {
+      sourcePath: "Papers/x.pdf",
+      quote: { exact: "![[region.png]]", prefix: "", suffix: "" },
+      pdf: { page: 3, selection: [0, 0, 0, 0], rect },
+    },
+  });
+  const detached = extract({
+    id: "el_region_detached",
+    anchorState: "detached",
+    anchor: {
+      sourcePath: "Papers/x.pdf",
+      quote: { exact: "![[region.png]]", prefix: "", suffix: "" },
+      pdf: { page: 3, selection: [0, 0, 0, 0], rect },
+    },
+  });
+  const marks = pdfMarksBySourcePath([live, detached]).get("Papers/x.pdf") ?? [];
+  assert.equal(marks.length, 1);
+  assert.equal(marks[0]?.elementId, "el_region");
+  assert.equal(marks[0]?.page, 3);
+  assert.deepEqual(marks[0]?.rect, rect);
+});
+
+test("pdfMarksBySourcePath emits both a text mark and a region mark when a selector carries both", () => {
+  const rect = { x: 0.25, y: 0.25, w: 0.4, h: 0.2 };
+  const el = extract({
+    id: "el_mixed",
+    anchor: {
+      sourcePath: "Papers/x.pdf",
+      quote: { exact: "hello", prefix: "", suffix: "" },
+      pdf: { page: 2, selection: [1, 0, 1, 5], rect },
+    },
+  });
+  const marks = pdfMarksBySourcePath([el]).get("Papers/x.pdf") ?? [];
+  assert.equal(marks.length, 2);
+  assert.deepEqual(marks.map((m) => m.rect), [undefined, rect]);
+});
+
+test("pdfMarksBySourcePath emits one region mark per rects entry, across pages", () => {
+  const el = extract({
+    id: "el_multi_region",
+    anchor: {
+      sourcePath: "Papers/x.pdf",
+      quote: { exact: "![[a.png]]", prefix: "", suffix: "" },
+      pdf: {
+        page: 2,
+        selection: [0, 0, 0, 0],
+        rect: { x: 0, y: 0, w: 0.2, h: 0.2 },
+        rects: [
+          { page: 2, rect: { x: 0.1, y: 0.1, w: 0.3, h: 0.2 } },
+          { page: 5, rect: { x: 0.4, y: 0.4, w: 0.3, h: 0.2 } },
+        ],
+      },
+    },
+  });
+  const marks = pdfMarksBySourcePath([el]).get("Papers/x.pdf") ?? [];
+  const regions = marks.filter((m) => m.rect);
+  assert.equal(regions.length, 2);
+  assert.deepEqual(regions.map((m) => m.page), [2, 5]);
+  assert.deepEqual(regions.map((m) => m.rect), [
+    { x: 0.1, y: 0.1, w: 0.3, h: 0.2 },
+    { x: 0.4, y: 0.4, w: 0.3, h: 0.2 },
+  ]);
+});
+
+test("pdfMarksBySourcePath emits text marks plus one mark per rects entry for mixed bundles", () => {
+  const el = extract({
+    id: "el_mixed_multi",
+    anchor: {
+      sourcePath: "Papers/x.pdf",
+      quote: { exact: "hello", prefix: "", suffix: "" },
+      pdf: {
+        page: 2,
+        selection: [1, 0, 1, 5],
+        segments: [
+          { page: 2, selection: [1, 0, 1, 5] },
+          { page: 4, selection: [7, 1, 7, 9] },
+        ],
+        rects: [
+          { page: 2, rect: { x: 0.1, y: 0.5, w: 0.4, h: 0.2 } },
+          { page: 4, rect: { x: 0.2, y: 0.2, w: 0.4, h: 0.2 } },
+        ],
+      },
+    },
+  });
+  const marks = pdfMarksBySourcePath([el]).get("Papers/x.pdf") ?? [];
+  assert.equal(marks.filter((m) => !m.rect).length, 2);
+  assert.equal(marks.filter((m) => m.rect).length, 2);
+});
+
 test("pdfTextItemPaint normalizes reversed [beginIndex, endIndex] tuples from out-of-order bullet streams (#119)", () => {
   const marks = [
     {

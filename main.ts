@@ -318,7 +318,10 @@ import {
   startPdfRectSelect,
   startRectSelectOnElement,
 } from "./src/ir/pdf-rect-select";
-import { MultiSelectController } from "./src/ir/multi-select-dom";
+import {
+  MultiSelectController,
+  paintHeldPdfRegionOverlays,
+} from "./src/ir/multi-select-dom";
 import {
   formatHeldSelectionConflictNotice,
   isMultiSelectModifier,
@@ -681,8 +684,9 @@ export default class IncrementalReadingPlugin extends Plugin {
    * SuperMemo-style multi-selection: spans held with Ctrl+select (PDF text
    * layer, reading view, review card) until the next Extract joins them.
    */
-  private multiSelect = new MultiSelectController((n) =>
-    this.onHeldSelectionsChange(n),
+  private multiSelect = new MultiSelectController(
+    (n) => this.onHeldSelectionsChange(n),
+    (items) => paintHeldPdfRegionOverlays(this.app, items),
   );
   /** Cancels an in-progress PDF rectangle-select mode. */
   private pdfRectCancel: (() => void) | null = null;
@@ -746,6 +750,9 @@ export default class IncrementalReadingPlugin extends Plugin {
     });
     this.addSettingTab(new IrSettingTab(this.app, this));
     this.pdfHighlights = new PdfHighlightPainter(this.app);
+    this.pdfHighlights.setHeldRegionProvider(() =>
+      this.multiSelect.pending.list(),
+    );
     this.registerDomEvent(document, "selectionchange", () => {
       const sel = findPdfTextSelection(this.app);
       if (sel) this.lastPdfSelection = sel;
@@ -3229,25 +3236,32 @@ export default class IncrementalReadingPlugin extends Plugin {
         target.kind === "pdf" ||
         (target.kind === "slot" && file.extension === "pdf")
       ) {
-        const first = items[0]!;
         // Every held PDF span contributes its segments, exactly like the plain
         // PDF extract path, so later pages still paint and relocate.
         const pdfSegments = items.flatMap((i) =>
           i.kind === "pdf" ? i.segments : [],
         );
         const pdfFirst = pdfSegments[0];
+        // Every regional capture paints its own outline, whether or not text
+        // spans share the bundle. Keep them all; `rect` below duplicates the
+        // first for older readers in the region-only case.
+        const pdfRegions = items.flatMap((i) =>
+          i.kind === "region" && i.rect
+            ? [{ page: i.page ?? pdfFirst?.page ?? 1, rect: i.rect }]
+            : [],
+        );
         const pdf: PdfSelector = pdfFirst
           ? {
               page: pdfFirst.page,
               selection: pdfFirst.selection,
               ...(pdfSegments.length > 1 ? { segments: pdfSegments } : {}),
+              ...(pdfRegions.length > 0 ? { rects: pdfRegions } : {}),
             }
           : {
-              page: first.kind === "region" ? (first.page ?? 1) : 1,
+              page: pdfRegions[0]?.page ?? 1,
               selection: [0, 0, 0, 0],
-              ...(first.kind === "region" && first.rect
-                ? { rect: first.rect }
-                : {}),
+              ...(pdfRegions[0] ? { rect: pdfRegions[0].rect } : {}),
+              ...(pdfRegions.length > 1 ? { rects: pdfRegions } : {}),
             };
         ok = Boolean(
           await this.commitPdfExtract(file, body, pdf, {

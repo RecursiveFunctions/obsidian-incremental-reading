@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- PDF region extracts now paint a highlight in the source PDF, including mixed and multi-image bundles.
+
 ## [0.18.3] - 2026-12-08
 
 ### Fixed

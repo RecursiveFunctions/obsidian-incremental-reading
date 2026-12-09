@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   PendingSelections,
   formatHeldSelectionConflictNotice,
+  heldPdfRegions,
   heldSelectionKey,
   isMultiSelectModifier,
   mergeWithLive,
@@ -31,6 +32,22 @@ test("PendingSelections accumulates in order and dedupes identical spans", () =>
   assert.equal(selectionText(p.pop()!), "two");
   p.clear();
   assert.equal(p.size, 0);
+});
+
+test("heldPdfRegions returns only PDF page regions with rects, in capture order", () => {
+  const png = new ArrayBuffer(4);
+  const out = heldPdfRegions([
+    pdfSel("text"),
+    { kind: "region", sourcePath: "a.pdf", png, nameHint: "A.png", page: 3, rect: { x: 0.1, y: 0.2, w: 0.3, h: 0.4 } },
+    { kind: "note-image", sourcePath: "n.md", markup: "![[i.png]]", imagePath: "i.png" },
+    { kind: "region", sourcePath: "n.md", png, nameHint: "B.png", rect: { x: 0, y: 0, w: 0.5, h: 0.5 }, anchorImagePath: "i.png" },
+    { kind: "region", sourcePath: "a.pdf", png, nameHint: "C.png", page: 5, rect: { x: 0.2, y: 0.2, w: 0.2, h: 0.2 } },
+    { kind: "region", sourcePath: "a.pdf", png, nameHint: "D.png", page: 1 },
+  ]);
+  assert.deepEqual(out, [
+    { sourcePath: "a.pdf", page: 3, rect: { x: 0.1, y: 0.2, w: 0.3, h: 0.4 } },
+    { sourcePath: "a.pdf", page: 5, rect: { x: 0.2, y: 0.2, w: 0.2, h: 0.2 } },
+  ]);
 });
 
 test("body selections key on path + offsets, and single-source constraint rejects cross-note holds without dropping existing spans (#123)", () => {

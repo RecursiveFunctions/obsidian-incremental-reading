@@ -14,7 +14,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fold } from "../src/ir/log";
 import { resolveAnchor } from "../src/ir/anchor";
-import type { IrElement } from "../src/ir/model";
+import { validateIrEvent, type IrElement } from "../src/ir/model";
 import type { ElementId, EventId, DeviceId } from "../src/ir/ids";
 
 const SPEC = ["..", "src", "ir", "extract.ts"].join("/");
@@ -259,6 +259,35 @@ test("buildPdfExtractEvent: optional schedule attaches", async (t) => {
     schedule: sched,
   }).payload.element as IrElement;
   assert.deepEqual(el.schedule, sched);
+});
+
+test("buildPdfExtractEvent: copies rects and validates them", async (t) => {
+  const m = await load();
+  if (!m) return t.skip("src/ir/extract.ts not implemented yet");
+  const rects = [
+    { page: 2, rect: { x: 0.1, y: 0.1, w: 0.3, h: 0.2 } },
+    { page: 5, rect: { x: 0.4, y: 0.4, w: 0.3, h: 0.2 } },
+  ];
+  const ev = m.buildPdfExtractEvent({
+    sourcePath: "Papers/foo.pdf",
+    text: "one\n\ntwo",
+    pdf: { page: 2, selection: [1, 0, 1, 5], rects },
+    parentId: "el_parent" as ElementId,
+    priority: 50,
+    elementId: "el_rects" as ElementId,
+    eventId: "ev_rects" as EventId,
+    device: "dev_test" as DeviceId,
+    lamport: 9,
+    now: 1_700_000_000_000,
+  });
+  const el = ev.payload.element as IrElement;
+  assert.deepEqual(el.anchor?.pdf?.rects, rects);
+  assert.equal(validateIrEvent(ev), null);
+  const bad = {
+    ...ev,
+    payload: { element: { ...el, anchor: { ...el.anchor, pdf: { ...el.anchor?.pdf, rects: [{ page: 0, rect: rects[0]!.rect }] } } } },
+  };
+  assert.notEqual(validateIrEvent(bad), null);
 });
 
 test("buildTextEditedEvent: deterministic", async (t) => {
