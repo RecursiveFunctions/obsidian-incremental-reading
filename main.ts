@@ -363,9 +363,12 @@ import { buildPdfTopicEvent } from "./src/ir/pdf-topic";
 import {
   buildMediaExtractEvent,
   buildMediaTopicEvent,
+  hasMediaDescriptorKeys,
   isMediaExtension,
   isMediaPath,
-  parseMediaDescriptorFrontmatter,
+  resolveMediaDescriptorPriority,
+  validateMediaDescriptorFrontmatter,
+  type MediaSelector,
 } from "./src/ir/media";
 import { pdfMarksBySourcePath, type PdfExtractMark } from "./src/ir/pdf-marks";
 import { PdfHighlightPainter } from "./src/ir/pdf-decorations";
@@ -5653,6 +5656,22 @@ export default class IncrementalReadingPlugin extends Plugin {
     if (element.anchor.pdf || isPdfPath(element.anchor.sourcePath)) {
       return false;
     }
+    if (element.anchor.media) {
+      // Media anchors resolve by URL + timestamps, never by source text,
+      // so a drift flag on one is always spurious; repair it in place.
+      await this.commitLedgerEvents(
+        "re-anchor",
+        [
+          {
+            kind: "anchor-repaired",
+            target: elementId,
+            payload: { anchor: element.anchor },
+          },
+        ],
+        { refreshStatusBar: false },
+      );
+      return true;
+    }
 
     const sourceFile = this.app.vault.getAbstractFileByPath(
       element.anchor.sourcePath,
@@ -8688,9 +8707,23 @@ export default class IncrementalReadingPlugin extends Plugin {
     const fmCache = this.app.metadataCache.getFileCache(target)?.frontmatter as
       | Record<string, unknown>
       | undefined;
-    const descriptorMedia = parseMediaDescriptorFrontmatter(fmCache);
-    if (descriptorMedia) {
-      await this.markMediaDescriptorNoteAsTopic(target, descriptorMedia, { priority });
+    const descriptor = validateMediaDescriptorFrontmatter(fmCache);
+    if (descriptor.kind === "invalid") {
+      // A malformed descriptor must never fall through to a text topic:
+      // the user declared media intent, so fail loudly and mark nothing.
+      new Notice(
+        `Incremental Reading: ${descriptor.reason} — "${target.basename}" was not marked.`,
+      );
+      return;
+    }
+    if (descriptor.kind === "valid") {
+      await this.markMediaDescriptorNoteAsTopic(target, descriptor.media, {
+        priority: resolveMediaDescriptorPriority(
+          priority,
+          descriptor.priority,
+          this.settings.defaultPriority,
+        ),
+      });
       return;
     }
 
@@ -8741,7 +8774,11 @@ export default class IncrementalReadingPlugin extends Plugin {
       }
     }
     for (const f of this.app.vault.getMarkdownFiles()) {
-      if (getIrType(this.app, f)) skip.add(f.path);
+      // Descriptor notes still reach folder marking even when they also
+      // declare ir-type, so strict validation can warn about the
+      // conflict instead of the candidate filter silently skipping them.
+      const fm = this.app.metadataCache.getFileCache(f)?.frontmatter;
+      if (getIrType(this.app, f) && !hasMediaDescriptorKeys(fm)) skip.add(f.path);
     }
     return skip;
   }
@@ -8784,10 +8821,45 @@ export default class IncrementalReadingPlugin extends Plugin {
             failures.push(`${ref.path}: already IR or ledger unavailable`);
           }
         } else if (abs.extension === "md") {
-          if (await this.markMarkdownNoteAsLedgerTopic(abs, { silent: true, priority, skipReconcile: true })) {
-            marked += 1;
+          const fm = this.app.metadataCache.getFileCache(abs)?.frontmatter as
+            | Record<string, unknown>
+            | undefined;
+          const descriptor = validateMediaDescriptorFrontmatter(fm);
+          if (descriptor.kind === "invalid") {
+            failures.push(`${ref.path}: ${descriptor.reason}`);
+          } else if (descriptor.kind === "valid") {
+            if (
+              await this.markMediaDescriptorNoteAsTopic(abs, descriptor.media, {
+                priority: resolveMediaDescriptorPriority(
+                  priority,
+                  descriptor.priority,
+                  this.settings.defaultPriority,
+                ),
+                silent: true,
+                skipReconcile: true,
+              })
+            ) {
+              marked += 1;
+            } else {
+              failures.push(`${ref.path}: already IR or ledger unavailable`);
+            }
           } else {
-            failures.push(`${ref.path}: already IR`);
+            const fmPriority =
+              typeof fm?.[IR_KEYS.priority] === "number" &&
+              Number.isFinite(fm[IR_KEYS.priority])
+                ? (fm[IR_KEYS.priority] as number)
+                : undefined;
+            if (
+              await this.markMarkdownNoteAsLedgerTopic(abs, {
+                silent: true,
+                priority: priority ?? fmPriority,
+                skipReconcile: true,
+              })
+            ) {
+              marked += 1;
+            } else {
+              failures.push(`${ref.path}: already IR`);
+            }
           }
         } else {
           failures.push(`${ref.path}: unsupported type`);
@@ -10161,13 +10233,15 @@ export default class IncrementalReadingPlugin extends Plugin {
 
   private async markMediaDescriptorNoteAsTopic(
     file: TFile,
-    media: ReturnType<typeof parseMediaDescriptorFrontmatter> & object,
-    opts?: { priority?: number },
+    media: MediaSelector,
+    opts?: { priority?: number; silent?: boolean; skipReconcile?: boolean },
   ): Promise<boolean> {
     if (!this.ledger) return false;
     const existing = await this.resolveElementIdForFile(file);
     if (existing) {
-      new Notice(`"${file.basename}" is already an IR topic.`);
+      if (!opts?.silent) {
+        new Notice(`"${file.basename}" is already an IR topic.`);
+      }
       return false;
     }
     const now = Date.now();
@@ -10194,9 +10268,13 @@ export default class IncrementalReadingPlugin extends Plugin {
       ),
     });
     await this.appendCreatedWithPlacement(ev);
-    await this.ledger.reconcile();
+    if (!opts?.skipReconcile) {
+      await this.ledger.reconcile();
+    }
     void this.refreshStatusBar();
-    new Notice(`Marked "${file.basename}" as an IR media topic.`);
+    if (!opts?.silent) {
+      new Notice(`Marked "${file.basename}" as an IR media topic.`);
+    }
     return true;
   }
 
