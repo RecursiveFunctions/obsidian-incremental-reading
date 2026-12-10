@@ -11,7 +11,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { resolveAnchor, normalizeForMatch } from "../src/ir/anchor";
+import { mediaAnchorRepair, resolveAnchor, normalizeForMatch } from "../src/ir/anchor";
 import type { Anchor } from "../src/ir/model";
 
 function anchor(p: {
@@ -175,4 +175,38 @@ test("self-overlapping exact still resolves with the position fast path", () => 
     resolveAnchor(anchor({ exact: "ana", position: { start: 3, end: 6 } }), "banana"),
     { status: "ok", start: 3, end: 6, repaired: false },
   );
+});
+
+test("mediaAnchorRepair: drifted media anchor repairs unchanged with a fallback position", () => {
+  const media = {
+    mediaPathOrUrl: "https://www.youtube.com/watch?v=ZXsQAXx_ao0",
+    startSec: 4,
+    stopSec: 7,
+    resumeSec: 4,
+  };
+  const a: Anchor = {
+    sourcePath: "Videos/Talk.md",
+    quote: { exact: "0:04–0:07", prefix: "", suffix: "" },
+    media,
+  };
+  assert.deepEqual(mediaAnchorRepair(a, "needs-reanchor"), {
+    ...a,
+    position: { start: 0, end: 0 },
+  });
+  // Existing position is preserved.
+  const positioned = { ...a, position: { start: 2, end: 9 } };
+  assert.deepEqual(mediaAnchorRepair(positioned, "needs-reanchor"), positioned);
+});
+
+test("mediaAnchorRepair: null for ok/detached states and for text anchors", () => {
+  const media: Anchor = {
+    sourcePath: "Videos/Talk.md",
+    quote: { exact: "0:04–0:07", prefix: "", suffix: "" },
+    media: { mediaPathOrUrl: "Media/clip.webm", startSec: 0, resumeSec: 0 },
+  };
+  assert.equal(mediaAnchorRepair(media, "ok"), null);
+  assert.equal(mediaAnchorRepair(media, "detached"), null);
+  assert.equal(mediaAnchorRepair(media, undefined), null);
+  assert.equal(mediaAnchorRepair(anchor({ exact: "alpha" }), "needs-reanchor"), null);
+  assert.equal(mediaAnchorRepair(undefined, "needs-reanchor"), null);
 });

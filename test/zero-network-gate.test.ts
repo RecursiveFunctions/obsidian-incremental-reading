@@ -68,6 +68,19 @@ test("gate allows the pinned report-a-bug issues URL only", () => {
   assert.equal(other.code, 1);
 });
 
+test("gate allows only the pinned youtube embed/watch literals for approved media topics", () => {
+  const embed = runGate(
+    'const u = `https://www.youtube-nocookie.com/embed/${id}?enablejsapi=1`;',
+  );
+  assert.equal(embed.code, 0);
+  const watch = runGate('const u = "https://www.youtube.com/watch?v=" + id;');
+  assert.equal(watch.code, 0);
+  const otherPath = runGate('const u = "https://www.youtube.com/evil";');
+  assert.equal(otherPath.code, 1);
+  const apiScript = runGate('const u = "https://www.youtube.com/iframe_api";');
+  assert.equal(apiScript.code, 1);
+});
+
 test("release readiness gate: CHANGELOG.md [Unreleased] and latest version section stay within the 2000-char Discord limit", () => {
   const md = readFileSync("CHANGELOG.md", "utf8");
   const sections = md.split(/^## \[/m).slice(1);
