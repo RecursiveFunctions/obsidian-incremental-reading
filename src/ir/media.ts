@@ -268,6 +268,28 @@ export function validateMediaDescriptorFrontmatter(
   };
 }
 
+/**
+ * Live topic already anchored to this exact media reference, if any.
+ * Dismissed topics and clip extracts deliberately do not count: the
+ * clipboard import guard uses this to avoid duplicate topics while
+ * still allowing re-import after dismissal and further clips.
+ */
+export function findLiveMediaTopicByUrl(
+  elements: Iterable<IrElement>,
+  mediaPathOrUrl: string,
+): IrElement | null {
+  for (const el of elements) {
+    if (
+      el.type === "topic" &&
+      !el.dismissed &&
+      el.anchor?.media?.mediaPathOrUrl === mediaPathOrUrl
+    ) {
+      return el;
+    }
+  }
+  return null;
+}
+
 /** Explicit priority (panel/envelope/bulk) > frontmatter > default. */
 export function resolveMediaDescriptorPriority(
   explicit: number | undefined,

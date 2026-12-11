@@ -46,7 +46,7 @@ Your notes stay where they already live in your vault. Highlights paint directly
 | :--- | :--- | :--- |
 | **Notes & web clips** | Markdown notes, pasted text, companion **IR Capture** browser clips | Read in place, pick up at your last scroll spot, highlight passages to extract, and trim finished sections. |
 | **Books & papers** | Text-layer PDFs, EPUBs, HTML files, SuperMemo imports (`.xml`, `.txt`, SM18/SM20) | Select text directly on PDF pages to extract, or import books split cleanly into chapters. |
-| **Video & audio** | `mp4`, `webm`, `mp3`, `m4a`, `ogg`, `wav`, approved stream notes, or youtube links in a note's `ir-media:` frontmatter | Resume playback where you stopped, mark start and end points on the timeline, and save timestamped clips. |
+| **Video & audio** | `mp4`, `webm`, `mp3`, `m4a`, `ogg`, `wav`, approved stream notes, or youtube links (note `ir-media:` frontmatter, or the **Import YouTube topic from clipboard** command) | Resume playback where you stopped, mark start and end points on the timeline, and save timestamped clips. |
 | **Cloze & spelling cards** | `{{c1::answer::hint}}` and `{{c1:=typed answer}}` | Standard fill-in-the-blank recall with optional hints, or typed answers that highlight missed letters. |
 | **Quizzes & image masks** | Multiple choice, step ordering, rectangle & polygon image masks (`Alt+O`) | Test procedures and diagrams in hide-all, hide-one, or single-card click-to-reveal mode. |
 

@@ -5,6 +5,7 @@ import type { IrElement } from "../src/ir/model";
 import {
   buildMediaExtractEvent,
   buildMediaTopicEvent,
+  findLiveMediaTopicByUrl,
   hasMediaDescriptorKeys,
   resolveMediaDescriptorPriority,
   validateMediaDescriptorFrontmatter,
@@ -12,6 +13,7 @@ import {
 import {
   buildYouTubeEmbedUrl,
   canonicalYouTubeWatchUrl,
+  findYouTubeVideoIdInText,
   isYouTubeHostRef,
   parseYouTubeVideoId,
   removeYouTubeEmbedLines,
@@ -45,6 +47,54 @@ test("parseYouTubeVideoId accepts every documented URL form and rejects everythi
   assert.equal(parseYouTubeVideoId("Lectures/talk.mp4"), null);
   assert.equal(parseYouTubeVideoId(""), null);
   assert.equal(parseYouTubeVideoId(`https://youtube.com@evil.example/watch?v=${ID}`), null);
+});
+
+test("findYouTubeVideoIdInText: bare URL and first parseable token in copied text", () => {
+  assert.equal(findYouTubeVideoIdInText(`https://www.youtube.com/watch?v=${ID}`), ID);
+  assert.equal(
+    findYouTubeVideoIdInText(`watch this later https://m.youtube.com/watch?v=${ID}&list=PLx&t=3 ok`),
+    ID,
+  );
+  assert.equal(findYouTubeVideoIdInText(`<https://youtu.be/${ID}>`), ID);
+  assert.equal(findYouTubeVideoIdInText("no links here"), null);
+  assert.equal(findYouTubeVideoIdInText("https://www.youtube.com/playlist?list=PL123"), null);
+  assert.equal(findYouTubeVideoIdInText(""), null);
+});
+
+test("findLiveMediaTopicByUrl: matches only live topics with the exact canonical URL", () => {
+  const url = canonicalYouTubeWatchUrl(ID);
+  const mk = (over: Partial<IrElement> = {}): IrElement =>
+    ({
+      id: newElementId(),
+      type: "topic",
+      priority: 50,
+      text: "t",
+      created: NOW,
+      updated: NOW,
+      anchor: {
+        sourcePath: "Videos/Talk.md",
+        quote: { exact: "", prefix: "", suffix: "" },
+        media: { mediaPathOrUrl: url, startSec: 0, resumeSec: 0 },
+      },
+      anchorState: "ok",
+      schedule: { due: NOW, interval: 1, aFactor: 2 },
+      ...over,
+    }) as unknown as IrElement;
+  const topic = mk();
+  const clip = mk({ type: "extract" });
+  const dismissed = mk({ dismissed: true });
+  const other = mk({
+    anchor: {
+      sourcePath: "Videos/Other.md",
+      quote: { exact: "", prefix: "", suffix: "" },
+      media: { mediaPathOrUrl: canonicalYouTubeWatchUrl("aqz-KE-bpKQ"), startSec: 0, resumeSec: 0 },
+    },
+  });
+  assert.equal(findLiveMediaTopicByUrl([topic], url)?.id, topic.id);
+  assert.equal(findLiveMediaTopicByUrl([clip], url), null);
+  assert.equal(findLiveMediaTopicByUrl([dismissed], url), null);
+  assert.equal(findLiveMediaTopicByUrl([other], url), null);
+  assert.equal(findLiveMediaTopicByUrl([other, topic], url)?.id, topic.id);
 });
 
 test("isYouTubeHostRef distinguishes youtube-hosted refs (even invalid ones) from other media", () => {

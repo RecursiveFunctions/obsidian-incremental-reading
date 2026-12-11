@@ -79,6 +79,23 @@ export function parseYouTubeVideoId(ref: string): string | null {
   return null;
 }
 
+/**
+ * First youtube video ID found in copied text: the whole text trimmed,
+ * then whitespace-separated tokens with surrounding punctuation stripped.
+ * Deterministic first-match so a clipboard containing prose plus a link
+ * imports that link; text without any parseable youtube URL returns null.
+ */
+export function findYouTubeVideoIdInText(text: string): string | null {
+  const whole = parseYouTubeVideoId(text.trim());
+  if (whole) return whole;
+  for (const token of text.split(/\s+/)) {
+    const cleaned = token.replace(/^[<("'\[]+/, "").replace(/[<>"')\]]+$/, "");
+    const id = parseYouTubeVideoId(cleaned);
+    if (id) return id;
+  }
+  return null;
+}
+
 /** Canonical stored form for a youtube media reference. */
 export function canonicalYouTubeWatchUrl(videoId: string): string {
   return `https://www.youtube.com/watch?v=${videoId}`;
