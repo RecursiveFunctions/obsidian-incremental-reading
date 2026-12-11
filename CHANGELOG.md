@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- YouTube links can now be incremental video topics: put a youtube link in a note's `ir-media:` frontmatter, mark it as a topic, then watch, clip segments by timestamp, and review them later. Or copy a link and run **Import YouTube topic from clipboard**. Videos stream in the review card after you load them — nothing is downloaded.
+
 ## [0.18.3] - 2026-12-08
 
 ### Fixed

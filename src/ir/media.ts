@@ -1,7 +1,10 @@
 /**
  * Pure timestamp-anchored incremental video & audio helpers (Phase 3, #69).
  *
- * Zero network APIs, zero remote URL literals (enforced by `scripts/check-zero-network.mjs`).
+ * No network APIs in this module. Youtube URL construction lives in
+ * `youtube.ts` behind the zero-network gate allowlist (see
+ * `scripts/check-zero-network.mjs`); loading happens in the browser
+ * iframe only after explicit per-card approval.
  */
 
 import type { DeviceId, ElementId, EventId } from "./ids";
@@ -14,6 +17,12 @@ import {
   type PriorityPlacement,
   type ReadSchedule,
 } from "./model";
+import { IR_KEYS } from "../types";
+import {
+  canonicalYouTubeWatchUrl,
+  isYouTubeHostRef,
+  parseYouTubeVideoId,
+} from "./youtube";
 
 export type { MediaSelector } from "./model";
 
@@ -144,37 +153,172 @@ export function resolveClipBounds(opts: {
   return { startSec, stopSec };
 }
 
-export function parseMediaDescriptorFrontmatter(
+/**
+ * Strict descriptor validation. A note carrying any media key has
+ * declared intent to be a media topic, so a malformed descriptor is an
+ * error the caller must surface — never a silent fall-through to a text
+ * topic with the wrong type. `ir-type` alongside a media key is the
+ * same class of conflict: the type is decided by the descriptor alone.
+ */
+export type MediaDescriptorValidation =
+  | { kind: "absent" }
+  | { kind: "valid"; media: MediaSelector; priority?: number }
+  | { kind: "invalid"; reason: string };
+
+const MEDIA_ALIAS_KEYS = ["ir-media", "media", "video", "audio"] as const;
+const MEDIA_TIMESTAMP_KEYS = [
+  "media-start",
+  "ir-media-start",
+  "media-stop",
+  "ir-media-stop",
+  "media-resume",
+  "ir-media-resume",
+] as const;
+
+/** True when frontmatter carries any media-descriptor key (valid or not). */
+export function hasMediaDescriptorKeys(
   frontmatter: Record<string, unknown> | null | undefined,
-): MediaSelector | null {
-  if (!frontmatter) return null;
-  const rawRef =
-    frontmatter["ir-media"] ??
-    frontmatter.media ??
-    frontmatter.video ??
-    frontmatter.audio;
-  if (typeof rawRef !== "string" || !rawRef.trim()) return null;
+): boolean {
+  if (!frontmatter) return false;
+  return MEDIA_ALIAS_KEYS.some((key) => frontmatter[key] !== undefined);
+}
+
+export function validateMediaDescriptorFrontmatter(
+  frontmatter: Record<string, unknown> | null | undefined,
+): MediaDescriptorValidation {
+  if (!frontmatter) return { kind: "absent" };
+  const presentAliases = MEDIA_ALIAS_KEYS.filter(
+    (key) => frontmatter[key] !== undefined,
+  );
+  if (presentAliases.length === 0) return { kind: "absent" };
+
+  const invalid = (reason: string): MediaDescriptorValidation => ({
+    kind: "invalid",
+    reason,
+  });
+
+  if (frontmatter[IR_KEYS.type] !== undefined) {
+    return invalid(
+      `"${IR_KEYS.type}" cannot be combined with a media reference; remove "${IR_KEYS.type}" (the media reference alone decides the topic type)`,
+    );
+  }
+
+  const refs: string[] = [];
+  for (const key of presentAliases) {
+    const value = frontmatter[key];
+    if (typeof value !== "string" || !value.trim()) {
+      return invalid(`"${key}" must be a single URL or vault path`);
+    }
+    refs.push(value.trim());
+  }
+  if (new Set(refs).size > 1) {
+    return invalid(`conflicting media references (${presentAliases.join(", ")})`);
+  }
+  let mediaRef = refs[0]!;
+
+  let priority: number | undefined;
+  if (frontmatter[IR_KEYS.priority] !== undefined) {
+    const raw = frontmatter[IR_KEYS.priority];
+    if (typeof raw !== "number" || !Number.isFinite(raw)) {
+      return invalid(`"${IR_KEYS.priority}" must be a number`);
+    }
+    priority = raw;
+  }
+
+  for (const key of MEDIA_TIMESTAMP_KEYS) {
+    if (
+      frontmatter[key] !== undefined &&
+      parseMediaTimestamp(frontmatter[key]) === null
+    ) {
+      return invalid(`"${key}" is not a valid timestamp`);
+    }
+  }
   const startSec =
     parseMediaTimestamp(frontmatter["media-start"] ?? frontmatter["ir-media-start"]) ??
     0;
   const stopParsed = parseMediaTimestamp(
     frontmatter["media-stop"] ?? frontmatter["ir-media-stop"],
   );
+  if (stopParsed !== null && stopParsed <= startSec) {
+    return invalid(`"media-stop" must be after "media-start"`);
+  }
   const resumeParsed = parseMediaTimestamp(
     frontmatter["media-resume"] ?? frontmatter["ir-media-resume"],
   );
-  return normalizeMediaSelector({
-    mediaPathOrUrl: rawRef.trim(),
-    startSec,
-    ...(stopParsed !== null && stopParsed > startSec ? { stopSec: stopParsed } : {}),
-    resumeSec: resumeParsed ?? startSec,
-  });
+
+  if (isYouTubeHostRef(mediaRef)) {
+    const videoId = parseYouTubeVideoId(mediaRef);
+    if (!videoId) {
+      return invalid("YouTube media reference must contain exactly one video ID");
+    }
+    // Canonical form keeps sibling clips from different URL spellings on
+    // one timeline (clip grouping matches on the exact stored string).
+    mediaRef = canonicalYouTubeWatchUrl(videoId);
+  }
+
+  return {
+    kind: "valid",
+    media: normalizeMediaSelector({
+      mediaPathOrUrl: mediaRef,
+      startSec,
+      ...(stopParsed !== null ? { stopSec: stopParsed } : {}),
+      resumeSec: resumeParsed ?? startSec,
+    }),
+    ...(priority !== undefined ? { priority } : {}),
+  };
+}
+
+/**
+ * Live topic already anchored to this exact media reference, if any.
+ * Dismissed topics and clip extracts deliberately do not count: the
+ * clipboard import guard uses this to avoid duplicate topics while
+ * still allowing re-import after dismissal and further clips.
+ */
+export function findLiveMediaTopicByUrl(
+  elements: Iterable<IrElement>,
+  mediaPathOrUrl: string,
+): IrElement | null {
+  for (const el of elements) {
+    if (
+      el.type === "topic" &&
+      !el.dismissed &&
+      el.anchor?.media?.mediaPathOrUrl === mediaPathOrUrl
+    ) {
+      return el;
+    }
+  }
+  return null;
+}
+
+/** Explicit priority (panel/envelope/bulk) > frontmatter > default. */
+export function resolveMediaDescriptorPriority(
+  explicit: number | undefined,
+  descriptorPriority: number | undefined,
+  defaultPriority: number,
+): number {
+  return clampPriority(explicit ?? descriptorPriority ?? defaultPriority);
+}
+
+export function parseMediaDescriptorFrontmatter(
+  frontmatter: Record<string, unknown> | null | undefined,
+): MediaSelector | null {
+  const validation = validateMediaDescriptorFrontmatter(frontmatter);
+  return validation.kind === "valid" ? validation.media : null;
 }
 
 export function mediaStemLabel(mediaPathOrUrl: string): string {
   const clean = (mediaPathOrUrl.split(/[?#]/)[0] ?? mediaPathOrUrl).trim();
   const base = clean.split("/").pop() || clean;
   return base.replace(MEDIA_PATH_RE, "") || base;
+}
+
+/**
+ * Label stem for a media element: the descriptor note's own name when
+ * there is one (a youtube watch URL would otherwise label every topic
+ * "watch"), otherwise the media file stem.
+ */
+function sourceLabelStem(sourcePathOrUrl: string): string {
+  return mediaStemLabel(sourcePathOrUrl).replace(/\.md$/i, "");
 }
 
 export function formatMediaClipRangeLabel(media: MediaSelector): string {
@@ -212,7 +356,7 @@ export function buildMediaTopicEvent(input: {
       type: "topic",
       priority: clampPriority(input.priority),
       notePath: input.notePath,
-      text: `${mediaStemLabel(media.mediaPathOrUrl)} [${formatMediaClipRangeLabel(media)}]`,
+      text: `${sourceLabelStem(sourcePath)} [${formatMediaClipRangeLabel(media)}]`,
       anchor: {
         sourcePath,
         quote: { exact: "", prefix: "", suffix: "" },
@@ -259,7 +403,7 @@ export function buildMediaExtractEvent(input: {
     resumeSec: input.startSec,
   });
   const rangeStr = formatMediaClipRangeLabel(media);
-  const stem = mediaStemLabel(media.mediaPathOrUrl);
+  const stem = sourceLabelStem(input.sourcePath || media.mediaPathOrUrl);
   const noteTrimmed = input.note?.trim() ?? "";
   const text = noteTrimmed
     ? `${noteTrimmed}\n\n_(Clip: ${stem} [${rangeStr}])_`

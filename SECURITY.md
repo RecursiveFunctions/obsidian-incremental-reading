@@ -6,7 +6,7 @@
 
 > [!IMPORTANT]
 > **Zero network calls**
-> `npm run build` ends with [`scripts/check-zero-network.mjs`](scripts/check-zero-network.mjs) to enforce this claim. It scans the shipped `main.js` for all ten browser/worker network APIs (`fetch(`, `XMLHttpRequest`, `WebSocket`, `requestUrl`, `sendBeacon`, `EventSource`, `new Image(`, `importScripts(`, `RTCPeerConnection`, `RTCDataChannel`) and any raw `http://` or `https://` URL literal the plugin did not earn an exception for. It also scans transitive dependencies. The build fails if this script finds a violation.
+> `npm run build` ends with [`scripts/check-zero-network.mjs`](scripts/check-zero-network.mjs) to enforce this claim. It scans the shipped `main.js` for all ten browser/worker network APIs (`fetch(`, `XMLHttpRequest`, `WebSocket`, `requestUrl`, `sendBeacon`, `EventSource`, `new Image(`, `importScripts(`, `RTCPeerConnection`, `RTCDataChannel`) and any raw `http://` or `https://` URL literal the plugin did not earn an exception for. It also scans transitive dependencies. The build fails if this script finds a violation. The allowlisted exceptions are the report‑a‑bug URL (routes through your browser, only on click) and the youtube embed/watch hosts used to build the player for external media topics you explicitly load on a card — the browser fetches those; plugin code still makes no network calls.
 
 ---
 
@@ -39,7 +39,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | **Vault notes & `.ir/` schedules** | Read and written inside your vault folder. Path checks reject `../` or absolute paths outside the vault. | None. |
 | **Imports, clipboard & browser clips** | EPUB, HTML, SuperMemo, clipboard imports, mobile quick captures, `.ir/inbox/cap_*.json` files, and `obsidian://ir-capture` links (behind a confirmation prompt) strip `<script>`, `<iframe>`, raw HTML, and remote tracking images locally. | None. |
-| **External media links** | Notes pointing to remote video/audio streams stay idle until you explicitly click approve on that card. | None from `main.js`. |
+| **External media links** | Notes pointing to remote video/audio streams — including youtube embeds built from the stored video ID — stay idle until you explicitly click approve on that card. | None from `main.js`; the browser loads the approved stream/embed itself. |
 | **Error ring & Debug logging** | Session errors (and extra activity when **Debug logging** is enabled in Settings, off by default) sit in a 500-entry memory buffer and clear when Obsidian closes. Never written to disk. | None. |
 | **Report a bug button** | Opens the GitHub new-issue form in your browser with versions, platform, non-default settings, and sanitized console/activity logs (no note text, tokens scrubbed) pre-filled into the form boxes, and copies the full report to your clipboard. | User reviews, edits, and decides whether to submit. |
 

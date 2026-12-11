@@ -4421,6 +4421,21 @@ mark.ir-extract-highlight a {
   border-radius: 6px;
 }
 
+/* YouTube embeds keep YouTube's own player chrome inside the card; the
+   surrounding shell uses theme variables like every other surface. The
+   width cap mirrors local media's 46vh height budget: on wide panes the
+   box stays 16:9 and centered instead of its derived height pushing
+   the clip controls below the fold. */
+.ir-review-media-iframe {
+  display: block;
+  width: min(100%, calc(46vh * 16 / 9));
+  aspect-ratio: 16 / 9;
+  margin-inline: auto;
+  border: 0;
+  border-radius: 6px;
+  background: #000;
+}
+
 .ir-review-media-timeline {
   position: relative;
   height: 8px;

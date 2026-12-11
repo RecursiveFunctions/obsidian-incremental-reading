@@ -46,7 +46,7 @@ Your notes stay where they already live in your vault. Highlights paint directly
 | :--- | :--- | :--- |
 | **Notes & web clips** | Markdown notes, pasted text, companion **IR Capture** browser clips | Read in place, pick up at your last scroll spot, highlight passages to extract, and trim finished sections. |
 | **Books & papers** | Text-layer PDFs, EPUBs, HTML files, SuperMemo imports (`.xml`, `.txt`, SM18/SM20) | Select text directly on PDF pages to extract, or import books split cleanly into chapters. |
-| **Video & audio** | `mp4`, `webm`, `mp3`, `m4a`, `ogg`, `wav`, or local/approved stream notes | Resume playback where you stopped, mark start and end points on the timeline, and save timestamped clips. |
+| **Video & audio** | `mp4`, `webm`, `mp3`, `m4a`, `ogg`, `wav`, approved stream notes, or youtube links (note `ir-media:` frontmatter, or the **Import YouTube topic from clipboard** command) | Resume playback where you stopped, mark start and end points on the timeline, and save timestamped clips. |
 | **Cloze & spelling cards** | `{{c1::answer::hint}}` and `{{c1:=typed answer}}` | Standard fill-in-the-blank recall with optional hints, or typed answers that highlight missed letters. |
 | **Quizzes & image masks** | Multiple choice, step ordering, rectangle & polygon image masks (`Alt+O`) | Test procedures and diagrams in hide-all, hide-one, or single-card click-to-reveal mode. |
 
@@ -119,7 +119,7 @@ The mobile layout is built around one-handed thumb use rather than shrunk deskto
 
 > [!IMPORTANT]
 > **Verifiably offline (`zero network requests`)**
-> The compiled `main.js` file contains zero `fetch`, `XMLHttpRequest`, `WebSocket`, `requestUrl`, or `sendBeacon` calls. Every build and CI run scans `main.js` with [`scripts/check-zero-network.mjs`](scripts/check-zero-network.mjs) and fails if any network API or unapproved URL ever appears. You can verify your installed copy yourself with the commands in [`SECURITY.md`](SECURITY.md).
+> The compiled `main.js` file contains zero `fetch`, `XMLHttpRequest`, `WebSocket`, `requestUrl`, or `sendBeacon` calls. Every build and CI run scans `main.js` with [`scripts/check-zero-network.mjs`](scripts/check-zero-network.mjs) and fails if any network API or unapproved URL ever appears. The one exception: external media you explicitly load on a card (direct streams or youtube embeds) is fetched by the browser itself — the plugin code still makes no network requests. You can verify your installed copy yourself with the commands in [`SECURITY.md`](SECURITY.md).
 
 | Feature | Kept locally | Sent over the network |
 | :--- | :--- | :--- |
@@ -127,6 +127,7 @@ The mobile layout is built around one-handed thumb use rather than shrunk deskto
 | **Error ring & opt-in Debug logging** | Session errors (and extra activity only when you turn on **Debug logging** in Settings, off by default) stay in temporary memory and clear when Obsidian closes. Never written to disk. | Nothing. |
 | **Report a bug button** | Opens this repo's GitHub bug report form in your browser with plugin and Obsidian versions, platform, sanitized console/activity logs (IDs and file paths only, never note text, with token patterns scrubbed), and non-default settings already filled into each box, plus a full backup copy on your clipboard. | Nothing is submitted automatically. You can review, edit, or expand every box before clicking Create on GitHub. |
 | **Browser clips & book imports** | Clips from the companion **IR Capture** extension and EPUB, HTML, or SuperMemo imports strip scripts and remote tracking images locally before touching your vault. | Nothing. |
+| **External video/audio streams & youtube embeds** | Nothing loads until you click to load the stream on that card; playback happens in the browser player. | The browser contacts the stream/youtube host after your approval. The plugin itself sends nothing. |
 
 ---
 

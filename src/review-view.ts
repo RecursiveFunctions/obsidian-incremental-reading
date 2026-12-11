@@ -251,6 +251,12 @@ import {
   resolveClipBounds,
   type MediaSelector as MediaAnchorSelector,
 } from "./ir/media";
+import {
+  buildYouTubeEmbedUrl,
+  parseYouTubeVideoId,
+  removeYouTubeEmbedLines,
+} from "./ir/youtube";
+import { YouTubePlayerClient } from "./ir/youtube-player";
 import { DropWhileBusyGate } from "./ir/action-gate";
 import {
   getPdfPageForPath,
@@ -406,6 +412,54 @@ export interface IrReviewViewHost {
     overridden?: boolean,
     smGrade?: SmGrade,
   ) => Promise<void>;
+}
+
+/**
+ * Synchronous read/control shape shared by local media elements and the
+ * youtube postMessage client. The local implementation reads the element
+ * directly; the youtube one returns the last position the embed player
+ * volunteered, so Set Start/Stop, resume saving, and clip extraction
+ * share one code path for both sources.
+ */
+interface MediaPlayerAdapter {
+  getCurrentTime(): number;
+  getDuration(): number;
+  seekTo(seconds: number): void;
+  play(): void;
+  pause(): void;
+  destroy(): void;
+}
+
+class LocalMediaPlayerAdapter implements MediaPlayerAdapter {
+  constructor(private readonly el: HTMLMediaElement) {}
+
+  getCurrentTime(): number {
+    return Number.isFinite(this.el.currentTime) ? this.el.currentTime : 0;
+  }
+
+  getDuration(): number {
+    return Number.isFinite(this.el.duration) ? this.el.duration : 0;
+  }
+
+  seekTo(seconds: number): void {
+    try {
+      this.el.currentTime = seconds;
+    } catch {
+      /* ignore seek before buffer */
+    }
+  }
+
+  play(): void {
+    void this.el.play().catch(() => {});
+  }
+
+  pause(): void {
+    this.el.pause();
+  }
+
+  destroy(): void {
+    // The element's lifetime is owned by the card DOM teardown.
+  }
 }
 
 export class IrReviewView extends ItemView {
@@ -780,6 +834,7 @@ export class IrReviewView extends ItemView {
   }
 
   async onOpen(): Promise<void> {
+    this.register(() => this.destroyMediaPlayers());
     if (this.queue.length === 0 && !this.emptyVault) {
       const restored = await this.restoreEmptySession?.();
       if (restored && restored.queue.length > 0) {
@@ -2402,10 +2457,28 @@ export class IrReviewView extends ItemView {
     return p && isPdfPath(p) ? p : null;
   }
 
-  private activeMediaPlayerEl: HTMLMediaElement | null = null;
+  private activeMediaPlayer: MediaPlayerAdapter | null = null;
+  /** Every live media player from the current render (card + source pane). */
+  private mediaPlayers = new Set<MediaPlayerAdapter>();
   private mediaDraftStartSec: number | null = null;
   private mediaDraftStopSec: number | null = null;
   private mediaExternalStreamApproved = new Set<ElementId>();
+
+  private trackMediaPlayer(player: MediaPlayerAdapter): MediaPlayerAdapter {
+    this.mediaPlayers.add(player);
+    return player;
+  }
+
+  /**
+   * Tear down every player from the current render. Youtube players hold
+   * a window message listener and a polling timer that must not outlive
+   * their card DOM; local adapters are no-ops. Idempotent.
+   */
+  private destroyMediaPlayers(): void {
+    for (const player of this.mediaPlayers) player.destroy();
+    this.mediaPlayers.clear();
+    this.activeMediaPlayer = null;
+  }
 
   private mediaSelectorForSlot(slot: ReviewSlot): MediaAnchorSelector | null {
     if (slot.element.anchor?.media) return slot.element.anchor.media;
@@ -2422,13 +2495,13 @@ export class IrReviewView extends ItemView {
   private async persistMediaResumeIfChanged(slot: ReviewSlot | null | undefined): Promise<void> {
     if (!slot) return;
     const media = slot.element.anchor?.media;
-    const player = this.activeMediaPlayerEl;
-    if (!media || !player || !Number.isFinite(player.currentTime)) return;
+    const player = this.activeMediaPlayer;
+    if (!media || !player) return;
+    const nowSec = player.getCurrentTime();
+    if (!Number.isFinite(nowSec)) return;
     const curSec = Math.max(
       media.startSec,
-      media.stopSec !== undefined
-        ? Math.min(media.stopSec, player.currentTime)
-        : player.currentTime,
+      media.stopSec !== undefined ? Math.min(media.stopSec, nowSec) : nowSec,
     );
     if (Math.abs(curSec - media.resumeSec) < 0.5) return;
     try {
@@ -3003,7 +3076,7 @@ export class IrReviewView extends ItemView {
     this.contentEl.removeClass("ir-review--reading-fits");
     this.pendingPdfOpen = true;
     this.skipBookmarkCursor = false;
-    this.activeMediaPlayerEl = null;
+    this.destroyMediaPlayers();
     this.mediaDraftStartSec = null;
     this.mediaDraftStopSec = null;
     if (slot.file && (isPdfPath(slot.file.path) || isMediaPath(slot.file.path))) {
@@ -3520,6 +3593,8 @@ export class IrReviewView extends ItemView {
     }
     if (seq !== this.renderSeq) return;
     this.closeSourceContextSheet();
+    // Previous render's players go away with its DOM (see below).
+    this.destroyMediaPlayers();
     const host = this.cardHostEl ?? this.contentEl;
     host.empty();
     this.syncMobileEditChrome();
@@ -3884,7 +3959,14 @@ export class IrReviewView extends ItemView {
       } else if (
         !(slot.file && isMediaPath(slot.file.path) && !this.currentRaw.trim())
       ) {
-        await this.renderBody(scroll, this.currentRaw, isCloze);
+        // A youtube body embed would mount a second, uncontrolled player
+        // (and load youtube before consent); the media surface above is
+        // the only player for youtube slots.
+        const bodyRaw =
+          slotMedia && parseYouTubeVideoId(slotMedia.mediaPathOrUrl)
+            ? removeYouTubeEmbedLines(this.currentRaw)
+            : this.currentRaw;
+        await this.renderBody(scroll, bodyRaw, isCloze);
       }
 
       if (reading) {
@@ -4882,6 +4964,133 @@ export class IrReviewView extends ItemView {
       .addEventListener("click", () => this.leaf.detach());
   }
 
+  /**
+   * Build the youtube player adapter for one media surface. The iframe
+   * is created only here — after the per-card consent click — with a
+   * src built from the validated video ID, and the returned adapter's
+   * destroy() removes the message listener and polling timer with it.
+   */
+  private createYouTubePlayerAdapter(args: {
+    parent: HTMLElement;
+    host: HTMLElement;
+    videoId: string;
+    startSec: number;
+    media: MediaAnchorSelector;
+    applyDuration: (durationSec: number) => void;
+  }): MediaPlayerAdapter {
+    const embedUrl = buildYouTubeEmbedUrl(args.videoId, {
+      startSec: args.startSec,
+    });
+    const origin = new URL(embedUrl).origin;
+    const iframe = args.host.createEl("iframe", {
+      cls: "ir-review-media-iframe",
+      attr: {
+        src: embedUrl,
+        title: "YouTube video",
+        allow: "accelerometer; autoplay; encrypted-media; picture-in-picture; fullscreen",
+      },
+    }) as HTMLIFrameElement;
+
+    const errorEl = args.parent.createDiv({
+      cls: "ir-review-context-placeholder ir-review-media-error",
+    });
+    errorEl.style.display = "none";
+    const showError = (detail: string): void => {
+      errorEl.setText(
+        `YouTube player unavailable ${detail} — the video may have been removed or embedding disabled.`,
+      );
+      errorEl.style.display = "";
+      // Clip controls are meaningless without a playable player; hide
+      // them rather than letting them fail confusingly on click.
+      for (const selector of [
+        ".ir-review-media-actions",
+        ".ir-review-media-note-input",
+      ]) {
+        const el = args.parent.querySelector<HTMLElement>(selector);
+        if (el) el.style.display = "none";
+      }
+    };
+
+    let readyTimer: number | undefined;
+    // Posts before the embed navigation commits are lost and log
+    // target-origin errors in the console; hold them until load, which
+    // also fires the first handshake. The client's interval is the
+    // backstop if a load event is ever missed.
+    let iframeLoaded = false;
+    const client = new YouTubePlayerClient({
+      origin,
+      isSource: (source) => source === iframe.contentWindow,
+      post: (message) => {
+        if (!iframeLoaded) return;
+        try {
+          iframe.contentWindow?.postMessage(message, origin);
+        } catch {
+          /* window between navigations: the handshake interval retries */
+        }
+      },
+      subscribe: (handler) => {
+        const listener = (event: MessageEvent): void => {
+          handler({ origin: event.origin, data: event.data, source: event.source });
+        };
+        window.addEventListener("message", listener);
+        return () => window.removeEventListener("message", listener);
+      },
+      onReady: () => {
+        if (readyTimer !== undefined) window.clearTimeout(readyTimer);
+        args.applyDuration(client.getDuration());
+      },
+      onStateChange: () => {
+        args.applyDuration(client.getDuration());
+      },
+      onInfo: () => {
+        if (readyTimer !== undefined) window.clearTimeout(readyTimer);
+        args.applyDuration(client.getDuration());
+      },
+      onError: (code) => {
+        if (readyTimer !== undefined) window.clearTimeout(readyTimer);
+        showError(typeof code === "number" ? `(error ${code})` : "");
+      },
+    });
+    iframe.addEventListener("load", () => {
+      iframeLoaded = true;
+      client.requestHandshake();
+    });
+    readyTimer = window.setTimeout(() => {
+      if (!client.isReady()) showError("(timed out)");
+    }, 10_000);
+
+    let stoppedAtEnd = false;
+    const pollTimer = window.setInterval(() => {
+      if (!client.isReady()) return;
+      args.applyDuration(client.getDuration());
+      client.requestInfo();
+      const stopSec = args.media.stopSec;
+      if (stopSec !== undefined) {
+        const nowSec = client.getCurrentTime();
+        if (nowSec >= stopSec && !stoppedAtEnd) {
+          stoppedAtEnd = true;
+          client.pause();
+          client.seekTo(stopSec);
+        } else if (nowSec < stopSec - 0.5) {
+          stoppedAtEnd = false;
+        }
+      }
+    }, 250);
+
+    return {
+      getCurrentTime: () => client.getCurrentTime(),
+      getDuration: () => client.getDuration(),
+      seekTo: (seconds) => client.seekTo(seconds),
+      play: () => client.play(),
+      pause: () => client.pause(),
+      destroy: () => {
+        window.clearInterval(pollTimer);
+        if (readyTimer !== undefined) window.clearTimeout(readyTimer);
+        client.destroy();
+      },
+    };
+  }
+
   private renderMediaSurface(
     parent: HTMLElement,
     slot: ReviewSlot,
@@ -4935,18 +5144,7 @@ export class IrReviewView extends ItemView {
       return;
     }
 
-    const player = wrap.createEl(
-      isVideoPath(media.mediaPathOrUrl) ? "video" : "audio",
-      {
-        cls: "ir-review-media-el",
-        attr: { controls: "true", preload: "metadata" },
-      },
-    ) as HTMLMediaElement;
-    player.src = srcUrl;
-    if (interactiveExtract) {
-      this.activeMediaPlayerEl = player;
-    }
-
+    const playerHost = wrap.createDiv({ cls: "ir-review-media-host" });
     const timeline = wrap.createDiv({ cls: "ir-review-media-timeline" });
     const clipWindowEl = timeline.createDiv({ cls: "ir-review-media-window" });
     const siblingClips = Array.from(this.elementsById.values()).filter(
@@ -4957,47 +5155,77 @@ export class IrReviewView extends ItemView {
         el.anchor?.media?.stopSec !== undefined,
     );
 
-    player.addEventListener("loadedmetadata", () => {
-      const dur = player.duration;
-      const targetStart =
-        this.resumeFromTop.has(slot.id)
-          ? media.startSec
-          : media.resumeSec > media.startSec
-            ? media.resumeSec
-            : media.startSec;
-      if (Number.isFinite(targetStart) && targetStart > 0) {
-        try {
-          player.currentTime = targetStart;
-        } catch {
-          /* ignore seek before buffer */
-        }
-      }
-      if (Number.isFinite(dur) && dur > 0) {
-        const leftPct = Math.min(100, Math.max(0, (media.startSec / dur) * 100));
-        const endSec = media.stopSec !== undefined ? Math.min(dur, media.stopSec) : dur;
-        const widthPct = Math.max(1, ((endSec - media.startSec) / dur) * 100);
-        clipWindowEl.style.left = `${leftPct}%`;
-        clipWindowEl.style.width = `${Math.min(100 - leftPct, widthPct)}%`;
-        for (const sib of siblingClips) {
-          const sm = sib.anchor!.media!;
-          const mEl = timeline.createDiv({
-            cls: "ir-review-media-sibling-mark",
-            attr: { title: `Extracted clip ${formatMediaClipRangeLabel(sm)}` },
-          });
-          const sLeft = Math.min(100, Math.max(0, (sm.startSec / dur) * 100));
-          const sWidth = Math.max(1, (((sm.stopSec ?? sm.startSec) - sm.startSec) / dur) * 100);
-          mEl.style.left = `${sLeft}%`;
-          mEl.style.width = `${Math.min(100 - sLeft, sWidth)}%`;
-        }
-      }
-    });
+    const targetStartSec = (): number =>
+      this.resumeFromTop.has(slot.id)
+        ? media.startSec
+        : media.resumeSec > media.startSec
+          ? media.resumeSec
+          : media.startSec;
 
-    player.addEventListener("timeupdate", () => {
-      if (media.stopSec !== undefined && player.currentTime >= media.stopSec) {
-        player.pause();
-        player.currentTime = media.stopSec;
+    let durationApplied = false;
+    const applyDuration = (dur: number): void => {
+      if (durationApplied || !Number.isFinite(dur) || dur <= 0) return;
+      durationApplied = true;
+      const leftPct = Math.min(100, Math.max(0, (media.startSec / dur) * 100));
+      const endSec = media.stopSec !== undefined ? Math.min(dur, media.stopSec) : dur;
+      const widthPct = Math.max(1, ((endSec - media.startSec) / dur) * 100);
+      clipWindowEl.style.left = `${leftPct}%`;
+      clipWindowEl.style.width = `${Math.min(100 - leftPct, widthPct)}%`;
+      for (const sib of siblingClips) {
+        const sm = sib.anchor!.media!;
+        const mEl = timeline.createDiv({
+          cls: "ir-review-media-sibling-mark",
+          attr: { title: `Extracted clip ${formatMediaClipRangeLabel(sm)}` },
+        });
+        const sLeft = Math.min(100, Math.max(0, (sm.startSec / dur) * 100));
+        const sWidth = Math.max(1, (((sm.stopSec ?? sm.startSec) - sm.startSec) / dur) * 100);
+        mEl.style.left = `${sLeft}%`;
+        mEl.style.width = `${Math.min(100 - sLeft, sWidth)}%`;
       }
-    });
+    };
+
+    const youtubeId = isExternal
+      ? parseYouTubeVideoId(media.mediaPathOrUrl)
+      : null;
+    let adapter: MediaPlayerAdapter;
+    if (youtubeId) {
+      adapter = this.trackMediaPlayer(
+        this.createYouTubePlayerAdapter({
+          parent: wrap,
+          host: playerHost,
+          videoId: youtubeId,
+          startSec: targetStartSec(),
+          media,
+          applyDuration,
+        }),
+      );
+    } else {
+      const player = playerHost.createEl(
+        isVideoPath(media.mediaPathOrUrl) ? "video" : "audio",
+        {
+          cls: "ir-review-media-el",
+          attr: { controls: "true", preload: "metadata" },
+        },
+      ) as HTMLMediaElement;
+      player.src = srcUrl;
+      adapter = this.trackMediaPlayer(new LocalMediaPlayerAdapter(player));
+      player.addEventListener("loadedmetadata", () => {
+        const targetStart = targetStartSec();
+        if (Number.isFinite(targetStart) && targetStart > 0) {
+          adapter.seekTo(targetStart);
+        }
+        applyDuration(player.duration);
+      });
+      player.addEventListener("timeupdate", () => {
+        if (media.stopSec !== undefined && player.currentTime >= media.stopSec) {
+          adapter.pause();
+          adapter.seekTo(media.stopSec);
+        }
+      });
+    }
+    if (interactiveExtract) {
+      this.activeMediaPlayer = adapter;
+    }
 
     if (!interactiveExtract) return;
 
@@ -5013,7 +5241,7 @@ export class IrReviewView extends ItemView {
       text: "Set Start",
     });
     markInBtn.addEventListener("click", () => {
-      this.mediaDraftStartSec = Math.max(media.startSec, player.currentTime || 0);
+      this.mediaDraftStartSec = Math.max(media.startSec, adapter.getCurrentTime() || 0);
       draftBadge.setText(this.formatMediaDraftLabel(media));
     });
 
@@ -5023,7 +5251,7 @@ export class IrReviewView extends ItemView {
       text: "Set Stop",
     });
     markOutBtn.addEventListener("click", () => {
-      this.mediaDraftStopSec = player.currentTime || 0;
+      this.mediaDraftStopSec = adapter.getCurrentTime() || 0;
       draftBadge.setText(this.formatMediaDraftLabel(media));
     });
 
@@ -5033,8 +5261,8 @@ export class IrReviewView extends ItemView {
       text: "From clip start",
     });
     replayBtn.addEventListener("click", () => {
-      player.currentTime = media.startSec;
-      void player.play().catch(() => {});
+      adapter.seekTo(media.startSec);
+      adapter.play();
     });
 
     const noteInput = wrap.createEl("input", {
@@ -5073,7 +5301,7 @@ export class IrReviewView extends ItemView {
     noteText = "",
     opts?: { priorityOverride?: number; silent?: boolean },
   ): Promise<IrElement | undefined> {
-    const curSec = this.activeMediaPlayerEl?.currentTime ?? this.mediaDraftStopSec ?? 0;
+    const curSec = this.activeMediaPlayer?.getCurrentTime() ?? this.mediaDraftStopSec ?? 0;
     const bounds = resolveClipBounds({
       currentTimeSec: curSec,
       draftStartSec: this.mediaDraftStartSec,

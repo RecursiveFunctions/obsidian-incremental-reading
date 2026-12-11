@@ -32,7 +32,7 @@ import type { IrLedger } from "./ledger";
 import type { LogState } from "./log";
 import type { Anchor, IrElement, IrEvent } from "./model";
 import { newEventId, type ElementId } from "./ids";
-import { resolveAnchor } from "./anchor";
+import { mediaAnchorRepair, resolveAnchor } from "./anchor";
 import {
   occurrenceIndexInSource,
   paintIrSourceMarksInElement,
@@ -174,6 +174,11 @@ export async function refreshIrDecorationCache(
   >();
   const itemsByPath = new Map<string, IrElement[]>();
   const paths = new Set<string>();
+  // Media extracts anchor by timestamp, not by source text, so they never
+  // enter the text-resolution buckets below. Ones already flagged
+  // needs-reanchor (by an earlier refresh that still text-checked them)
+  // are collected here and repaired in one transition pass.
+  const mediaRepairs: Array<{ id: ElementId; anchor: Anchor }> = [];
 
   for (const [, el] of state.elements) {
     if (el.type === "extract") {
@@ -181,6 +186,11 @@ export async function refreshIrDecorationCache(
       // topic can still show what was pulled out. Skip only when there is no
       // markdown anchor left to paint.
       if (!el.anchor || el.anchor.pdf || el.anchorState === "detached") continue;
+      if (el.anchor.media) {
+        const repair = mediaAnchorRepair(el.anchor, el.anchorState);
+        if (repair) mediaRepairs.push({ id: el.id, anchor: repair });
+        continue;
+      }
       const bucket = byPath.get(el.anchor.sourcePath) ?? [];
       bucket.push({ id: el.id, anchorState: el.anchorState, anchor: el.anchor });
       byPath.set(el.anchor.sourcePath, bucket);
@@ -210,6 +220,13 @@ export async function refreshIrDecorationCache(
     | { id: ElementId; kind: "anchor-needs-reanchor" }
     | { id: ElementId; kind: "anchor-repaired"; anchor: Anchor }
   > = [];
+  for (const repair of mediaRepairs) {
+    pendingStateTransitions.push({
+      id: repair.id,
+      kind: "anchor-repaired",
+      anchor: repair.anchor,
+    });
+  }
   for (const path of paths) {
     const file = app.vault.getAbstractFileByPath(path);
     if (!file || !("extension" in file) || file.extension !== "md") continue;
