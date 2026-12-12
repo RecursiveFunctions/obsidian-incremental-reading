@@ -1,8 +1,25 @@
-import type { Anchor } from "./model";
+import type { Anchor, AnchorState } from "./model";
 
 export type AnchorResolution =
   | { status: "ok"; start: number; end: number; repaired: boolean }
   | { status: "needs-reanchor" };
+
+/**
+ * Repair anchor for a drift-flagged media extract, or null when no repair
+ * applies. Media anchors resolve by URL + timestamps, never by source
+ * text (a descriptor note's body may be empty), so a drift flag on one
+ * is always spurious and the anchor is repaired unchanged.
+ */
+export function mediaAnchorRepair(
+  anchor: Anchor | undefined,
+  anchorState: AnchorState | undefined,
+): Anchor | null {
+  if (!anchor?.media || anchorState !== "needs-reanchor") return null;
+  return {
+    ...anchor,
+    position: anchor.position ?? { start: 0, end: 0 },
+  };
+}
 
 export function normalizeForMatch(s: string): string {
   let result = "";
