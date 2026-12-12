@@ -378,10 +378,19 @@ import { buildPdfTopicEvent } from "./src/ir/pdf-topic";
 import {
   buildMediaExtractEvent,
   buildMediaTopicEvent,
+  commitYouTubeTopicImport,
+  findLiveMediaTopicByUrl,
+  hasMediaDescriptorKeys,
   isMediaExtension,
   isMediaPath,
-  parseMediaDescriptorFrontmatter,
+  resolveMediaDescriptorPriority,
+  validateMediaDescriptorFrontmatter,
+  type MediaSelector,
 } from "./src/ir/media";
+import {
+  canonicalYouTubeWatchUrl,
+  findYouTubeVideoIdInText,
+} from "./src/ir/youtube";
 import {
   pdfMarksBySourcePath,
   pdfSelectorPages,
@@ -587,6 +596,8 @@ export default class IncrementalReadingPlugin extends Plugin {
   private sm20MatrixMeta?: Pick<Sm20MatrixFileV1, "baseline" | "baselineCursorEventId" | "headEventId" | "eventCount" | "fastSignature">;
   /** In-memory cache of `notePath -> IrType` from folded ledger state so ledger-only source notes need no YAML frontmatter. */
   private readonly irLedgerTypeByPath = new Map<string, IrType>();
+  private readonly irLedgerDismissedByPath = new Map<string, boolean>();
+  private readonly youtubeImportsInFlight = new Set<string>();
 
   private loadLocalDeviceId(): string | null {
     try {
@@ -617,6 +628,10 @@ export default class IncrementalReadingPlugin extends Plugin {
 
   private effectiveIrType(file: TFile): IrType | null {
     return this.irLedgerTypeByPath.get(file.path) ?? getIrType(this.app, file);
+  }
+
+  private effectiveDismissed(file: TFile): boolean {
+    return this.irLedgerDismissedByPath.get(file.path) ?? isDismissed(this.app, file);
   }
 
   /**
@@ -1479,6 +1494,13 @@ export default class IncrementalReadingPlugin extends Plugin {
     });
 
     this.irCommand({
+      id: "import-youtube-topic-from-clipboard",
+      name: "Import YouTube topic from clipboard",
+      icon: "youtube",
+      callback: () => void this.importYouTubeTopicFromClipboard(),
+    });
+
+    this.irCommand({
       id: "mark-folder-as-ir-topics",
       name: "Mark folder notes as IR topics",
       icon: "book-open",
@@ -2118,7 +2140,9 @@ export default class IncrementalReadingPlugin extends Plugin {
           return;
         }
         if (isMediaExtension(file.extension)) {
-          this.addMarkTopicMenuItems(menu, file);
+          if (!this.effectiveIrType(file)) {
+            this.addMarkTopicMenuItems(menu, file);
+          }
           this.addMobileIrFileMenuNav(menu);
           return;
         }
@@ -2129,7 +2153,7 @@ export default class IncrementalReadingPlugin extends Plugin {
           return;
         }
         if (file.extension !== "md") return;
-        const irType = getIrType(this.app, file);
+        const irType = this.effectiveIrType(file);
         if (!irType) {
           this.addMarkTopicMenuItems(menu, file);
           this.addMobileIrFileMenuNav(menu);
@@ -2141,7 +2165,7 @@ export default class IncrementalReadingPlugin extends Plugin {
         this.addIrMenuItem(menu, "set-priority", "Set IR priority", "sliders-horizontal", () => {
           void this.openTreeAndFocusPriorityEditor(file);
         });
-        const dismissed = isDismissed(this.app, file);
+        const dismissed = this.effectiveDismissed(file);
         this.addIrMenuItem(
           menu,
           dismissed ? "restore-element" : "dismiss-element",
@@ -2426,9 +2450,11 @@ export default class IncrementalReadingPlugin extends Plugin {
     try {
       const { state, recentEvents, lastDueChange, createdTimestamps } = await this.ledger.loadView();
       this.irLedgerTypeByPath.clear();
+      this.irLedgerDismissedByPath.clear();
       for (const el of state.elements.values()) {
         if (el.notePath) {
           this.irLedgerTypeByPath.set(el.notePath, el.type);
+          this.irLedgerDismissedByPath.set(el.notePath, Boolean(el.dismissed));
         }
       }
       const load = computeLoad(
@@ -5623,6 +5649,9 @@ export default class IncrementalReadingPlugin extends Plugin {
       [{ kind: "dismiss-set", target: elementId, payload: { dismissed } }],
       {
         beforeReconcile: async () => {
+          if (file) {
+            this.irLedgerDismissedByPath.set(file.path, dismissed);
+          }
           if (file && file.extension === "md" && getIrType(this.app, file) === "item") {
             await quietFrontmatterWrite(
               () => setDismissed(this.app, file, dismissed).then(() => undefined),
@@ -5769,6 +5798,22 @@ export default class IncrementalReadingPlugin extends Plugin {
     if (!this.ledger || !element.anchor) return false;
     if (element.anchor.pdf || isPdfPath(element.anchor.sourcePath)) {
       return false;
+    }
+    if (element.anchor.media) {
+      // Media anchors resolve by URL + timestamps, never by source text,
+      // so a drift flag on one is always spurious; repair it in place.
+      await this.commitLedgerEvents(
+        "re-anchor",
+        [
+          {
+            kind: "anchor-repaired",
+            target: elementId,
+            payload: { anchor: element.anchor },
+          },
+        ],
+        { refreshStatusBar: false },
+      );
+      return true;
     }
 
     const sourceFile = this.app.vault.getAbstractFileByPath(
@@ -8032,7 +8077,7 @@ export default class IncrementalReadingPlugin extends Plugin {
   }
 
   private async toggleDismiss(file: TFile) {
-    const dismiss = !isDismissed(this.app, file);
+    const dismiss = !this.effectiveDismissed(file);
     const elementId =
       (await this.resolveElementIdForFile(file)) ?? elementIdForPath(file.path);
     await this.applyIrDismissChange(elementId, file, dismiss);
@@ -8867,9 +8912,23 @@ export default class IncrementalReadingPlugin extends Plugin {
     const fmCache = this.app.metadataCache.getFileCache(target)?.frontmatter as
       | Record<string, unknown>
       | undefined;
-    const descriptorMedia = parseMediaDescriptorFrontmatter(fmCache);
-    if (descriptorMedia) {
-      await this.markMediaDescriptorNoteAsTopic(target, descriptorMedia, { priority });
+    const descriptor = validateMediaDescriptorFrontmatter(fmCache);
+    if (descriptor.kind === "invalid") {
+      // A malformed descriptor must never fall through to a text topic:
+      // the user declared media intent, so fail loudly and mark nothing.
+      new Notice(
+        `Incremental Reading: ${descriptor.reason} — "${target.basename}" was not marked.`,
+      );
+      return;
+    }
+    if (descriptor.kind === "valid") {
+      await this.markMediaDescriptorNoteAsTopic(target, descriptor.media, {
+        priority: resolveMediaDescriptorPriority(
+          priority,
+          descriptor.priority,
+          this.settings.defaultPriority,
+        ),
+      });
       return;
     }
 
@@ -8911,6 +8970,142 @@ export default class IncrementalReadingPlugin extends Plugin {
     });
   }
 
+  /**
+   * One-step youtube import: read a copied link, guard against importing
+   * the same video twice, then stage the priority in the existing
+   * placement panel. The note is created only on commit, so cancelling
+   * the panel leaves nothing behind.
+   */
+  private async importYouTubeTopicFromClipboard(): Promise<void> {
+    if (!this.ledger) {
+      new Notice("Incremental Reading: ledger is not ready.");
+      return;
+    }
+    let clipText: string;
+    try {
+      clipText = await navigator.clipboard.readText();
+    } catch {
+      new Notice(
+        "Incremental Reading: could not read the clipboard — copy a YouTube link first, then run this again.",
+      );
+      return;
+    }
+    const videoId = findYouTubeVideoIdInText(clipText);
+    if (!videoId) {
+      new Notice(
+        "Incremental Reading: clipboard does not contain a YouTube video link.",
+      );
+      return;
+    }
+    const canonicalUrl = canonicalYouTubeWatchUrl(videoId);
+    const state = await this.ledger.load();
+    const duplicate = findLiveMediaTopicByUrl(state.elements.values(), canonicalUrl);
+    if (duplicate) {
+      new Notice(
+        `Incremental Reading: "${labelFor(duplicate)}" is already an IR topic.`,
+      );
+      if (duplicate.notePath) {
+        const af = this.app.vault.getAbstractFileByPath(duplicate.notePath);
+        if (af instanceof TFile) {
+          void this.app.workspace.getLeaf(true).openFile(af);
+        }
+      }
+      return;
+    }
+    const view = await this.openRightView(
+      IR_PLACEMENT_PRIORITY_VIEW_TYPE,
+      (v): v is IrPlacementPriorityView => v instanceof IrPlacementPriorityView,
+      "the priority panel",
+    );
+    view?.setPrompt({
+      displayText: "Import YouTube topic",
+      icon: "youtube",
+      initial: this.settings.defaultPriority,
+      title: "Import YouTube topic",
+      hint:
+        "The video loads in review only after you click Load external media stream. " +
+        "The number is a placement request; fold projects the final position.",
+      commitLabel: "Create YouTube topic",
+      useDefaultLabel: "Use default",
+      onCommit: (priority) =>
+        void this.createYouTubeTopicFromClipboardUrl(videoId, canonicalUrl, priority),
+    });
+  }
+
+  private async createYouTubeTopicFromClipboardUrl(
+    videoId: string,
+    canonicalUrl: string,
+    priority: number,
+  ): Promise<void> {
+    if (!this.ledger) {
+      new Notice("Incremental Reading: ledger is not ready.");
+      return;
+    }
+    let createdFile: TFile | null = null;
+    const outcome = await commitYouTubeTopicImport({
+      videoId,
+      canonicalUrl,
+      priority,
+      inFlightUrls: this.youtubeImportsInFlight,
+      loadElements: async () => (await this.ledger!.load()).elements.values(),
+      onInvalid: (reason) => {
+        new Notice(`Incremental Reading: ${reason}.`);
+      },
+      onDuplicate: (duplicate) => {
+        new Notice(
+          `Incremental Reading: "${labelFor(duplicate)}" is already an IR topic.`,
+        );
+        if (duplicate.notePath) {
+          const af = this.app.vault.getAbstractFileByPath(duplicate.notePath);
+          if (af instanceof TFile) {
+            void this.app.workspace.getLeaf(true).openFile(af);
+          }
+        }
+      },
+      createAndMarkNote: async ({ media, descriptorPriority }) => {
+        const folder = this.createdTopicFolder();
+        await this.ensureCreatedTopicFolder(folder);
+        const stem = sanitizeCaptureStem(`YouTube ${videoId}`);
+        const path = uniqueMarkdownNotePath(this.app, folder, stem);
+        const file = await this.app.vault.create(path, "");
+        await this.app.fileManager.processFrontMatter(file, (fm) => {
+          fm["ir-media"] = canonicalUrl;
+          fm[IR_KEYS.priority] = priority;
+        });
+        const marked = await this.markMediaDescriptorNoteAsTopic(file, media, {
+          priority: resolveMediaDescriptorPriority(
+            priority,
+            descriptorPriority,
+            this.settings.defaultPriority,
+          ),
+        });
+        if (marked) {
+          createdFile = file;
+        }
+        return marked;
+      },
+    });
+    if (outcome === "created" && createdFile) {
+      await this.app.workspace.getLeaf(true).openFile(createdFile);
+    }
+  }
+
+  /** Extract-folder resolution shared by capture and import creators. */
+  private createdTopicFolder(targetFolder?: string): string {
+    const candidateFolder = (targetFolder ?? this.settings.extractFolder)
+      .trim()
+      .replace(/^\/+|\/+$/g, "");
+    return candidateFolder && isSafeVaultRelativePath(candidateFolder)
+      ? candidateFolder
+      : "";
+  }
+
+  private async ensureCreatedTopicFolder(folder: string): Promise<void> {
+    if (folder && !this.app.vault.getAbstractFileByPath(folder)) {
+      await this.app.vault.createFolder(folder);
+    }
+  }
+
   private async loadIrSkipPaths(): Promise<Set<string>> {
     const skip = new Set<string>(this.irPdfPaths);
     if (this.ledger) {
@@ -8920,7 +9115,11 @@ export default class IncrementalReadingPlugin extends Plugin {
       }
     }
     for (const f of this.app.vault.getMarkdownFiles()) {
-      if (getIrType(this.app, f)) skip.add(f.path);
+      // Descriptor notes still reach folder marking even when they also
+      // declare ir-type, so strict validation can warn about the
+      // conflict instead of the candidate filter silently skipping them.
+      const fm = this.app.metadataCache.getFileCache(f)?.frontmatter;
+      if (getIrType(this.app, f) && !hasMediaDescriptorKeys(fm)) skip.add(f.path);
     }
     return skip;
   }
@@ -8963,10 +9162,45 @@ export default class IncrementalReadingPlugin extends Plugin {
             failures.push(`${ref.path}: already IR or ledger unavailable`);
           }
         } else if (abs.extension === "md") {
-          if (await this.markMarkdownNoteAsLedgerTopic(abs, { silent: true, priority, skipReconcile: true })) {
-            marked += 1;
+          const fm = this.app.metadataCache.getFileCache(abs)?.frontmatter as
+            | Record<string, unknown>
+            | undefined;
+          const descriptor = validateMediaDescriptorFrontmatter(fm);
+          if (descriptor.kind === "invalid") {
+            failures.push(`${ref.path}: ${descriptor.reason}`);
+          } else if (descriptor.kind === "valid") {
+            if (
+              await this.markMediaDescriptorNoteAsTopic(abs, descriptor.media, {
+                priority: resolveMediaDescriptorPriority(
+                  priority,
+                  descriptor.priority,
+                  this.settings.defaultPriority,
+                ),
+                silent: true,
+                skipReconcile: true,
+              })
+            ) {
+              marked += 1;
+            } else {
+              failures.push(`${ref.path}: already IR or ledger unavailable`);
+            }
           } else {
-            failures.push(`${ref.path}: already IR`);
+            const fmPriority =
+              typeof fm?.[IR_KEYS.priority] === "number" &&
+              Number.isFinite(fm[IR_KEYS.priority])
+                ? (fm[IR_KEYS.priority] as number)
+                : undefined;
+            if (
+              await this.markMarkdownNoteAsLedgerTopic(abs, {
+                silent: true,
+                priority: priority ?? fmPriority,
+                skipReconcile: true,
+              })
+            ) {
+              marked += 1;
+            } else {
+              failures.push(`${ref.path}: already IR`);
+            }
           }
         } else {
           failures.push(`${ref.path}: unsupported type`);
@@ -10317,6 +10551,7 @@ export default class IncrementalReadingPlugin extends Plugin {
     if (!this.ledger || !isMediaPath(file.path)) return false;
     const existing = await this.resolveElementIdForFile(file);
     if (existing) {
+      this.irLedgerTypeByPath.set(file.path, "topic");
       if (!opts?.silent) {
         new Notice(`"${file.basename}" is already an IR media topic.`);
       }
@@ -10345,6 +10580,8 @@ export default class IncrementalReadingPlugin extends Plugin {
         ),
       });
       await this.appendCreatedWithPlacement(ev);
+      this.irLedgerTypeByPath.set(file.path, "topic");
+      this.irLedgerDismissedByPath.set(file.path, false);
       await this.ledger.reconcile();
       void this.refreshStatusBar();
       if (!opts?.silent) {
@@ -10364,13 +10601,16 @@ export default class IncrementalReadingPlugin extends Plugin {
 
   private async markMediaDescriptorNoteAsTopic(
     file: TFile,
-    media: ReturnType<typeof parseMediaDescriptorFrontmatter> & object,
-    opts?: { priority?: number },
+    media: MediaSelector,
+    opts?: { priority?: number; silent?: boolean; skipReconcile?: boolean },
   ): Promise<boolean> {
     if (!this.ledger) return false;
     const existing = await this.resolveElementIdForFile(file);
     if (existing) {
-      new Notice(`"${file.basename}" is already an IR topic.`);
+      this.irLedgerTypeByPath.set(file.path, "topic");
+      if (!opts?.silent) {
+        new Notice(`"${file.basename}" is already an IR topic.`);
+      }
       return false;
     }
     const now = Date.now();
@@ -10397,9 +10637,15 @@ export default class IncrementalReadingPlugin extends Plugin {
       ),
     });
     await this.appendCreatedWithPlacement(ev);
-    await this.ledger.reconcile();
+    this.irLedgerTypeByPath.set(file.path, "topic");
+    this.irLedgerDismissedByPath.set(file.path, false);
+    if (!opts?.skipReconcile) {
+      await this.ledger.reconcile();
+    }
     void this.refreshStatusBar();
-    new Notice(`Marked "${file.basename}" as an IR media topic.`);
+    if (!opts?.silent) {
+      new Notice(`Marked "${file.basename}" as an IR media topic.`);
+    }
     return true;
   }
 
@@ -10981,14 +11227,8 @@ export default class IncrementalReadingPlugin extends Plugin {
       const af = this.app.vault.getAbstractFileByPath(existing.notePath);
       if (af instanceof TFile) return af;
     }
-    const candidateFolder = (opts.targetFolder ?? this.settings.extractFolder)
-      .trim()
-      .replace(/^\/+|\/+$/g, "");
-    const folder =
-      candidateFolder && isSafeVaultRelativePath(candidateFolder) ? candidateFolder : "";
-    if (folder && !this.app.vault.getAbstractFileByPath(folder)) {
-      await this.app.vault.createFolder(folder);
-    }
+    const folder = this.createdTopicFolder(opts.targetFolder);
+    await this.ensureCreatedTopicFolder(folder);
     const stem = sanitizeCaptureStem(opts.title);
     const path = uniqueMarkdownNotePath(this.app, folder, stem);
     const file = await this.app.vault.create(path, opts.markdown.trim() + "\n");
