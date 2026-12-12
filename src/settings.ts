@@ -900,9 +900,10 @@ export class IrSettingTab extends PluginSettingTab {
     new Setting(containerEl)
       .setName("Debug logging")
       .setDesc(
-        "Records extra detail about what the plugin does into memory " +
-          "(last 500 events, cleared on restart). Errors are always " +
-          "recorded, even with this off. Nothing is written to your vault.",
+        "Records verbose internal traces into memory (last 500 events, " +
+          "cleared on restart). Coarse plugin actions and errors are always " +
+          "recorded, even with this off; note text, filenames, and paths are " +
+          "never logged, and nothing is written to your vault.",
       )
       .addToggle((toggle) =>
         toggle

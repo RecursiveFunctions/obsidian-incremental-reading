@@ -30,10 +30,16 @@ import {
   diagnostics,
   extractElectronVersion,
   extractObsidianVersion,
+  formatActionBreadcrumb,
   installConsoleErrorTap,
   ISSUE_REPORT_URL,
+  recordWindowError,
+  redactSettingsForBugReport,
+  resolveDiagnosticSurface,
   resolvePlatformLabel,
   safeJsonStringify,
+  wrapCommandCallbacks,
+  wrapHubEntries,
   type BugReportDraft,
   type BugReportMeta,
 } from "./src/ir/diagnostics";
@@ -903,9 +909,27 @@ export default class IncrementalReadingPlugin extends Plugin {
         registerMobileNoteSelectionBar(this, {
           probe: () => this.probeMobileNoteSelection(),
           prepareAction: () => this.captureHubEditorSelection(),
-          onExtract: () => this.runMobileNoteSelectionExtract(),
-          onCloze: () => this.runMobileNoteSelectionCloze(),
-          onClear: () => this.clearMobileNoteSelection(),
+          onExtract: () => {
+            diagnostics.action("mobile", "mobile.selection-bar", {
+              action: "extract",
+              surface: this.currentDiagnosticSurface(),
+            });
+            return this.runMobileNoteSelectionExtract();
+          },
+          onCloze: () => {
+            diagnostics.action("mobile", "mobile.selection-bar", {
+              action: "cloze",
+              surface: this.currentDiagnosticSurface(),
+            });
+            return this.runMobileNoteSelectionCloze();
+          },
+          onClear: () => {
+            diagnostics.action("mobile", "mobile.selection-bar", {
+              action: "clear",
+              surface: this.currentDiagnosticSurface(),
+            });
+            this.clearMobileNoteSelection();
+          },
         }),
       );
       this.register(
@@ -920,6 +944,10 @@ export default class IncrementalReadingPlugin extends Plugin {
     }
 
     this.addRibbonIcon("brain-circuit", "Start IR review", () => {
+      diagnostics.action("ui", "ribbon.invoke", {
+        action: "start-review",
+        surface: this.currentDiagnosticSurface(),
+      });
       void this.startReview();
     });
 
@@ -1920,102 +1948,83 @@ export default class IncrementalReadingPlugin extends Plugin {
         (menu: Menu, editor: Editor, view: MarkdownView) => {
           if (!view.file) return;
           if (Platform.isMobile) {
-            menu.addItem((item) =>
-              item
-                .setTitle("Start IR review")
-                .setIcon("play-circle")
-                .onClick(() => void this.startReview()),
+            this.addIrMenuItem(menu, "start-review", "Start IR review", "play-circle", () =>
+              void this.startReview(),
             );
-            menu.addItem((item) =>
-              item
-                .setTitle("Open IR collection")
-                .setIcon("list-tree")
-                .onClick(() => void this.openTreeView()),
+            this.addIrMenuItem(menu, "open-collection", "Open IR collection", "list-tree", () =>
+              void this.openTreeView(),
             );
           }
-          menu.addItem((item) =>
-            item
-              .setTitle("IR quick actions (radial wheel)…")
-              .setIcon("layout-list")
-              .onClick(() => void this.openIrActionsHub()),
+          this.addIrMenuItem(menu, "open-hub", "IR quick actions (radial wheel)…", "layout-list", () =>
+            void this.openIrActionsHub(),
           );
           const file = view.file;
           const hasSel = editor.getSelection().trim().length > 0;
           if (!hasSel) {
-            // No selection: surface the cursor-driven extracts so the user
-            // never has to select anything for the common "extract this
-            // paragraph / heading" case.
-            menu.addItem((item) =>
-              item
-                .setTitle("Extract paragraph at cursor")
-                .setIcon("pilcrow")
-                .onClick(() =>
-                  void this.extractParagraphAtCursor(editor, file),
-                ),
+            this.addIrMenuItem(
+              menu,
+              "extract-paragraph",
+              "Extract paragraph at cursor",
+              "pilcrow",
+              () => void this.extractParagraphAtCursor(editor, file),
             );
-            menu.addItem((item) =>
-              item
-                .setTitle("Extract heading section at cursor")
-                .setIcon("heading")
-                .onClick(() =>
-                  void this.extractHeadingSectionAtCursor(editor, file),
-                ),
+            this.addIrMenuItem(
+              menu,
+              "extract-heading",
+              "Extract heading section at cursor",
+              "heading",
+              () => void this.extractHeadingSectionAtCursor(editor, file),
             );
             return;
           }
-          menu.addItem((item) =>
-            item
-              .setTitle(
-                this.settings.extractCreatesStandaloneNote
-                  ? "Extract to standalone note"
-                  : "Extract (anchored in source)",
-              )
-              .setIcon("scissors")
-              .onClick(() => void this.extractSelection(editor, file)),
+          this.addIrMenuItem(
+            menu,
+            this.settings.extractCreatesStandaloneNote ? "extract-standalone" : "extract-selection",
+            this.settings.extractCreatesStandaloneNote
+              ? "Extract to standalone note"
+              : "Extract (anchored in source)",
+            "scissors",
+            () => void this.extractSelection(editor, file),
           );
           if (!this.settings.extractCreatesStandaloneNote) {
-            menu.addItem((item) =>
-              item
-                .setTitle("Extract to standalone note")
-                .setIcon("file-plus")
-                .onClick(() =>
-                  void this.extractSelection(editor, file, { promote: true }),
-                ),
+            this.addIrMenuItem(
+              menu,
+              "extract-standalone",
+              "Extract to standalone note",
+              "file-plus",
+              () => void this.extractSelection(editor, file, { promote: true }),
             );
           }
-          menu.addItem((item) =>
-            item
-              .setTitle("Cloze to IR item")
-              .setIcon("brackets")
-              .onClick(() => void this.clozeSelection(editor, file)),
+          this.addIrMenuItem(menu, "cloze-selection", "Cloze to IR item", "brackets", () =>
+            void this.clozeSelection(editor, file),
           );
-          menu.addItem((item) =>
-            item
-              .setTitle("New cloze item (separate note)")
-              .setIcon("copy-plus")
-              .onClick(() => void this.newClozeCardFromSelection(editor, file)),
+          this.addIrMenuItem(
+            menu,
+            "new-cloze-separate",
+            "New cloze item (separate note)",
+            "copy-plus",
+            () => void this.newClozeCardFromSelection(editor, file),
           );
-          menu.addItem((item) =>
-            item
-              .setTitle("Extract every list item in selection")
-              .setIcon("list")
-              .onClick(() =>
-                void this.extractEveryListItemInSelection(editor, file),
-              ),
+          this.addIrMenuItem(
+            menu,
+            "extract-list-items",
+            "Extract every list item in selection",
+            "list",
+            () => void this.extractEveryListItemInSelection(editor, file),
           );
-          menu.addItem((item) =>
-            item
-              .setTitle("Extract every paragraph in selection")
-              .setIcon("align-left")
-              .onClick(() =>
-                void this.extractEveryParagraphInSelection(editor, file),
-              ),
+          this.addIrMenuItem(
+            menu,
+            "extract-paragraphs",
+            "Extract every paragraph in selection",
+            "align-left",
+            () => void this.extractEveryParagraphInSelection(editor, file),
           );
-          menu.addItem((item) =>
-            item
-              .setTitle("Extract every blockquote in selection")
-              .setIcon("quote")
-              .onClick(() => void this.extractEveryBlockquote(editor, file)),
+          this.addIrMenuItem(
+            menu,
+            "extract-blockquotes",
+            "Extract every blockquote in selection",
+            "quote",
+            () => void this.extractEveryBlockquote(editor, file),
           );
         },
       ),
@@ -2075,17 +2084,11 @@ export default class IncrementalReadingPlugin extends Plugin {
     this.registerEvent(
       this.app.workspace.on("file-menu", (menu: Menu, file) => {
         if (file instanceof TFolder) {
-          menu.addItem((item) =>
-            item
-              .setTitle("Mark folder notes as IR topics")
-              .setIcon("book-open")
-              .onClick(() => void this.markFolderAsTopics(file)),
+          this.addIrMenuItem(menu, "mark-folder-topics", "Mark folder notes as IR topics", "book-open", () =>
+            void this.markFolderAsTopics(file),
           );
-          menu.addItem((item) =>
-            item
-              .setTitle("Bulk mark as IR topics…")
-              .setIcon("library")
-              .onClick(() => void this.openBulkMarkView([file])),
+          this.addIrMenuItem(menu, "bulk-mark-topics", "Bulk mark as IR topics…", "library", () =>
+            void this.openBulkMarkView([file]),
           );
           return;
         }
@@ -2103,11 +2106,8 @@ export default class IncrementalReadingPlugin extends Plugin {
           return;
         }
         if (file.extension === "epub" || file.extension === "html" || file.extension === "htm") {
-          menu.addItem((item) =>
-            item
-              .setTitle("Import into Incremental Reading")
-              .setIcon("book-plus")
-              .onClick(() => void this.importEpubOrHtmlDocument(file)),
+          this.addIrMenuItem(menu, "import-document", "Import into Incremental Reading", "book-plus", () =>
+            void this.importEpubOrHtmlDocument(file),
           );
           return;
         }
@@ -2118,26 +2118,19 @@ export default class IncrementalReadingPlugin extends Plugin {
           this.addMobileIrFileMenuNav(menu);
           return;
         }
-        menu.addItem((item) =>
-          item
-            .setTitle("IR quick actions (radial wheel)…")
-            .setIcon("layout-list")
-            .onClick(() => void this.openIrActionsHub()),
+        this.addIrMenuItem(menu, "open-hub", "IR quick actions (radial wheel)…", "layout-list", () =>
+          void this.openIrActionsHub(),
         );
-        menu.addItem((item) =>
-          item
-            .setTitle("Set IR priority")
-            .setIcon("sliders-horizontal")
-            .onClick(() => {
-              void this.openTreeAndFocusPriorityEditor(file);
-            }),
-        );
+        this.addIrMenuItem(menu, "set-priority", "Set IR priority", "sliders-horizontal", () => {
+          void this.openTreeAndFocusPriorityEditor(file);
+        });
         const dismissed = isDismissed(this.app, file);
-        menu.addItem((item) =>
-          item
-            .setTitle(dismissed ? "Restore IR element" : "Dismiss IR element")
-            .setIcon(dismissed ? "rotate-ccw" : "ban")
-            .onClick(() => void this.toggleDismiss(file)),
+        this.addIrMenuItem(
+          menu,
+          dismissed ? "restore-element" : "dismiss-element",
+          dismissed ? "Restore IR element" : "Dismiss IR element",
+          dismissed ? "rotate-ccw" : "ban",
+          () => void this.toggleDismiss(file),
         );
         this.addMobileIrFileMenuNav(menu);
       }),
@@ -2155,11 +2148,8 @@ export default class IncrementalReadingPlugin extends Plugin {
         if (!Array.isArray(files) || files.length === 0) return;
         if (seenBulkMenus.has(menu)) return;
         seenBulkMenus.add(menu);
-        menu.addItem((item) =>
-          item
-            .setTitle("Bulk mark as IR topics…")
-            .setIcon("library")
-            .onClick(() => void this.openBulkMarkView(files)),
+        this.addIrMenuItem(menu, "bulk-mark-topics", "Bulk mark as IR topics…", "library", () =>
+          void this.openBulkMarkView(files),
         );
       }) as Parameters<Plugin["registerEvent"]>[0],
     );
@@ -2167,11 +2157,8 @@ export default class IncrementalReadingPlugin extends Plugin {
     this.registerEvent(
       this.app.workspace.on("file-menu", (menu: Menu, file) => {
         if (!(file instanceof TFile) || !isImageFile(file)) return;
-        menu.addItem((item) =>
-          item
-            .setTitle("Image occlusion items from image")
-            .setIcon("scan")
-            .onClick(() => void this.occlusionFromImageFile(file)),
+        this.addIrMenuItem(menu, "image-occlusion", "Image occlusion items from image", "scan", () =>
+          void this.occlusionFromImageFile(file),
         );
       }),
     );
@@ -2181,28 +2168,40 @@ export default class IncrementalReadingPlugin extends Plugin {
       this.app.workspace.on("pdf-menu" as "file-menu", (menu: Menu) => {
         const sel = findPdfTextSelection(this.app);
         if (!sel) return;
-        menu.addItem((item) =>
-          item
-            .setTitle("Extract selection")
-            .setIcon("scissors")
-            .onClick(() => void this.extractFromPdfSelection(sel)),
+        this.addIrMenuItem(menu, "pdf-extract-selection", "Extract selection", "scissors", () =>
+          void this.extractFromPdfSelection(sel),
         );
       }),
     );
   }
 
-  private addMarkTopicMenuItems(menu: Menu, file: TFile): void {
+  private addIrMenuItem(
+    menu: Menu,
+    action: string,
+    title: string,
+    icon: string,
+    onClick: () => void,
+  ): void {
     menu.addItem((item) =>
       item
-        .setTitle("Mark as IR topic")
-        .setIcon("book-open")
-        .onClick(() => void this.markActiveFileAsTopic(file)),
+        .setTitle(title)
+        .setIcon(icon)
+        .onClick(() => {
+          diagnostics.action("menu", "menu.invoke", {
+            action,
+            surface: this.currentDiagnosticSurface(),
+          });
+          onClick();
+        }),
     );
-    menu.addItem((item) =>
-      item
-        .setTitle("Mark as IR topic with priority…")
-        .setIcon("book-plus")
-        .onClick(() => void this.openMarkWithPriority(file)),
+  }
+
+  private addMarkTopicMenuItems(menu: Menu, file: TFile): void {
+    this.addIrMenuItem(menu, "mark-topic", "Mark as IR topic", "book-open", () =>
+      void this.markActiveFileAsTopic(file),
+    );
+    this.addIrMenuItem(menu, "mark-topic-priority", "Mark as IR topic with priority…", "book-plus", () =>
+      void this.openMarkWithPriority(file),
     );
   }
 
@@ -2215,53 +2214,29 @@ export default class IncrementalReadingPlugin extends Plugin {
   private addMobileIrFileMenuNav(menu: Menu): void {
     if (!Platform.isMobile) return;
     menu.addSeparator();
-    menu.addItem((item) =>
-      item
-        .setTitle("IR quick actions (radial wheel)…")
-        .setIcon("layout-list")
-        .onClick(() => void this.openIrActionsHub()),
+    this.addIrMenuItem(menu, "open-hub", "IR quick actions (radial wheel)…", "layout-list", () =>
+      void this.openIrActionsHub(),
     );
-    menu.addItem((item) =>
-      item
-        .setTitle("Start IR review")
-        .setIcon("play-circle")
-        .onClick(() => void this.startReview()),
+    this.addIrMenuItem(menu, "start-review", "Start IR review", "play-circle", () =>
+      void this.startReview(),
     );
-    menu.addItem((item) =>
-      item
-        .setTitle("Open IR collection")
-        .setIcon("list-tree")
-        .onClick(() => void this.openTreeView()),
+    this.addIrMenuItem(menu, "open-collection", "Open IR collection", "list-tree", () =>
+      void this.openTreeView(),
     );
-    menu.addItem((item) =>
-      item
-        .setTitle("Open IR session log")
-        .setIcon("history")
-        .onClick(() => void this.openSessionView()),
+    this.addIrMenuItem(menu, "open-session-log", "Open IR session log", "history", () =>
+      void this.openSessionView(),
     );
-    menu.addItem((item) =>
-      item
-        .setTitle("Show IR stats")
-        .setIcon("bar-chart-3")
-        .onClick(() => void this.openStatsView()),
+    this.addIrMenuItem(menu, "show-stats", "Show IR stats", "bar-chart-3", () =>
+      void this.openStatsView(),
     );
-    menu.addItem((item) =>
-      item
-        .setTitle("Postpone overdue elements (mercy)")
-        .setIcon("clock")
-        .onClick(() => void this.runMercy()),
+    this.addIrMenuItem(menu, "mercy-postpone", "Postpone overdue elements (mercy)", "clock", () =>
+      void this.runMercy(),
     );
-    menu.addItem((item) =>
-      item
-        .setTitle("Export IR items to Anki TSV")
-        .setIcon("download")
-        .onClick(() => void this.exportAnkiTsv()),
+    this.addIrMenuItem(menu, "export-anki", "Export IR items to Anki TSV", "download", () =>
+      void this.exportAnkiTsv(),
     );
-    menu.addItem((item) =>
-      item
-        .setTitle("Import clipboard as IR topic")
-        .setIcon("clipboard-paste")
-        .onClick(() => void this.bulkImport()),
+    this.addIrMenuItem(menu, "import-clipboard", "Import clipboard as IR topic", "clipboard-paste", () =>
+      void this.bulkImport(),
     );
   }
 
@@ -3429,9 +3404,13 @@ export default class IncrementalReadingPlugin extends Plugin {
               };
         })();
       if (!mapped && held.length === 0) {
-        console.warn(
-          "Incremental Reading: unmapped reading-mode selection:",
-          JSON.stringify(range.toString().slice(0, 200)),
+        diagnostics.warn(
+          "extract",
+          formatActionBreadcrumb("extract.blocked", {
+            surface: "markdown-reading",
+            reason: "unmapped-selection",
+            chars: range.toString().length,
+          }),
         );
         new Notice(
           "Incremental Reading: could not map that selection to the note text. Select a little more or less and try again.",
@@ -3546,6 +3525,12 @@ export default class IncrementalReadingPlugin extends Plugin {
       const created = ev.payload.element as IrElement;
       const promote =
         opts?.promote ?? this.settings.extractCreatesStandaloneNote;
+      const spanCount = opts?.spanCount ?? mapped.spans?.length ?? 1;
+      diagnostics.action("extract", "extract.commit", {
+        surface: this.currentDiagnosticSurface(),
+        mode: promote ? "standalone" : "anchored",
+        spans: spanCount,
+      });
       if (promote) {
         try {
           await this.applyIrPromote(created.id, created);
@@ -3554,7 +3539,6 @@ export default class IncrementalReadingPlugin extends Plugin {
         }
         return true;
       }
-      const spanCount = opts?.spanCount ?? 1;
       new Notice(
         spanCount > 1
           ? `Extracted ${spanCount} spans as one extract (anchored in "${source.basename}").`
@@ -3608,9 +3592,13 @@ export default class IncrementalReadingPlugin extends Plugin {
     // Never flip a Reading-mode view into raw Editor mode on Alt+Z (#153).
     if (!mapped) {
       if (renderedSlice.trim()) {
-        console.warn(
-          "Incremental Reading: unmapped reading-mode cloze selection:",
-          JSON.stringify(renderedSlice.slice(0, 200)),
+        diagnostics.warn(
+          "cloze",
+          formatActionBreadcrumb("cloze.blocked", {
+            surface: "markdown-reading",
+            reason: "unmapped-selection",
+            chars: renderedSlice.length,
+          }),
         );
       }
       new Notice(
@@ -3635,6 +3623,10 @@ export default class IncrementalReadingPlugin extends Plugin {
         body.slice(snapped.end);
       await saveBody(this.app, file, updatedBody);
       mv.contentEl.ownerDocument?.getSelection()?.removeAllRanges();
+      diagnostics.action("cloze", "cloze.commit", {
+        surface: "markdown-reading",
+        mode: "in-place",
+      });
       new Notice(`Added cloze c${n} to "${file.basename}".`);
       return;
     }
@@ -3671,6 +3663,9 @@ export default class IncrementalReadingPlugin extends Plugin {
       snapped.end,
     );
     mv.contentEl.ownerDocument?.getSelection()?.removeAllRanges();
+    diagnostics.action("cloze", "cloze.commit", {
+      surface: "markdown-reading",
+    });
     new Notice(`Cloze item created: "${result.file.basename}".`);
   }
 
@@ -3995,6 +3990,11 @@ export default class IncrementalReadingPlugin extends Plugin {
       this.getActiveReviewView()?.adoptElement(created);
       await this.refreshExtractDecorations();
       this.lastPdfSelection = null;
+      diagnostics.action("pdf", "extract.commit", {
+        surface: "pdf",
+        mode: promote ? "standalone" : "anchored",
+        spans: pdf.segments?.length ?? 1,
+      });
       const pages = (pdf.segments ?? [pdf]).map((g) => g.page);
       new Notice(
         opts?.noticeLabel ??
@@ -4237,7 +4237,6 @@ export default class IncrementalReadingPlugin extends Plugin {
       } catch (e) {
         console.error(
           "Incremental Reading: bulk extract failed for span",
-          span,
           e,
         );
       }
@@ -4453,6 +4452,10 @@ export default class IncrementalReadingPlugin extends Plugin {
     editor.setSelection(fromPos, toPos);
     const n = nextClozeNumber(editor.getValue());
     editor.replaceSelection(wrapCloze(answer, n, hintR.hint));
+    diagnostics.action("cloze", "cloze.commit", {
+      surface: this.currentDiagnosticSurface(),
+      mode: "in-place",
+    });
     new Notice(`Added cloze c${n} to "${source.basename}".`);
   }
 
@@ -5034,6 +5037,12 @@ export default class IncrementalReadingPlugin extends Plugin {
       const leaf = primary ?? this.app.workspace.getLeaf("tab");
       await leaf.setViewState({ type: IR_REVIEW_VIEW_TYPE, active: true });
       this.app.workspace.revealLeaf(leaf);
+      diagnostics.action("review", "review.session", {
+        phase: session.phase ?? (session.isNeural ? "neural" : "due"),
+        queue: session.queue.length,
+        empty: Boolean(session.emptyVault),
+        nothingDue: Boolean(session.nothingDue),
+      });
       return true;
     } catch (e) {
       this.irReviewSession = null;
@@ -5890,10 +5899,33 @@ export default class IncrementalReadingPlugin extends Plugin {
     });
   }
 
-  /** `addCommand`, remembering the command for the help view. */
+  private currentDiagnosticSurface(): string {
+    try {
+      const view = this.app.workspace.getMostRecentLeaf()?.view;
+      const viewType = view?.getViewType();
+      if (view instanceof MarkdownView) {
+        if (view.getMode() === "preview") {
+          return resolveDiagnosticSurface(viewType, "reading");
+        }
+        const state = view.getState() as { source?: boolean } | undefined;
+        return resolveDiagnosticSurface(
+          viewType,
+          state?.source === true ? "source" : "live-preview",
+        );
+      }
+      return resolveDiagnosticSurface(viewType);
+    } catch {
+      return "other";
+    }
+  }
+
+  /** `addCommand`, remembering the command for the help view and wrapping callbacks for diagnostics. */
   private irCommand(command: Command): void {
-    this.irCommands.push(command);
-    this.addCommand(command);
+    const wrapped = wrapCommandCallbacks(command, diagnostics, () =>
+      this.currentDiagnosticSurface(),
+    );
+    this.irCommands.push(wrapped);
+    this.addCommand(wrapped);
   }
 
   private async openRightView<V>(
@@ -6006,10 +6038,32 @@ export default class IncrementalReadingPlugin extends Plugin {
 
   /** Open the mobile capture sheet programmatically (#65). */
   private mobileOpenCaptureSheet(): void {
+    diagnostics.action("mobile", "mobile.capture", {
+      action: "open",
+      surface: this.currentDiagnosticSurface(),
+    });
     openMobileCaptureSheet({
-      createExtract: (text) => this.mobileCreateExtract(text),
-      createCloze: (text, hint) => this.mobileCreateCloze(text, hint),
-      createTopic: (text, title) => this.mobileCreateTopic(text, title),
+      createExtract: (text) => {
+        diagnostics.action("mobile", "mobile.capture", {
+          action: "submit",
+          kind: "extract",
+        });
+        return this.mobileCreateExtract(text);
+      },
+      createCloze: (text, hint) => {
+        diagnostics.action("mobile", "mobile.capture", {
+          action: "submit",
+          kind: "item",
+        });
+        return this.mobileCreateCloze(text, hint);
+      },
+      createTopic: (text, title) => {
+        diagnostics.action("mobile", "mobile.capture", {
+          action: "submit",
+          kind: "topic",
+        });
+        return this.mobileCreateTopic(text, title);
+      },
     });
   }
 
@@ -8029,12 +8083,24 @@ export default class IncrementalReadingPlugin extends Plugin {
     if (mv?.file && mv.editor) {
       this.restoreHubSelection(mv.file, mv.editor);
     }
-    const entries = await this.buildIrHubEntries();
+    const rawEntries = await this.buildIrHubEntries();
     const coarse =
       typeof window !== "undefined" &&
       typeof window.matchMedia === "function" &&
       window.matchMedia("(pointer: coarse)").matches;
-    if (Platform.isMobile || coarse || window.innerWidth < 640) {
+    const isSheet = Platform.isMobile || coarse || window.innerWidth < 640;
+    const hubMode = isSheet ? "sheet" : "radial";
+    const surface = this.currentDiagnosticSurface();
+    diagnostics.action("hub", "hub.open", {
+      surface,
+      mode: hubMode,
+      entries: rawEntries.length,
+    });
+    const entries = wrapHubEntries(rawEntries, diagnostics, {
+      mode: hubMode,
+      surface,
+    });
+    if (isSheet) {
       openMobileHubSheet(entries, {
         dueCount: getWorkspaceIrFabDue(),
         onQuickCapture: () => this.mobileOpenCaptureSheet(),
@@ -8558,6 +8624,11 @@ export default class IncrementalReadingPlugin extends Plugin {
       return;
     }
     await this.recordElement(result.file);
+    if (/cloze/i.test(verb)) {
+      diagnostics.action("cloze", "cloze.commit", {
+        surface: this.currentDiagnosticSurface(),
+      });
+    }
     new Notice(`${verb} "${result.file.basename}".`);
     await this.app.workspace.getLeaf(true).openFile(result.file);
   }
@@ -8793,8 +8864,8 @@ export default class IncrementalReadingPlugin extends Plugin {
           failures.push(`${ref.path}: unsupported type`);
         }
       } catch (e) {
-        console.error("Incremental Reading: bulk mark failed", ref.path, e);
-        failures.push(`${ref.path}: error`);
+        console.error("Incremental Reading: bulk mark failed", e);
+        failures.push("error");
       }
     }
     if (this.ledger) {
@@ -8809,9 +8880,12 @@ export default class IncrementalReadingPlugin extends Plugin {
       `Marked ${marked} note${marked === 1 ? "" : "s"}${scopeSuffix} as IR topics${skipBit}.`,
     );
     if (failures.length > 0) {
-      console.warn(
-        "Incremental Reading: bulk mark runtime failures",
-        failures.slice(0, 20),
+      diagnostics.warn(
+        "topic",
+        formatActionBreadcrumb("topic.bulk-mark", {
+          marked,
+          failed: failures.length,
+        }),
       );
     }
     this.getTreeView()?.refresh();
@@ -9541,6 +9615,10 @@ export default class IncrementalReadingPlugin extends Plugin {
   ): Promise<void> {
     const png = await cropPdfPage(page, rect);
     if (!png) {
+      diagnostics.action("pdf", "pdf.region", {
+        mode,
+        outcome: "unrendered",
+      });
       new Notice(
         "Incremental Reading: that page is not rendered yet. Scroll it into view and try again.",
       );
@@ -9559,6 +9637,11 @@ export default class IncrementalReadingPlugin extends Plugin {
         },
         { key: file.path, kind: "pdf", pdfPath: file.path },
       );
+      diagnostics.action("pdf", "pdf.region", {
+        mode: "cart",
+        outcome: "held",
+        page: pageN,
+      });
       return;
     }
     const attachmentPath = await this.getAvailableAttachmentPathSafe(
@@ -9673,6 +9756,9 @@ export default class IncrementalReadingPlugin extends Plugin {
         this.createOcclusionCards(image, parent, rects, mode, polygons),
     });
     this.app.workspace.revealLeaf(leaf);
+    diagnostics.action("occlusion", "occlusion.open", {
+      mode: this.settings.occlusionDefaultMode,
+    });
   }
 
   private async createOcclusionCards(
@@ -9706,6 +9792,10 @@ export default class IncrementalReadingPlugin extends Plugin {
       made += 1;
     }
     if (made > 0) {
+      diagnostics.action("occlusion", "occlusion.commit", {
+        mode,
+        created: made,
+      });
       new Notice(
         `Created ${made} image occlusion item${made === 1 ? "" : "s"} under "${parent.basename}".`,
       );
@@ -9863,23 +9953,22 @@ export default class IncrementalReadingPlugin extends Plugin {
     const parent = source;
     const menu = new Menu();
     const cartTarget = this.cartTargetForSource(parent, el);
-    menu.addItem((item) =>
-      item
-        .setTitle("Add image to bundle")
-        .setIcon("image")
-        .onClick(() => void this.addImageToCart(parent, image, cartTarget)),
+    this.addIrMenuItem(menu, "image-add-bundle", "Add image to bundle", "image", () =>
+      void this.addImageToCart(parent, image, cartTarget),
     );
-    menu.addItem((item) =>
-      item
-        .setTitle("Add image region to bundle (drag a rectangle)")
-        .setIcon("crop")
-        .onClick(() => void this.addImageRegionToCart(parent, image, el, cartTarget)),
+    this.addIrMenuItem(
+      menu,
+      "image-region-bundle",
+      "Add image region to bundle (drag a rectangle)",
+      "crop",
+      () => void this.addImageRegionToCart(parent, image, el, cartTarget),
     );
-    menu.addItem((item) =>
-      item
-        .setTitle("Image occlusion items from this image")
-        .setIcon("scan")
-        .onClick(() => void this.openOcclusionEditor(image, parent)),
+    this.addIrMenuItem(
+      menu,
+      "image-occlusion",
+      "Image occlusion items from this image",
+      "scan",
+      () => void this.openOcclusionEditor(image, parent),
     );
     menu.showAtMouseEvent(evt);
   }
@@ -10507,21 +10596,24 @@ export default class IncrementalReadingPlugin extends Plugin {
     diagnostics.enabled = this.settings.debugLogging;
     this.register(installConsoleErrorTap(diagnostics));
     this.registerDomEvent(window, "error", (event: ErrorEvent) => {
-      diagnostics.error(
-        "window",
-        event.error
-          ? `${event.error.message ?? "error"}\n${event.error.stack ?? ""}`
-          : `${event.message} @ ${event.filename}:${event.lineno}:${event.colno}`,
-      );
+      recordWindowError(diagnostics, {
+        error: event.error,
+        message: event.message,
+        filename: event.filename,
+        lineno: event.lineno,
+        colno: event.colno,
+      });
     });
     this.registerDomEvent(window, "unhandledrejection", (event: PromiseRejectionEvent) => {
-      const reason = event.reason;
-      diagnostics.error(
-        "window",
-        `unhandled rejection: ${
-          reason instanceof Error ? reason.stack ?? reason.message : String(reason)
-        }`,
-      );
+      recordWindowError(diagnostics, {
+        reason: event.reason,
+        unhandledRejection: true,
+      });
+    });
+    diagnostics.action("lifecycle", "plugin.load", {
+      scheduler: this.settings.primaryScheduler,
+      scale: this.settings.gradingScale,
+      mobile: Boolean(Platform.isMobile),
     });
     diagnostics.info("startup", `Incremental Reading v${this.manifest.version} loaded`);
   }
@@ -10568,13 +10660,6 @@ export default class IncrementalReadingPlugin extends Plugin {
       }
     )?.plugins;
 
-    let vaultName = "unknown";
-    try {
-      vaultName = this.app.vault.getName() || "unknown";
-    } catch {
-      // Fall back to "unknown" if vault adapter threw.
-    }
-
     let dueCount: number | undefined;
     try {
       dueCount = getWorkspaceIrFabDue();
@@ -10591,13 +10676,19 @@ export default class IncrementalReadingPlugin extends Plugin {
         ? `${window.innerWidth}x${window.innerHeight} @${window.devicePixelRatio || 1}x`
         : undefined;
 
+    const redactedSettings = redactSettingsForBugReport(
+      (this.settings ?? {}) as unknown as Record<string, unknown>,
+      DEFAULT_SETTINGS as unknown as Record<string, unknown>,
+    );
+    const reviewSession = this.getActiveReviewView()?.getDiagnosticState();
+    const heldSelectionCount = this.multiSelect.pending.size;
+
     const entries = diagnostics.snapshot();
     const meta: BugReportMeta = {
       pluginVersion: this.manifest?.version || "unknown",
       obsidianVersion: extractObsidianVersion(appPlugins, ua, apiVersion),
       platform: resolvePlatformLabel(Platform, ua),
       userAgent: ua,
-      vaultName,
       capturedAt: new Date().toISOString(),
       activeView,
       markdownMode,
@@ -10609,14 +10700,16 @@ export default class IncrementalReadingPlugin extends Plugin {
         appPlugins?.enabledPlugins instanceof Set ? appPlugins.enabledPlugins.size : undefined,
       trackedNotes: { topics, extracts, items },
       dueCount,
+      ...(reviewSession ? { reviewSession } : {}),
+      heldSelectionCount,
       scheduler: this.settings?.primaryScheduler,
       gradingScale: this.settings?.gradingScale,
       debugLogging: Boolean(this.settings?.debugLogging),
       settingsOverrides: computeSettingsOverrides(
-        (this.settings ?? {}) as unknown as Record<string, unknown>,
+        redactedSettings,
         DEFAULT_SETTINGS as unknown as Record<string, unknown>,
       ),
-      settingsJson: safeJsonStringify(this.settings, 2),
+      settingsJson: safeJsonStringify(redactedSettings, 2),
     };
 
     let url = ISSUE_REPORT_URL;
@@ -11090,8 +11183,7 @@ export default class IncrementalReadingPlugin extends Plugin {
           trashed++;
         } catch (e) {
           console.error(
-            "Incremental Reading: nuke could not trash",
-            file.path,
+            "Incremental Reading: nuke could not trash note",
             e,
           );
         }

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Report a bug** now includes a privacy-safe trail of recent Incremental Reading commands, quick-action menus, review steps, and active review state even when Debug logging is off, separates console errors from other plugins like BRAT so they do not crowd out your report, and strips filenames, vault paths, vault names, custom folder names, URLs, and selected text.
+
 ## [0.18.3] - 2026-12-08
 
 ### Fixed
