@@ -51,7 +51,13 @@ import {
   type BodyHeldSelection,
   type HeldSelection,
 } from "./ir/multi-select";
-import { bundleTextLength, bundleTextSpans } from "./ir/bundle";
+import {
+  bundleTextLength,
+  bundleTextSpans,
+  filterBundleItemsByExtractedRanges,
+  reviewBundleCoverageElements,
+  resolvedExtractRangesForSource,
+} from "./ir/bundle";
 import { resolveSpanSeparator } from "./ir/separator";
 import { findImageEmbedRange } from "./ir/image-embed";
 import { joinSelectionTexts } from "./ir/pdf-canvas";
@@ -6566,6 +6572,32 @@ export class IrReviewView extends ItemView {
     return this.runAction(() => this.handleExtractNow(opts));
   }
 
+  /** Filter a slot bundle against fresh Review body and ledger state. */
+  public async filterBundleItems(
+    items: ReadonlyArray<HeldSelection>,
+    slotId?: string,
+  ): Promise<{ items: HeldSelection[]; skippedBodyCount: number } | null> {
+    const slot = this.current;
+    if (!slot || (slotId && slot.id !== slotId)) return null;
+    const sourcePath = slot.file?.path ?? this.resolveProvenanceSourcePath(slot);
+    if (!sourcePath) return null;
+    const state = await this.ledger.load();
+    const current = this.current;
+    if (!current || current.id !== slot.id) return null;
+    return filterBundleItemsByExtractedRanges(
+      items,
+      resolvedExtractRangesForSource(
+        reviewBundleCoverageElements(
+          state.elements.values(),
+          slot.id,
+          Boolean(slot.file),
+        ),
+        sourcePath,
+        this.currentRaw,
+      ),
+    );
+  }
+
   /**
    * Commit the selection bundle for the current card as one extract. Items
    * may mix card-body text, whole images, and rasterized regions; the card
@@ -6584,6 +6616,7 @@ export class IrReviewView extends ItemView {
      */
     items?: ReadonlyArray<HeldSelection>,
     priorityOverride?: number,
+    hostSkippedBodyCount = 0,
   ): Promise<boolean> {
     const slot = this.current;
     if (!slot || !body.trim()) {
@@ -6606,11 +6639,11 @@ export class IrReviewView extends ItemView {
       return false;
     }
     const bodyBeforeExtract = this.currentRaw;
-    // One list for body, anchor, text length, and spans: the merged
-    // held+live set the host built the body from, never a re-read of the
-    // held set that would drop the live span from every input but the text.
-    const cartItems = items ?? this.multiSelect?.pending.list() ?? [];
-    // Anchor on the first item, whatever its kind, exactly like the note path.
+    // The host passes the filtered snapshot used to build `body`; never re-read
+    // pending state here or body/anchors can diverge across an await.
+    const cartItems = [...(items ?? this.multiSelect?.pending.list() ?? [])];
+    const skippedBodyCount = hostSkippedBodyCount;
+    // Anchor on the first retained item, whatever its kind, exactly like the note path.
     const first = cartItems[0];
     let selStart = 0;
     let selEnd = 0;
@@ -6695,7 +6728,11 @@ export class IrReviewView extends ItemView {
       this.dirtyElementIds.add(created.id);
       this.elementsById.set(created.id, created);
       this.multiSelect?.clear();
-      this.flash(`Bundled · ${this.remainingInSession()} left`);
+      this.flash(
+        skippedBodyCount > 0
+          ? `Bundled · skipped ${skippedBodyCount} already extracted part${skippedBodyCount === 1 ? "" : "s"} · ${this.remainingInSession()} left`
+          : `Bundled · ${this.remainingInSession()} left`,
+      );
       this.onChange?.();
       // The extract is recorded; anything below is cosmetic and must not
       // make the host roll the extract's attachments back.

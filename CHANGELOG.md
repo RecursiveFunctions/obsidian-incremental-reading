@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Multi-part extracts in Reading view and Review now keep new selections when another selected part was already extracted, skip the old part without duplicating it, and report what was skipped.
+
 ## [0.18.3] - 2026-12-08
 
 ### Fixed
