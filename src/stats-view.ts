@@ -50,6 +50,11 @@ import {
   simulateLongHorizonWorkloadAsync,
   type WorkloadSimulationResult,
 } from "./ir/sm20-analytics";
+import {
+  computeRdevCalibration,
+  rdevDrillDown,
+  type RdevDrillDownFilter,
+} from "./ir/rdev-calibration";
 import { computeSm20SincHeatmap20x20 } from "./ir/sm20-reading-tools";
 import {
   buildActionablePriorityFiBuckets,
@@ -118,6 +123,7 @@ export class IrStatsView extends ItemView {
   }
 
   async onClose(): Promise<void> {
+    this.rdevDrill = null;
     this.fitCancelled = true;
     this.simRenderGeneration += 1;
     this.pendingRefreshWhileHidden = false;
@@ -165,6 +171,7 @@ export class IrStatsView extends ItemView {
   private leechMaxInterval = DEFAULT_LEECH_CRITERIA.maxLapseIntervalDays;
   private leechMaxPostpones = DEFAULT_LEECH_CRITERIA.maxPostpones;
   private activeTab: StatsTabId = "overview";
+  private rdevDrill: RdevDrillDownFilter | null = null;
   private simHorizonDays = 365;
   private simDailyCapacity = 60;
   private simNewItemsPerDay = 5;
@@ -300,6 +307,7 @@ export class IrStatsView extends ItemView {
       this.renderScheduler(body, events, state);
       this.renderSm20SincHeatmap(body);
       this.renderCalibrationBenchmark(body, events);
+      this.renderRdevCalibration(body, events, state);
       this.renderPriorityForgettingIndex(body, priorityGrades, elements);
     }
   }
@@ -1462,6 +1470,164 @@ export class IrStatsView extends ItemView {
           `Pred ${(b.predictedMean * 100).toFixed(1)}% vs Actual ${(b.actualRecallRate * 100).toFixed(1)}%`,
         ]),
       );
+    }
+  }
+
+  /**
+   * R-dev calibration grid (#167): observed Good/Easy rate vs predicted R
+   * per Arena scheduler and per priority decile, with verdict badges and a
+   * click drill-down to the raw reviews behind a cell.
+   */
+  private renderRdevCalibration(
+    body: HTMLElement,
+    events: readonly IrEvent[],
+    state: LogState,
+  ): void {
+    const opts = {
+      matrix: this.host.getSm20Matrix?.(),
+      arenaWeights: this.host.settings.sm20ArenaWeights,
+      desiredRetention: this.host.settings.desiredRetention,
+      priorityByElement: new Map(
+        Array.from(state.elements.values()).map((el) => [el.id, el.priority] as const),
+      ),
+    };
+    const grid = computeRdevCalibration(events, opts);
+    const section = body.createDiv({ cls: "ir-stats-section" });
+    section.createDiv({
+      cls: "ir-stats-section-title",
+      text: `Algorithm Arena R-dev calibration (${grid.sampleCount} reviews)`,
+    });
+    if (grid.sampleCount === 0) {
+      section.createDiv({
+        cls: "ir-stats-note",
+        text: "No scored follow-up reviews yet. R-dev appears here once reviewed cards come back for a scheduled repetition.",
+      });
+      return;
+    }
+    section.createDiv({
+      cls: "ir-stats-note",
+      text: "Observed counts Good/Easy only. R-dev = observed - predicted: positive means cards are easier than predicted, negative means harder. Click a scheduler or decile for its raw reviews.",
+    });
+
+    const fmtPct = (v: number | null) => (v === null ? "-" : `${(v * 100).toFixed(1)}%`);
+    const fmtRdev = (v: number | null) => {
+      if (v === null) return "-";
+      const pp = v * 100;
+      return `${pp > 0 ? "+" : ""}${pp.toFixed(1)}pp`;
+    };
+    const sameFilter = (f: RdevDrillDownFilter | null) =>
+      f !== null &&
+      this.rdevDrill !== null &&
+      f.kind === this.rdevDrill.kind &&
+      ((f.kind === "scheduler" && this.rdevDrill.kind === "scheduler" && f.scheduler === this.rdevDrill.scheduler) ||
+        (f.kind === "decile" && this.rdevDrill.kind === "decile" && f.decile === this.rdevDrill.decile));
+    const toggleDrill = (f: RdevDrillDownFilter) => {
+      this.rdevDrill = sameFilter(f) ? null : f;
+      if (this.cachedSnapshot) {
+        this.renderFromSnapshot(this.cachedSnapshot.state, this.cachedSnapshot.events);
+      } else {
+        void this.render();
+      }
+    };
+
+    const schedulerList = section.createDiv({ cls: "ir-rdev-grid" });
+    for (const s of grid.byScheduler) {
+      const filter: RdevDrillDownFilter = { kind: "scheduler", scheduler: s.scheduler };
+      const active = sameFilter(filter);
+      const row = schedulerList.createEl("button", {
+        cls: `ir-rdev-row${active ? " is-active" : ""}`,
+        type: "button",
+        attr: {
+          "aria-expanded": String(active),
+          title: `Show raw reviews for ${s.label}`,
+        },
+      });
+      row.createSpan({ cls: "ir-rdev-label", text: s.label });
+      row.createSpan({
+        cls: "ir-rdev-values",
+        text: `Obs ${fmtPct(s.observedRetention)} · Pred ${fmtPct(s.predictedRetention)} · R-dev ${fmtRdev(s.rDev)} (n=${s.count})`,
+      });
+      row.createSpan({
+        cls: `ir-rdev-badge ir-rdev-badge--${s.verdict.split(" ").join("-")}`,
+        text: s.verdict,
+      });
+      row.addEventListener("click", () => toggleDrill(filter));
+    }
+
+    section.createDiv({
+      cls: "ir-stats-note",
+      text: "By priority decile (predicted is the Arena blend):",
+    });
+    const decileList = section.createDiv({ cls: "ir-rdev-grid" });
+    for (const d of grid.byDecile) {
+      const filter: RdevDrillDownFilter = { kind: "decile", decile: d.decile };
+      const active = sameFilter(filter);
+      const row = decileList.createEl("button", {
+        cls: `ir-rdev-row${active ? " is-active" : ""}`,
+        type: "button",
+        attr: {
+          "aria-expanded": String(active),
+          title:
+            d.count > 0
+              ? `Show raw reviews for priority ${d.label}`
+              : `No scored reviews at priority ${d.label}`,
+          ...(d.count === 0 ? { disabled: "true" } : {}),
+        },
+      });
+      row.createSpan({ cls: "ir-rdev-label", text: d.label });
+      row.createSpan({
+        cls: "ir-rdev-values",
+        text:
+          d.count === 0
+            ? "n=0"
+            : `Obs ${fmtPct(d.observedRetention)} · Pred ${fmtPct(d.predictedRetention)} · R-dev ${fmtRdev(d.rDev)} (n=${d.count})`,
+      });
+      row.addEventListener("click", () => toggleDrill(filter));
+    }
+
+    if (!this.rdevDrill) return;
+    const drill = this.rdevDrill;
+    const rows = rdevDrillDown(grid.observations, drill, opts);
+    const panel = section.createDiv({ cls: "ir-rdev-drill" });
+    const heading =
+      drill.kind === "scheduler"
+        ? `${grid.byScheduler.find((s) => s.scheduler === drill.scheduler)?.label ?? drill.scheduler} reviews (${rows.length})`
+        : `Priority ${grid.byDecile[drill.decile]?.label ?? drill.decile} reviews (${rows.length})`;
+    panel.createDiv({ cls: "ir-stats-note", text: heading });
+    if (rows.length === 0) {
+      panel.createDiv({ cls: "ir-stats-note", text: "No raw reviews in this cell." });
+      return;
+    }
+    const shown = rows.slice(0, 50);
+    const table = panel.createEl("table", { cls: "ir-stats-table ir-rdev-table" });
+    const head = table.createEl("tr");
+    for (const h of ["Card", "Last review", "Grade", "Predicted R", ""]) {
+      head.createEl("th", { text: h });
+    }
+    for (const r of shown) {
+      const tr = table.createEl("tr");
+      tr.createEl("td", { cls: "ir-rdev-id", text: r.elementId });
+      tr.createEl("td", { text: formatLocalDateMs(r.reviewTs) });
+      tr.createEl("td", { text: r.gradeLabel });
+      tr.createEl("td", { text: `${(r.predictedR * 100).toFixed(1)}%` });
+      const actionTd = tr.createEl("td");
+      const el = state.elements.get(r.elementId);
+      if (this.host.openElement && el) {
+        const openBtn = actionTd.createEl("button", {
+          cls: "ir-stats-triage-btn",
+          type: "button",
+          text: "Open",
+        });
+        openBtn.addEventListener("click", () => {
+          void this.host.openElement!(el.id, el.notePath ?? el.anchor?.sourcePath);
+        });
+      }
+    }
+    if (rows.length > shown.length) {
+      panel.createDiv({
+        cls: "ir-stats-note",
+        text: `Showing ${shown.length} of ${rows.length} most recent reviews.`,
+      });
     }
   }
 

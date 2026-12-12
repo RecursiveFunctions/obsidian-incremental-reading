@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Stats (Models tab) now shows an Algorithm Arena R-dev calibration grid: observed Good/Easy rate vs predicted retention per scheduler (SM-2, SM-15, SM-19, SM-20, FSRS) and per priority decile, with a verdict badge per scheduler and a click drill-down to the raw reviews behind each cell.
 - PDF region extracts now paint a highlight in the source PDF, including mixed and multi-image bundles.
 
 ### Fixed
