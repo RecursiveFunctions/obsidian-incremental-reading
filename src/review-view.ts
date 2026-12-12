@@ -6883,16 +6883,28 @@ export class IrReviewView extends ItemView {
       }
     }
     if (!live && held.length === 0) {
+      const surfaceTag = isContextSurface ? "review-source-context" : "review-body";
       if (renderedText.trim()) {
+        const reason = nonHostDom ?? "unmapped-selection";
+        diagnostics.recordSelection({
+          surface: surfaceTag,
+          stage: "host-dom-gate",
+          fallback: reason,
+        });
         diagnostics.warn(
           "extract",
           formatActionBreadcrumb("extract.blocked", {
             surface: isContextSurface ? "review-context" : "review",
-            reason: nonHostDom ?? "unmapped-selection",
+            reason,
             chars: renderedText.length,
           }),
         );
       } else {
+        diagnostics.recordSelection({
+          surface: surfaceTag,
+          stage: "capture",
+          noSelectionReason: "empty-selection",
+        });
         diagnostics.action("extract", "extract.blocked", {
           surface: isContextSurface ? "review-context" : "review",
           reason: "empty-selection",
@@ -7139,16 +7151,28 @@ export class IrReviewView extends ItemView {
       }
     }
     if (!resolved) {
+      const surfaceTag = isContextSurface ? "review-source-context" : "review-body";
       if (renderedText.trim()) {
+        const reason = nonHostDom ?? "unmapped-selection";
+        diagnostics.recordSelection({
+          surface: surfaceTag,
+          stage: "host-dom-gate",
+          fallback: reason,
+        });
         diagnostics.warn(
           "cloze",
           formatActionBreadcrumb("cloze.blocked", {
             surface: isContextSurface ? "review-context" : "review",
-            reason: nonHostDom ?? "unmapped-selection",
+            reason,
             chars: renderedText.length,
           }),
         );
       } else {
+        diagnostics.recordSelection({
+          surface: surfaceTag,
+          stage: "capture",
+          noSelectionReason: "empty-selection",
+        });
         diagnostics.action("cloze", "cloze.blocked", {
           surface: isContextSurface ? "review-context" : "review",
           reason: "empty-selection",

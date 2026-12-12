@@ -118,6 +118,22 @@ const CANONICAL_KEY_RANK = new Map<string, number>(
 export type ActionFieldValue = string | number | boolean | null | undefined;
 export type ActionFields = Readonly<Record<string, ActionFieldValue>>;
 
+export interface SelectionDiagnosticInput {
+  surface?: string;
+  stage?: string;
+  fallback?: string;
+  noSelectionReason?: string;
+}
+
+export interface SelectionDiagnosticCounters {
+  bySurface: Record<string, number>;
+  byStage: Record<string, number>;
+  byFallback: Record<string, number>;
+  byNoSelectionReason: Record<string, number>;
+}
+
+const MAX_SELECTION_COUNTER_KEYS = 64;
+
 const SAFE_EVENT_NAME_RE = /^[a-z][a-z0-9._-]{0,63}$/;
 const SAFE_COARSE_TOKEN_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 const INTERNAL_OPAQUE_ID_PREFIX_RE = /^(?:el|ev|cap|dev)[_-]|^sm-media-/;
@@ -282,8 +298,40 @@ export function truncateMessage(text: string, max = MAX_MESSAGE_CHARS): string {
   return clean.slice(0, cut) + "…";
 }
 
+function sanitizeSelectionCounterKey(raw: string | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (
+    FORBIDDEN_OBJECT_KEYS.has(trimmed) ||
+    !SAFE_COARSE_TOKEN_RE.test(trimmed) ||
+    INTERNAL_OPAQUE_ID_PREFIX_RE.test(trimmed)
+  ) {
+    return "redacted";
+  }
+  return trimmed;
+}
+
+function incrementCounter(bucket: Record<string, number>, raw: string | undefined): void {
+  const key = sanitizeSelectionCounterKey(raw);
+  if (!key) return;
+  if (Object.prototype.hasOwnProperty.call(bucket, key)) {
+    bucket[key] = (bucket[key] ?? 0) + 1;
+    return;
+  }
+  if (Object.keys(bucket).length >= MAX_SELECTION_COUNTER_KEYS) {
+    bucket["other"] = (bucket["other"] ?? 0) + 1;
+    return;
+  }
+  bucket[key] = 1;
+}
+
 export class DiagnosticRing {
   private entries: DiagnosticEntry[] = [];
+  private selectionBySurface: Record<string, number> = {};
+  private selectionByStage: Record<string, number> = {};
+  private selectionByFallback: Record<string, number> = {};
+  private selectionByNoSelectionReason: Record<string, number> = {};
   /** Verbose (debug/info) tracing; action breadcrumbs, warnings, and errors are recorded regardless. */
   enabled = false;
 
@@ -423,8 +471,33 @@ export class DiagnosticRing {
     return this.entries.length;
   }
 
+  recordSelection(event: SelectionDiagnosticInput): void {
+    try {
+      if (!event || typeof event !== "object") return;
+      incrementCounter(this.selectionBySurface, event.surface);
+      incrementCounter(this.selectionByStage, event.stage);
+      incrementCounter(this.selectionByFallback, event.fallback);
+      incrementCounter(this.selectionByNoSelectionReason, event.noSelectionReason);
+    } catch {
+      // Diagnostics must never interrupt user actions.
+    }
+  }
+
+  selectionCounters(): SelectionDiagnosticCounters {
+    return {
+      bySurface: { ...this.selectionBySurface },
+      byStage: { ...this.selectionByStage },
+      byFallback: { ...this.selectionByFallback },
+      byNoSelectionReason: { ...this.selectionByNoSelectionReason },
+    };
+  }
+
   clear(): void {
     this.entries = [];
+    this.selectionBySurface = {};
+    this.selectionByStage = {};
+    this.selectionByFallback = {};
+    this.selectionByNoSelectionReason = {};
   }
 }
 

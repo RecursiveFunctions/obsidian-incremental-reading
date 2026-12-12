@@ -3446,14 +3446,20 @@ export default class IncrementalReadingPlugin extends Plugin {
       });
       const mapped = hostRes.kind === "mapped" ? hostRes : null;
       if (!mapped && held.length === 0) {
+        const reason =
+          hostRes.kind === "blocked-non-host"
+            ? hostRes.domClassification.kind
+            : "unmapped-selection";
+        diagnostics.recordSelection({
+          surface: "markdown-reading",
+          stage: "host-dom-gate",
+          fallback: reason,
+        });
         diagnostics.warn(
           "extract",
           formatActionBreadcrumb("extract.blocked", {
             surface: "markdown-reading",
-            reason:
-              hostRes.kind === "blocked-non-host"
-                ? hostRes.domClassification.kind
-                : "unmapped-selection",
+            reason,
             chars: range.toString().length,
           }),
         );
@@ -3677,14 +3683,20 @@ export default class IncrementalReadingPlugin extends Plugin {
     // Never flip a Reading-mode view into raw Editor mode on Alt+Z (#153).
     if (!mapped) {
       if (renderedSlice.trim()) {
+        const reason =
+          hostRes.kind === "blocked-non-host"
+            ? hostRes.domClassification.kind
+            : "unmapped-selection";
+        diagnostics.recordSelection({
+          surface: "markdown-reading",
+          stage: "host-dom-gate",
+          fallback: reason,
+        });
         diagnostics.warn(
           "cloze",
           formatActionBreadcrumb("cloze.blocked", {
             surface: "markdown-reading",
-            reason:
-              hostRes.kind === "blocked-non-host"
-                ? hostRes.domClassification.kind
-                : "unmapped-selection",
+            reason,
             chars: renderedSlice.length,
           }),
         );

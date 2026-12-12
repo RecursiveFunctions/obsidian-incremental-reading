@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { DiagnosticRing } from "../src/ir/diagnostics";
+import { resolveBundleBodyAnchor } from "../src/ir/bundle";
 import {
   canMapSelectionToHostNote,
   classifyRenderedSelectionDom,
@@ -202,4 +204,185 @@ test("MarkdownView and ReviewView callers gate whole-note fuzzy fallback behind 
   assert.match(mainSrc, /resolveHostRenderedSelection\(/);
   assert.match(reviewSrc, /resolveHostRenderedSelection\(/);
   assert.match(reviewSrc, /resolveBundleBodyAnchor\(/);
+});
+
+test("named selection failure corpus maps every terminal incident to an observable privacy-safe reason code and increments ring counters without leaking content", () => {
+  const prevNode = (globalThis as Record<string, unknown>).Node;
+  (globalThis as Record<string, unknown>).Node = { TEXT_NODE: 3, ELEMENT_NODE: 1 };
+  try {
+    const ring = new DiagnosticRing();
+    const shared = "Repeated or coincidental passage";
+    const hostRaw = [
+      `${shared} in section one.`,
+      "",
+      `${shared} in section two.`,
+      "",
+      "Visible lead %%hidden comment body%% visible tail.",
+    ].join("\n");
+
+    const commentRendered = makeText("Visible lead visible tail.");
+    const dupRendered = makeText(shared);
+    const embedRendered = makeText(shared);
+    const generatedRendered = makeText(shared);
+    const mathRendered = makeText(shared);
+    const backlinksRendered = makeText(shared);
+    const detachedNode = makeText(shared);
+
+    const root = makeEl("DIV", ["markdown-preview-view"], [
+      makeEl("DIV", ["el-p"], [makeEl("P", [], [commentRendered])]),
+      makeEl("DIV", ["el-p"], [makeEl("P", [], [dupRendered])]),
+      makeEl(
+        "DIV",
+        ["internal-embed", "markdown-embed"],
+        [makeEl("P", [], [embedRendered])],
+        { src: "OtherNote" },
+      ),
+      makeEl("DIV", ["block-language-dataview"], [makeEl("P", [], [generatedRendered])]),
+      makeEl("DIV", ["el-p"], [makeEl("SPAN", ["katex"], [mathRendered])]),
+      makeEl("DIV", ["embedded-backlinks"], [makeEl("DIV", [], [backlinksRendered])]),
+    ]);
+    const rootEl = root as unknown as HTMLElement;
+
+    const rangeOver = (node: FakeNode): Range =>
+      ({
+        startContainer: node,
+        startOffset: 0,
+        endContainer: node,
+        endOffset: (node.textContent ?? "").length,
+      }) as unknown as Range;
+
+    const domFixtures: ReadonlyArray<{
+      id: string;
+      surface: string;
+      range: Range;
+      expectedReason: string;
+    }> = [
+      {
+        id: "obsidian-comment-divergence",
+        surface: "markdown-reading",
+        range: rangeOver(commentRendered),
+        expectedReason: "unmapped-selection",
+      },
+      {
+        id: "transcluded-note-coincidental",
+        surface: "markdown-reading",
+        range: rangeOver(embedRendered),
+        expectedReason: "transclusion",
+      },
+      {
+        id: "dataview-generated-coincidental",
+        surface: "markdown-reading",
+        range: rangeOver(generatedRendered),
+        expectedReason: "generated",
+      },
+      {
+        id: "katex-math-coincidental",
+        surface: "review-body",
+        range: rangeOver(mathRendered),
+        expectedReason: "math",
+      },
+      {
+        id: "embedded-backlinks-coincidental",
+        surface: "markdown-reading",
+        range: rangeOver(backlinksRendered),
+        expectedReason: "backlinks",
+      },
+      {
+        id: "cross-file-host-and-embed",
+        surface: "markdown-reading",
+        range: {
+          startContainer: dupRendered,
+          startOffset: 0,
+          endContainer: embedRendered,
+          endOffset: shared.length,
+        } as unknown as Range,
+        expectedReason: "cross-file",
+      },
+      {
+        id: "detached-external-dom",
+        surface: "rendered-external",
+        range: rangeOver(detachedNode),
+        expectedReason: "external",
+      },
+    ];
+
+    for (const fixture of domFixtures) {
+      const res = resolveHostRenderedSelection(hostRaw, rootEl, fixture.range);
+      assert.notEqual(res.kind, "mapped", `fixture ${fixture.id} must not host-anchor`);
+      const reason =
+        res.kind === "blocked-non-host"
+          ? res.domClassification.kind
+          : "unmapped-selection";
+      assert.equal(reason, fixture.expectedReason, `fixture ${fixture.id} reason`);
+      ring.recordSelection({
+        surface: fixture.surface,
+        stage: "host-dom-gate",
+        fallback: reason,
+      });
+    }
+
+    const staleBundle = resolveBundleBodyAnchor("Rewritten note body", [
+      { kind: "body", sourcePath: "Secret/Journal.md", text: "Old quote", start: 0, end: 9 },
+    ]);
+    assert.deepEqual(staleBundle, { kind: "downgraded", reason: "stale-source-mismatch" });
+    ring.recordSelection({
+      surface: "markdown-source",
+      stage: "bundle-verify",
+      fallback: staleBundle.reason,
+    });
+
+    const missingImg = resolveBundleBodyAnchor("Body without image", [
+      { kind: "note-image", sourcePath: "Secret/Journal.md", markup: "![[gone.png]]", imagePath: "gone.png" },
+    ]);
+    assert.deepEqual(missingImg, { kind: "downgraded", reason: "missing-image-anchor" });
+    ring.recordSelection({
+      surface: "review-body",
+      stage: "bundle-verify",
+      fallback: missingImg.reason,
+    });
+
+    // Terminal no-selection & hostile untrusted strings (selected text, paths, URLs)
+    ring.recordSelection({
+      surface: "Private/Therapy Session.md",
+      stage: "https://evil.example/leak?token=secret123",
+      fallback: "Selected secret medical sentence",
+      noSelectionReason: "cross-origin-unreadable",
+    });
+
+    const counters = ring.selectionCounters();
+    assert.equal(counters.bySurface["markdown-reading"], 5);
+    assert.equal(counters.bySurface["review-body"], 2);
+    assert.equal(counters.bySurface["rendered-external"], 1);
+    assert.equal(counters.bySurface["markdown-source"], 1);
+    assert.equal(counters.bySurface["redacted"], 1);
+    assert.equal(counters.byStage["host-dom-gate"], 7);
+    assert.equal(counters.byStage["bundle-verify"], 2);
+    assert.equal(counters.byStage["redacted"], 1);
+    assert.equal(counters.byFallback["transclusion"], 1);
+    assert.equal(counters.byFallback["generated"], 1);
+    assert.equal(counters.byFallback["math"], 1);
+    assert.equal(counters.byFallback["backlinks"], 1);
+    assert.equal(counters.byFallback["cross-file"], 1);
+    assert.equal(counters.byFallback["external"], 1);
+    assert.equal(counters.byFallback["unmapped-selection"], 1);
+    assert.equal(counters.byFallback["stale-source-mismatch"], 1);
+    assert.equal(counters.byFallback["missing-image-anchor"], 1);
+    assert.equal(counters.byFallback["redacted"], 1);
+    assert.equal(counters.byNoSelectionReason["cross-origin-unreadable"], 1);
+
+    const serialized = JSON.stringify(counters);
+    for (const forbidden of ["Therapy", "Session.md", "evil.example", "secret123", "medical"]) {
+      assert.ok(!serialized.includes(forbidden), `leaked ${forbidden} in counters`);
+    }
+
+    ring.clear();
+    assert.deepEqual(ring.selectionCounters(), {
+      bySurface: {},
+      byStage: {},
+      byFallback: {},
+      byNoSelectionReason: {},
+    });
+  } finally {
+    (globalThis as Record<string, unknown>).Node = prevNode;
+  }
 });
