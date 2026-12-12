@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -5,6 +6,7 @@ import {
   bundleTextLength,
   bundleTextSpans,
   filterBundleItemsByExtractedRanges,
+  resolveBundleBodyAnchor,
   reviewBundleCoverageElements,
   resolvedExtractRangesForSource,
 } from "../src/ir/bundle";
@@ -243,4 +245,66 @@ test("buildBundleBody applies the separator only between text items", () => {
     buildBundleBody([pdfItem("one"), pdfItem("two")], () => ""),
     "one\n\ntwo",
   );
+});
+
+test("resolveBundleBodyAnchor relocates unambiguously shifted spans and downgrades stale or ambiguous edits instead of emitting stale offsets", () => {
+  const original = "Alpha span here.\n\nBeta span there.";
+  const items = [
+    text("Alpha span here.", 0, 16),
+    text("Beta span there.", 18, 34),
+  ];
+
+  // Unchanged source: exact offsets preserved.
+  const exact = resolveBundleBodyAnchor(original, items);
+  assert.deepEqual(exact, {
+    kind: "anchored",
+    start: 0,
+    end: 16,
+    text: "Alpha span here.",
+    spans: [
+      { start: 0, end: 16 },
+      { start: 18, end: 34 },
+    ],
+    relocated: false,
+  });
+
+  // Shifted source: BOTH primary anchor and secondary spans relocate to new offsets.
+  const shifted = "Inserted intro.\n\n" + original;
+  const relocated = resolveBundleBodyAnchor(shifted, items);
+  assert.equal(relocated.kind, "anchored");
+  if (relocated.kind === "anchored") {
+    assert.equal(relocated.relocated, true);
+    assert.equal(shifted.slice(relocated.start, relocated.end), "Alpha span here.");
+    assert.deepEqual(
+      relocated.spans.map((s) => shifted.slice(s.start, s.end)),
+      ["Alpha span here.", "Beta span there."],
+    );
+  }
+
+  // Deleted/rewritten source: MUST downgrade, never return stale { start: 0, end: 16 }.
+  const rewritten = "Completely different prose at offset zero with more words.";
+  const stale = resolveBundleBodyAnchor(rewritten, items);
+  assert.deepEqual(stale, {
+    kind: "downgraded",
+    reason: "stale-source-mismatch",
+  });
+
+  // Ambiguous duplicate after edit: MUST downgrade rather than guessing.
+  const duplicated = "Inserted.\nAlpha span here.\nAlpha span here.\nBeta span there.";
+  assert.deepEqual(resolveBundleBodyAnchor(duplicated, items), {
+    kind: "downgraded",
+    reason: "stale-source-mismatch",
+  });
+
+  // Secondary span missing after edit: MUST downgrade rather than emitting stale secondary span.
+  const missingSecond = "Inserted.\nAlpha span here.\nSecond span was deleted.";
+  assert.deepEqual(resolveBundleBodyAnchor(missingSecond, items), {
+    kind: "downgraded",
+    reason: "stale-source-mismatch",
+  });
+
+  // Wiring check: main.ts must not keep the legacy mis-anchored stale-offset return.
+  const mainSrc = readFileSync("main.ts", "utf8");
+  assert.doesNotMatch(mainSrc, /may be mis-anchored/);
+  assert.match(mainSrc, /resolveBundleBodyAnchor\(/);
 });

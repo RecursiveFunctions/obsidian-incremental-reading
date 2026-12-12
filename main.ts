@@ -344,8 +344,8 @@ import {
 } from "./src/ir/multi-select";
 import {
   buildBundleBody,
-  bundleTextSpans,
   filterBundleItemsByExtractedRanges,
+  resolveBundleBodyAnchor,
   resolvedExtractRangesForSource,
 } from "./src/ir/bundle";
 import {
@@ -3325,12 +3325,12 @@ export default class IncrementalReadingPlugin extends Plugin {
               end: anchor.end,
               text: anchor.text,
               textOverride: body,
-              spans: bundleTextSpans(items),
+              spans: anchor.spans,
               overlapFiltered: true,
               skippedBodyCount,
             },
             {
-              spanCount: Math.max(1, bundleTextSpans(items).length),
+              spanCount: Math.max(1, anchor.spans.length),
               ...(opts?.promote !== undefined ? { promote: opts.promote } : {}),
               ...(opts?.priorityOverride !== undefined
                 ? { priorityOverride: opts.priorityOverride }
@@ -3382,37 +3382,34 @@ export default class IncrementalReadingPlugin extends Plugin {
     }
   }
 
-  /** First item's source position, used as the bundle's anchor. */
+  /** First item's verified source position and relocated text spans. */
   private async bundleBodyAnchor(
     file: TFile,
     items: ReadonlyArray<HeldSelection>,
-  ): Promise<{ start: number; end: number; text: string } | null> {
-    const first = items[0];
-    if (!first) return null;
+  ): Promise<{
+    start: number;
+    end: number;
+    text: string;
+    spans: Array<{ start: number; end: number }>;
+  } | null> {
     const body = stripFrontmatter(await this.liveSourceFullText(file));
-    if (first.kind === "body") {
-      if (body.slice(first.start, first.end) === first.text) {
-        return { start: first.start, end: first.end, text: first.text };
-      }
-      // The note changed since the span was held: re-locate the text.
-      const hit = fuzzyLocateInBody(body, first.text);
-      if (hit) {
-        return { start: hit.start, end: hit.end, text: first.text };
-      }
-      new Notice(
-        `Incremental Reading: the source of this bundle changed since it was captured; the extract in "${file.basename}" may be mis-anchored.`,
+    const resolved = resolveBundleBodyAnchor(body, items);
+    if (resolved.kind === "downgraded") {
+      diagnostics.warn(
+        "extract",
+        formatActionBreadcrumb("extract.blocked", {
+          surface: this.currentDiagnosticSurface(),
+          reason: resolved.reason,
+        }),
       );
-      return { start: first.start, end: first.end, text: first.text };
+      return null;
     }
-    const path =
-      first.kind === "note-image"
-        ? first.imagePath
-        : first.kind === "region"
-          ? first.anchorImagePath
-          : undefined;
-    if (!path) return null;
-    const range = findImageEmbedRange(body, path);
-    return range ? { start: range.start, end: range.end, text: range.markup } : null;
+    return {
+      start: resolved.start,
+      end: resolved.end,
+      text: resolved.text,
+      spans: resolved.spans,
+    };
   }
 
   private async extractFromMarkdownView(

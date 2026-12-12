@@ -11,7 +11,10 @@ import type {
   RegionHeldSelection,
 } from "./multi-select";
 import { resolveAnchor } from "./anchor";
+import { fuzzyLocateInBody } from "./fuzzy-text";
+import { findImageEmbedRange } from "./image-embed";
 import { joinSelectionTexts } from "./pdf-canvas";
+import { locateTextInBody } from "./selection-map";
 
 /** Embed markup for one region; the caller writes the attachment first. */
 export type RegionEmbedResolver = (region: RegionHeldSelection) => string;
@@ -66,6 +69,87 @@ export function bundleTextSpans(
   return items
     .filter((item): item is BodyHeldSelection => item.kind === "body")
     .map((item) => ({ start: item.start, end: item.end }));
+}
+
+export type BundleBodyAnchorResolution =
+  | {
+      kind: "anchored";
+      start: number;
+      end: number;
+      text: string;
+      spans: Array<{ start: number; end: number }>;
+      relocated: boolean;
+    }
+  | {
+      kind: "downgraded";
+      reason: "empty" | "stale-source-mismatch" | "missing-image-anchor";
+    };
+
+/**
+ * Verify every held body span against `sourceBody` before emitting an exact
+ * anchor. Unambiguously shifted spans relocate; deleted, rewritten, or newly
+ * ambiguous spans downgrade rather than retaining stale offsets.
+ */
+export function resolveBundleBodyAnchor(
+  sourceBody: string,
+  items: ReadonlyArray<HeldSelection>,
+): BundleBodyAnchorResolution {
+  const first = items[0];
+  if (!first) return { kind: "downgraded", reason: "empty" };
+
+  let relocated = false;
+  const verifiedSpans: Array<{ start: number; end: number; text: string }> = [];
+  for (const item of items) {
+    if (item.kind !== "body") continue;
+    if (
+      item.start >= 0 &&
+      item.end <= sourceBody.length &&
+      item.end > item.start &&
+      sourceBody.slice(item.start, item.end) === item.text
+    ) {
+      verifiedSpans.push({ start: item.start, end: item.end, text: item.text });
+      continue;
+    }
+    const hit =
+      locateTextInBody(sourceBody, item.text) ??
+      fuzzyLocateInBody(sourceBody, item.text);
+    if (!hit || hit.end <= hit.start) {
+      return { kind: "downgraded", reason: "stale-source-mismatch" };
+    }
+    relocated = true;
+    verifiedSpans.push({ start: hit.start, end: hit.end, text: hit.text });
+  }
+
+  if (first.kind === "body") {
+    const primary = verifiedSpans[0];
+    if (!primary) return { kind: "downgraded", reason: "stale-source-mismatch" };
+    return {
+      kind: "anchored",
+      start: primary.start,
+      end: primary.end,
+      text: primary.text,
+      spans: verifiedSpans.map((s) => ({ start: s.start, end: s.end })),
+      relocated,
+    };
+  }
+
+  const path =
+    first.kind === "note-image"
+      ? first.imagePath
+      : first.kind === "region"
+        ? first.anchorImagePath
+        : undefined;
+  if (!path) return { kind: "downgraded", reason: "missing-image-anchor" };
+  const range = findImageEmbedRange(sourceBody, path);
+  if (!range) return { kind: "downgraded", reason: "missing-image-anchor" };
+  return {
+    kind: "anchored",
+    start: range.start,
+    end: range.end,
+    text: range.markup,
+    spans: verifiedSpans.map((s) => ({ start: s.start, end: s.end })),
+    relocated,
+  };
 }
 
 export interface BundleRange {
