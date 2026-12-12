@@ -70,6 +70,7 @@ export interface TouchSelectionSnapshot {
   surface: SelectionSurface;
   text: string;
   offsets: { start: number; end: number } | null;
+  nonHostDom?: string | null;
   sourcePath?: string | null;
   parentId?: ElementId | null;
   capturedAtMs: number;

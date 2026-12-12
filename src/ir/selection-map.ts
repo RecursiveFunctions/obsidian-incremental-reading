@@ -52,6 +52,30 @@ interface RenderedIndex {
   nodeEnd: Map<Node, number>;
 }
 
+export type SelectionDomKind =
+  | "host-body"
+  | "transclusion"
+  | "generated"
+  | "backlinks"
+  | "math"
+  | "cross-file"
+  | "external";
+
+export type SelectionDomClassification =
+  | { kind: "host-body" }
+  | { kind: "transclusion"; embedSource?: string }
+  | { kind: "generated"; containerHint?: string }
+  | { kind: "backlinks" }
+  | { kind: "math" }
+  | { kind: "cross-file"; sources?: string[] }
+  | { kind: "external" };
+
+export function canMapSelectionToHostNote(
+  classification: SelectionDomClassification,
+): boolean {
+  return classification.kind === "host-body";
+}
+
 const SKIPPED_PREVIEW_CLASSES = [
   "mod-header",
   "mod-footer",
@@ -64,12 +88,370 @@ const SKIPPED_PREVIEW_CLASSES = [
   "copy-code-button",
 ];
 
+const BACKLINK_CLASSES = [
+  "embedded-backlinks",
+  "backlink-pane",
+  "outgoing-link-pane",
+];
+
+const MATH_CLASSES = [
+  "MathJax",
+  "math",
+  "math-block",
+  "math-inline",
+  "katex",
+  "katex-display",
+  "katex-html",
+];
+
+const MEDIA_EMBED_CLASSES = [
+  "image-embed",
+  "media-embed",
+  "audio-embed",
+  "video-embed",
+];
+
+const GENERATED_CLASSES = [
+  "dataview",
+  "dataviewjs",
+  "block-language-dataview",
+  "block-language-dataviewjs",
+  "block-language-tasks",
+  "block-language-query",
+  "block-language-mermaid",
+  "block-language-tracker",
+  "internal-query",
+  "mermaid",
+  "ir-quiz-block",
+  "ir-occlusion-block",
+  "ir-pdf-mark-layer",
+  "metadata-container",
+  "frontmatter-container",
+  "inline-title",
+  "mod-header",
+  "mod-footer",
+  "callout-fold",
+  "copy-code-button",
+  "heading-collapse-indicator",
+  "list-collapse-indicator",
+];
+
+const GENERATED_TAGS = new Set([
+  "IFRAME",
+  "WEBVIEW",
+  "CANVAS",
+  "SVG",
+  "SCRIPT",
+  "STYLE",
+]);
+
+function hasElementClass(el: HTMLElement, cls: string): boolean {
+  if (el.classList && typeof el.classList.contains === "function") {
+    if (el.classList.contains(cls)) return true;
+  }
+  const raw = (el as { className?: unknown }).className;
+  if (typeof raw === "string" && raw.length > 0) {
+    return raw.split(/\s+/).includes(cls);
+  }
+  return false;
+}
+
+function readElementAttr(el: HTMLElement, name: string): string | null {
+  if (typeof el.getAttribute === "function") {
+    const val = el.getAttribute(name);
+    if (typeof val === "string" && val.trim()) return val.trim();
+  }
+  return null;
+}
+
+function isBacklinkElement(el: HTMLElement): boolean {
+  return BACKLINK_CLASSES.some((cls) => hasElementClass(el, cls));
+}
+
+function isTransclusionElement(el: HTMLElement): boolean {
+  if (hasElementClass(el, "markdown-embed")) return true;
+  if (
+    hasElementClass(el, "internal-embed") &&
+    !MEDIA_EMBED_CLASSES.some((cls) => hasElementClass(el, cls))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isMathElement(el: HTMLElement): boolean {
+  const tag = (el.tagName ?? "").toUpperCase();
+  if (tag === "MJX-CONTAINER" || tag === "MATH") return true;
+  return MATH_CLASSES.some((cls) => hasElementClass(el, cls));
+}
+
+function generatedContainerHint(el: HTMLElement): string | null {
+  const tag = (el.tagName ?? "").toUpperCase();
+  if (GENERATED_TAGS.has(tag)) return tag.toLowerCase();
+  for (const cls of GENERATED_CLASSES) {
+    if (hasElementClass(el, cls)) return cls;
+  }
+  for (const cls of MEDIA_EMBED_CLASSES) {
+    if (hasElementClass(el, cls)) return cls;
+  }
+  if (hasElementClass(el, "file-embed")) return "file-embed";
+  const rawClass = (el as { className?: unknown }).className;
+  if (typeof rawClass === "string") {
+    const match = /\b(block-language-[a-z0-9_-]+)\b/i.exec(rawClass);
+    if (match) return match[1]!.toLowerCase();
+  }
+  return null;
+}
+
 function isSkippedPreviewElement(el: HTMLElement): boolean {
   const tag = (el.tagName ?? "").toUpperCase();
   if (tag === "SVG" || tag === "STYLE") return true;
-  const cl = el.classList;
-  if (!cl) return false;
-  return SKIPPED_PREVIEW_CLASSES.some((cls) => cl.contains(cls));
+  if (SKIPPED_PREVIEW_CLASSES.some((cls) => hasElementClass(el, cls))) return true;
+  if (isTransclusionElement(el)) return true;
+  if (isBacklinkElement(el)) return true;
+  if (generatedContainerHint(el) !== null) return true;
+  return false;
+}
+
+function ancestorsViaParentLinks(
+  node: Node | null | undefined,
+  root: HTMLElement,
+): { insideRoot: boolean; ancestors: HTMLElement[] } {
+  const chain: HTMLElement[] = [];
+  let cur: Node | null | undefined = node;
+  let guard = 0;
+  while (cur && guard < 512) {
+    if (cur === root) {
+      chain.reverse();
+      return { insideRoot: true, ancestors: chain };
+    }
+    if (cur.nodeType === Node.ELEMENT_NODE) {
+      chain.push(cur as HTMLElement);
+    }
+    cur =
+      cur.parentNode ??
+      (cur as { parentElement?: Node | null }).parentElement ??
+      null;
+    guard += 1;
+  }
+  chain.reverse();
+  return { insideRoot: false, ancestors: chain };
+}
+
+function classifyAncestorChains(
+  chains: ReadonlyArray<ReadonlyArray<HTMLElement>>,
+): SelectionDomClassification {
+  if (chains.length === 0) return { kind: "host-body" };
+  const embedIds = new Map<HTMLElement, number>();
+  const distinctSourceKeys: string[] = [];
+  const distinctSourceLabels: string[] = [];
+  const addSource = (key: string, label: string) => {
+    if (!distinctSourceKeys.includes(key)) {
+      distinctSourceKeys.push(key);
+      distinctSourceLabels.push(label);
+    }
+  };
+
+  const perChain: SelectionDomClassification[] = [];
+  for (const ancestors of chains) {
+    if (ancestors.some((el) => isBacklinkElement(el))) {
+      addSource("backlinks", "backlinks");
+      perChain.push({ kind: "backlinks" });
+      continue;
+    }
+
+    let innermostEmbed: HTMLElement | null = null;
+    for (const el of ancestors) {
+      if (isTransclusionElement(el)) innermostEmbed = el;
+    }
+
+    if (innermostEmbed) {
+      let id = embedIds.get(innermostEmbed);
+      if (id === undefined) {
+        id = embedIds.size + 1;
+        embedIds.set(innermostEmbed, id);
+      }
+      const embedSource =
+        readElementAttr(innermostEmbed, "src") ??
+        readElementAttr(innermostEmbed, "data-src") ??
+        undefined;
+      const key = `embed:${id}`;
+      addSource(key, embedSource ?? key);
+
+      let genHint: string | null = null;
+      for (const el of ancestors) {
+        genHint = generatedContainerHint(el);
+        if (genHint) break;
+      }
+      if (genHint) {
+        perChain.push({ kind: "generated", containerHint: genHint });
+      } else if (ancestors.some((el) => isMathElement(el))) {
+        perChain.push({ kind: "math" });
+      } else {
+        perChain.push({
+          kind: "transclusion",
+          ...(embedSource ? { embedSource } : {}),
+        });
+      }
+      continue;
+    }
+
+    addSource("host", "host");
+    let genHint: string | null = null;
+    for (const el of ancestors) {
+      genHint = generatedContainerHint(el);
+      if (genHint) break;
+    }
+    if (genHint) {
+      perChain.push({ kind: "generated", containerHint: genHint });
+    } else if (ancestors.some((el) => isMathElement(el))) {
+      perChain.push({ kind: "math" });
+    } else {
+      perChain.push({ kind: "host-body" });
+    }
+  }
+
+  if (distinctSourceKeys.length > 1) {
+    return { kind: "cross-file", sources: distinctSourceLabels };
+  }
+  for (const item of perChain) {
+    if (item.kind === "backlinks") return item;
+  }
+  for (const item of perChain) {
+    if (item.kind === "generated") return item;
+  }
+  for (const item of perChain) {
+    if (item.kind === "math") return item;
+  }
+  for (const item of perChain) {
+    if (item.kind === "transclusion") return item;
+  }
+  return { kind: "host-body" };
+}
+
+/**
+ * Classify the rendered DOM subtree(s) touched by `range` before any host-note
+ * text or fuzzy search runs. Prevents transclusions, Dataview/plugin blocks,
+ * MathJax/KaTeX output, backlinks, and cross-file selections from matching
+ * coincidental prose in the host note.
+ */
+export function classifyRenderedSelectionDom(
+  root: HTMLElement,
+  range: Range,
+): SelectionDomClassification {
+  const slices: Array<{ text: string; ancestors: HTMLElement[] }> = [];
+  const selectedElementChains: HTMLElement[][] = [];
+  let seenStart = false;
+  let seenEnd = false;
+  let inRange = false;
+  let startAncestors: HTMLElement[] | null = null;
+  let endAncestors: HTMLElement[] | null = null;
+
+  const walk = (node: Node, ancestors: HTMLElement[]): void => {
+    if (seenEnd) return;
+    if (node.nodeType === Node.TEXT_NODE) {
+      const content = node.textContent ?? "";
+      const len = content.length;
+      if (node === range.startContainer && node === range.endContainer) {
+        seenStart = true;
+        seenEnd = true;
+        startAncestors = ancestors;
+        endAncestors = ancestors;
+        const s = Math.max(0, Math.min(range.startOffset, len));
+        const e = Math.max(0, Math.min(range.endOffset, len));
+        if (e > s) slices.push({ text: content.slice(s, e), ancestors });
+        return;
+      }
+      if (node === range.endContainer && !seenStart) {
+        seenEnd = true;
+        endAncestors = ancestors;
+        return;
+      }
+      if (node === range.startContainer) {
+        seenStart = true;
+        inRange = true;
+        startAncestors = ancestors;
+        const s = Math.max(0, Math.min(range.startOffset, len));
+        if (len > s) slices.push({ text: content.slice(s), ancestors });
+        return;
+      }
+      if (node === range.endContainer) {
+        const e = Math.max(0, Math.min(range.endOffset, len));
+        if (inRange && e > 0) slices.push({ text: content.slice(0, e), ancestors });
+        seenEnd = true;
+        inRange = false;
+        endAncestors = ancestors;
+        return;
+      }
+      if (inRange && len > 0) {
+        slices.push({ text: content, ancestors });
+      }
+      return;
+    }
+
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      const el = node as HTMLElement;
+      const nextAncestors = node === root ? ancestors : [...ancestors, el];
+      const kids = Array.from(el.childNodes ?? []);
+      const sOff = Math.max(0, Math.min(range.startOffset, kids.length));
+      const eOff = Math.max(0, Math.min(range.endOffset, kids.length));
+      if (node !== root && inRange && !(node === range.endContainer && eOff === 0)) {
+        selectedElementChains.push(nextAncestors);
+      }
+      for (let i = 0; i <= kids.length; i += 1) {
+        if (node === range.startContainer && i === sOff) {
+          seenStart = true;
+          startAncestors = nextAncestors;
+          inRange = true;
+        }
+        if (node === range.endContainer && i === eOff) {
+          endAncestors = nextAncestors;
+          inRange = false;
+          seenEnd = true;
+          return;
+        }
+        if (i < kids.length) {
+          walk(kids[i]!, nextAncestors);
+          if (seenEnd) return;
+        }
+      }
+      return;
+    }
+
+    if (node === range.startContainer) {
+      seenStart = true;
+      startAncestors = ancestors;
+      inRange = node !== range.endContainer;
+    }
+    if (node === range.endContainer) {
+      endAncestors = ancestors;
+      inRange = false;
+      seenEnd = true;
+    }
+  };
+
+  walk(root, []);
+
+  if (!seenStart) {
+    const startChain = ancestorsViaParentLinks(range.startContainer, root);
+    const endChain = ancestorsViaParentLinks(range.endContainer, root);
+    if (!startChain.insideRoot || !endChain.insideRoot) {
+      return { kind: "external" };
+    }
+    return classifyAncestorChains([startChain.ancestors, endChain.ancestors]);
+  }
+
+  const nonEmptySlices = slices.filter((s) => s.text.trim().length > 0);
+  if (nonEmptySlices.length > 0) {
+    return classifyAncestorChains(nonEmptySlices.map((s) => s.ancestors));
+  }
+  if (selectedElementChains.length > 0) {
+    return classifyAncestorChains(selectedElementChains);
+  }
+  const boundaryChains: HTMLElement[][] = [];
+  if (startAncestors) boundaryChains.push(startAncestors);
+  if (endAncestors && endAncestors !== startAncestors) boundaryChains.push(endAncestors);
+  return classifyAncestorChains(boundaryChains);
 }
 
 function recordSkippedSubtreeOffsets(
@@ -507,6 +889,8 @@ export function mapRenderedSelectionToRaw(
   range: Range,
   opts?: { includeHeadingPrefix?: boolean },
 ): { start: number; end: number; text: string } | null {
+  const domClass = classifyRenderedSelectionDom(root, range);
+  if (!canMapSelectionToHostNote(domClass)) return null;
   const rendered = renderedPlainText(root);
   const rOff = rangeOffsetsInRendered(root, range);
   if (!rOff) return null;
@@ -591,6 +975,68 @@ export function mapRenderedSelectionToRaw(
     end: snapped.end,
     text: raw.slice(snapped.start, snapped.end),
   };
+}
+
+export type HostRenderedSelectionResolution =
+  | {
+      kind: "mapped";
+      start: number;
+      end: number;
+      text: string;
+      domClassification: SelectionDomClassification;
+    }
+  | {
+      kind: "blocked-non-host";
+      domClassification: SelectionDomClassification;
+    }
+  | {
+      kind: "unmapped";
+      domClassification: SelectionDomClassification;
+    };
+
+/**
+ * Resolve a rendered DOM Range against `raw` only when `range` belongs to the
+ * host note body. Non-host subtrees (transclusions, generated blocks, math,
+ * backlinks, cross-file selections) return `blocked-non-host` without running
+ * whole-note `fuzzyLocateInBody`.
+ */
+export function resolveHostRenderedSelection(
+  raw: string,
+  root: HTMLElement,
+  range: Range,
+  opts?: { includeHeadingPrefix?: boolean; rawSelectionText?: string },
+): HostRenderedSelectionResolution {
+  const domClassification = classifyRenderedSelectionDom(root, range);
+  if (!canMapSelectionToHostNote(domClassification)) {
+    return { kind: "blocked-non-host", domClassification };
+  }
+  const mapped = mapRenderedSelectionToRaw(raw, root, range, {
+    includeHeadingPrefix: opts?.includeHeadingPrefix,
+  });
+  if (mapped) {
+    return { kind: "mapped", ...mapped, domClassification };
+  }
+  const fallbackNeedle = opts?.rawSelectionText ?? range.toString();
+  if (fallbackNeedle.trim()) {
+    const hit = fuzzyLocateInBody(raw, fallbackNeedle);
+    if (hit) {
+      const snappedLinks = expandSelectionAroundLinks(raw, hit.start, hit.end);
+      const snapped = opts?.includeHeadingPrefix
+        ? expandSelectionAroundHeadingPrefix(raw, snappedLinks.start, snappedLinks.end)
+        : snappedLinks;
+      return {
+        kind: "mapped",
+        start: snapped.start,
+        end: snapped.end,
+        text:
+          snapped.start === hit.start && snapped.end === hit.end
+            ? hit.text
+            : raw.slice(snapped.start, snapped.end),
+        domClassification,
+      };
+    }
+  }
+  return { kind: "unmapped", domClassification };
 }
 
 const LINK_PATTERNS: readonly RegExp[] = [

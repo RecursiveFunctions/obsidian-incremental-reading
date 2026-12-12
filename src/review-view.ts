@@ -58,8 +58,8 @@ import {
 } from "./ir/multi-select";
 import {
   bundleTextLength,
-  bundleTextSpans,
   filterBundleItemsByExtractedRanges,
+  resolveBundleBodyAnchor,
   reviewBundleCoverageElements,
   resolvedExtractRangesForSource,
 } from "./ir/bundle";
@@ -209,7 +209,7 @@ import {
   saveBody,
   stripExtractMarks,
 } from "./ir/frontmatter-body";
-import { mapRenderedSelectionToRaw, locateTextInBody, SWITCH_TO_EDIT_COPY, mapRenderedCaretToRaw, caretOffsetInRendered, renderedPlainText, previewScrollNeedle, uniqueIndex, alignRawOffsetToRendered, textPointAtTextOffset, expandSelectionAroundLinks, expandSelectionAroundHeadingPrefix } from "./ir/selection-map";
+import { mapRenderedSelectionToRaw, resolveHostRenderedSelection, locateTextInBody, SWITCH_TO_EDIT_COPY, mapRenderedCaretToRaw, caretOffsetInRendered, renderedPlainText, previewScrollNeedle, uniqueIndex, alignRawOffsetToRendered, textPointAtTextOffset, expandSelectionAroundLinks, expandSelectionAroundHeadingPrefix } from "./ir/selection-map";
 import {
   canUseReviewLivePreview,
   type ReviewEditorKind,
@@ -1995,17 +1995,20 @@ export class IrReviewView extends ItemView {
     }
     const targetRaw =
       surface === "main" ? this.currentRaw : (this.currentSourceMeta?.raw ?? "");
-    const mapped = targetRaw
-      ? mapRenderedSelectionToRaw(targetRaw, container, clampedRange)
+    const hostRes = targetRaw
+      ? resolveHostRenderedSelection(targetRaw, container, clampedRange, {
+          rawSelectionText,
+        })
       : null;
-    const fallbackLocated =
-      !mapped && targetRaw ? fuzzyLocateInBody(targetRaw, rawSelectionText) : null;
-    const resolved = mapped ?? fallbackLocated;
+    const resolved = hostRes?.kind === "mapped" ? hostRes : null;
+    const nonHostDom =
+      hostRes?.kind === "blocked-non-host" ? hostRes.domClassification.kind : null;
     this.touchSelection.updateLiveSelection({
       slotId: slot.id,
       surface,
       text: resolved?.text ?? rawSelectionText,
       offsets: resolved ? { start: resolved.start, end: resolved.end } : null,
+      nonHostDom,
       sourcePath:
         surface === "context"
           ? this.currentSourceMeta?.path ?? null
@@ -2204,7 +2207,7 @@ export class IrReviewView extends ItemView {
         ? (snap?.parentId ?? heldMeta.parentId ?? this.currentSourceMeta?.parentId ?? slot.id)
         : slot.id;
 
-    if (spans.length === 0 && snap?.text.trim() && sourceRaw) {
+    if (spans.length === 0 && snap?.text.trim() && !snap.nonHostDom && sourceRaw) {
       const located = fuzzyLocateInBody(sourceRaw, snap.text);
       if (located) spans.push(located);
     }
@@ -6411,7 +6414,13 @@ export class IrReviewView extends ItemView {
 
   private resolveSelection(opts?: { includeHeadingPrefix?: boolean }):
     | { ok: true; text: string; start: number; end: number; surface?: SelectionSurface }
-    | { ok: false; reason: string; renderedText?: string; surface?: SelectionSurface } {
+    | {
+        ok: false;
+        reason: string;
+        renderedText?: string;
+        surface?: SelectionSurface;
+        nonHostDom?: string;
+      } {
     if (this.editing) {
       if (this.liveEditor) {
         this.currentRaw = this.liveEditor.getBody();
@@ -6505,6 +6514,7 @@ export class IrReviewView extends ItemView {
           reason: SWITCH_TO_EDIT_COPY,
           renderedText: buffered.text,
           surface: buffered.surface,
+          ...(buffered.nonHostDom ? { nonHostDom: buffered.nonHostDom } : {}),
         };
       }
       return { ok: false, reason: "Nothing selected." };
@@ -6518,27 +6528,29 @@ export class IrReviewView extends ItemView {
     const { surface, container: containerEl, clampedRange } = resolvedContainer;
     const targetRaw =
       surface === "context" ? (this.currentSourceMeta?.raw ?? "") : this.currentRaw;
-    const mapped = targetRaw
-      ? mapRenderedSelectionToRaw(
-          targetRaw,
-          containerEl,
-          clampedRange,
-          opts,
-        )
+    const renderedText = clampedRange.toString();
+    const hostRes = targetRaw
+      ? resolveHostRenderedSelection(targetRaw, containerEl, clampedRange, {
+          includeHeadingPrefix: opts?.includeHeadingPrefix,
+          rawSelectionText: renderedText,
+        })
       : null;
-    if (!mapped) {
+    if (!hostRes || hostRes.kind !== "mapped") {
       return {
         ok: false,
         reason: SWITCH_TO_EDIT_COPY,
-        renderedText: clampedRange.toString(),
+        renderedText,
         surface,
+        ...(hostRes?.kind === "blocked-non-host"
+          ? { nonHostDom: hostRes.domClassification.kind }
+          : {}),
       };
     }
     return {
       ok: true,
-      text: mapped.text,
-      start: mapped.start,
-      end: mapped.end,
+      text: hostRes.text,
+      start: hostRes.start,
+      end: hostRes.end,
       surface,
     };
   }
@@ -6675,50 +6687,24 @@ export class IrReviewView extends ItemView {
     // pending state here or body/anchors can diverge across an await.
     const cartItems = [...(items ?? this.multiSelect?.pending.list() ?? [])];
     const skippedBodyCount = hostSkippedBodyCount;
-    // Anchor on the first retained item, whatever its kind, exactly like the note path.
-    const first = cartItems[0];
-    let selStart = 0;
-    let selEnd = 0;
-    if (first && first.kind === "body") {
-      if (bodyBeforeExtract.slice(first.start, first.end) !== first.text) {
-        // The card body changed since the span was held: re-locate it.
-        const hit = fuzzyLocateInBody(bodyBeforeExtract, first.text);
-        if (!hit) {
-          new Notice(
-            "Incremental Reading: could not locate the held text in this card any more. Clear the bundle and select again.",
-          );
-          return false;
-        }
-        selStart = hit.start;
-        selEnd = hit.end;
-      } else {
-        selStart = first.start;
-        selEnd = first.end;
-      }
-    } else if (first) {
-      const imgPath =
-        first.kind === "note-image"
-          ? first.imagePath
-          : first.kind === "region"
-            ? first.anchorImagePath
-            : undefined;
-      if (!imgPath) {
-        new Notice(
-          "Incremental Reading: could not anchor the bundle in this card.",
-        );
-        return false;
-      }
-      const r = findImageEmbedRange(bodyBeforeExtract, imgPath);
-      if (!r) {
-        // Refusing here lets the host roll the region attachments back.
-        new Notice(
-          "Incremental Reading: could not find the image this bundle starts with.",
-        );
-        return false;
-      }
-      selStart = r.start;
-      selEnd = r.end;
+    const anchorRes = resolveBundleBodyAnchor(bodyBeforeExtract, cartItems);
+    if (anchorRes.kind === "downgraded") {
+      diagnostics.warn(
+        "extract",
+        formatActionBreadcrumb("extract.blocked", {
+          surface: "review",
+          reason: anchorRes.reason,
+        }),
+      );
+      new Notice(
+        anchorRes.reason === "missing-image-anchor"
+          ? "Incremental Reading: could not find the image this bundle starts with."
+          : "Incremental Reading: could not locate the held text in this card any more. Clear the bundle and select again.",
+      );
+      return false;
     }
+    const selStart = anchorRes.start;
+    const selEnd = anchorRes.end;
     // Priority follows the text, so an image-only bundle is not treated as a
     // 14-character extract.
     const textLength = bundleTextLength(cartItems);
@@ -6738,8 +6724,8 @@ export class IrReviewView extends ItemView {
         selStart,
         selEnd,
         textOverride: body,
-        ...(bundleTextSpans(cartItems).length > 1
-          ? { spans: bundleTextSpans(cartItems) }
+        ...(anchorRes.spans.length > 1
+          ? { spans: anchorRes.spans }
           : {}),
         parentId: slot.id,
         priority: childPriority,
@@ -6875,7 +6861,8 @@ export class IrReviewView extends ItemView {
     // back to a formatting-tolerant match instead of dumping the user
     // into edit mode. Extract must never change the view mode.
     const renderedText = liveRes.ok ? "" : (liveRes.renderedText ?? "");
-    if (!live && renderedText.trim() && activeRaw) {
+    const nonHostDom = liveRes.ok ? undefined : liveRes.nonHostDom;
+    if (!live && renderedText.trim() && !nonHostDom && activeRaw) {
       const f = fuzzyLocateInBody(activeRaw, renderedText);
       if (f) {
         const snappedLinks = expandSelectionAroundLinks(activeRaw, f.start, f.end);
@@ -6901,7 +6888,7 @@ export class IrReviewView extends ItemView {
           "extract",
           formatActionBreadcrumb("extract.blocked", {
             surface: isContextSurface ? "review-context" : "review",
-            reason: "unmapped-selection",
+            reason: nonHostDom ?? "unmapped-selection",
             chars: renderedText.length,
           }),
         );
@@ -7138,7 +7125,8 @@ export class IrReviewView extends ItemView {
     // Cloze from reading view must never flip the card into raw editor mode
     // (#153): apply the same formatting-tolerant fallback as Extract.
     const renderedText = rawRes.ok ? "" : (rawRes.renderedText ?? "");
-    if (!resolved && renderedText.trim() && targetRaw) {
+    const nonHostDom = rawRes.ok ? undefined : rawRes.nonHostDom;
+    if (!resolved && renderedText.trim() && !nonHostDom && targetRaw) {
       const f = fuzzyLocateInBody(targetRaw, renderedText);
       if (f) {
         const snapped = expandSelectionAroundLinks(targetRaw, f.start, f.end);
@@ -7156,7 +7144,7 @@ export class IrReviewView extends ItemView {
           "cloze",
           formatActionBreadcrumb("cloze.blocked", {
             surface: isContextSurface ? "review-context" : "review",
-            reason: "unmapped-selection",
+            reason: nonHostDom ?? "unmapped-selection",
             chars: renderedText.length,
           }),
         );

@@ -11,6 +11,7 @@ export type CapturedReviewSelection =
       readonly reason: string;
       readonly renderedText?: string;
       readonly surface?: "main" | "context";
+      readonly nonHostDom?: string;
     };
 
 export interface PriorityPreviewSummary {

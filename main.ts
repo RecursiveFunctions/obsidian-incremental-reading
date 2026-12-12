@@ -409,6 +409,7 @@ import {
   expandSelectionAroundLinks,
   locateTextInBody,
   mapRenderedSelectionToRaw,
+  resolveHostRenderedSelection,
   SWITCH_TO_EDIT_COPY,
 } from "./src/ir/selection-map";
 import {
@@ -3440,30 +3441,19 @@ export default class IncrementalReadingPlugin extends Plugin {
         (typeof mv.getViewData === "function" ? mv.getViewData() : "") ||
         (await this.app.vault.cachedRead(file));
       const body = stripFrontmatter(fullRaw);
-      const mapped =
-        mapRenderedSelectionToRaw(body, root, range, { includeHeadingPrefix: true }) ??
-        (() => {
-          const hit = fuzzyLocateInBody(body, range.toString());
-          if (!hit) return null;
-          const expanded = expandSelectionAroundHeadingPrefix(
-            body,
-            hit.start,
-            hit.end,
-          );
-          return expanded.start === hit.start && expanded.end === hit.end
-            ? hit
-            : {
-                start: expanded.start,
-                end: expanded.end,
-                text: body.slice(expanded.start, expanded.end),
-              };
-        })();
+      const hostRes = resolveHostRenderedSelection(body, root, range, {
+        includeHeadingPrefix: true,
+      });
+      const mapped = hostRes.kind === "mapped" ? hostRes : null;
       if (!mapped && held.length === 0) {
         diagnostics.warn(
           "extract",
           formatActionBreadcrumb("extract.blocked", {
             surface: "markdown-reading",
-            reason: "unmapped-selection",
+            reason:
+              hostRes.kind === "blocked-non-host"
+                ? hostRes.domClassification.kind
+                : "unmapped-selection",
             chars: range.toString().length,
           }),
         );
@@ -3680,20 +3670,10 @@ export default class IncrementalReadingPlugin extends Plugin {
       (await this.app.vault.cachedRead(file));
     const body = stripFrontmatter(fullRaw);
     const renderedSlice = range.toString();
-    const mapped =
-      mapRenderedSelectionToRaw(body, root, range) ??
-      (() => {
-        const hit = fuzzyLocateInBody(body, renderedSlice);
-        if (!hit) return null;
-        const snapped = expandSelectionAroundLinks(body, hit.start, hit.end);
-        return snapped.start === hit.start && snapped.end === hit.end
-          ? hit
-          : {
-              start: snapped.start,
-              end: snapped.end,
-              text: body.slice(snapped.start, snapped.end),
-            };
-      })();
+    const hostRes = resolveHostRenderedSelection(body, root, range, {
+      rawSelectionText: renderedSlice,
+    });
+    const mapped = hostRes.kind === "mapped" ? hostRes : null;
     // Never flip a Reading-mode view into raw Editor mode on Alt+Z (#153).
     if (!mapped) {
       if (renderedSlice.trim()) {
@@ -3701,7 +3681,10 @@ export default class IncrementalReadingPlugin extends Plugin {
           "cloze",
           formatActionBreadcrumb("cloze.blocked", {
             surface: "markdown-reading",
-            reason: "unmapped-selection",
+            reason:
+              hostRes.kind === "blocked-non-host"
+                ? hostRes.domClassification.kind
+                : "unmapped-selection",
             chars: renderedSlice.length,
           }),
         );
@@ -9262,10 +9245,10 @@ export default class IncrementalReadingPlugin extends Plugin {
       const root = this.previewRoot(mv);
       if (!range || !root) return null;
       const raw = stripFrontmatter(await this.app.vault.cachedRead(mv.file));
-      const mapped =
-        mapRenderedSelectionToRaw(raw, root, range, {
-          includeHeadingPrefix: true,
-        }) ?? fuzzyLocateInBody(raw, range.toString());
+      const hostRes = resolveHostRenderedSelection(raw, root, range, {
+        includeHeadingPrefix: true,
+      });
+      const mapped = hostRes.kind === "mapped" ? hostRes : null;
       if (!mapped) return null;
       return {
         kind: "body",
@@ -9657,9 +9640,10 @@ export default class IncrementalReadingPlugin extends Plugin {
         if (!range || !root) return;
         void (async () => {
           const raw = stripFrontmatter(await this.app.vault.cachedRead(file));
-          const mapped =
-            mapRenderedSelectionToRaw(raw, root, range, { includeHeadingPrefix: true }) ??
-            fuzzyLocateInBody(raw, range.toString());
+          const hostRes = resolveHostRenderedSelection(raw, root, range, {
+            includeHeadingPrefix: true,
+          });
+          const mapped = hostRes.kind === "mapped" ? hostRes : null;
           if (!mapped) {
             new Notice(
               "Incremental Reading: could not map that selection to the note body.",
