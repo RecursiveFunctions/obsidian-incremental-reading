@@ -263,7 +263,7 @@ import {
   type MediaSelector as MediaAnchorSelector,
 } from "./ir/media";
 import {
-  buildYouTubeEmbedUrl,
+  buildYouTubeIframeAttrs,
   parseYouTubeVideoId,
   removeYouTubeEmbedLines,
 } from "./ir/youtube";
@@ -1248,8 +1248,11 @@ export class IrReviewView extends ItemView {
     }
     this.captureBookmark();
     try {
+      await this.persistMediaResumeIfChanged(this.current);
       await this.flushEdits();
     } finally {
+      this.destroyMediaPlayers();
+      this.mediaExternalStreamApproved.clear();
       this.divergenceKeyCleanup?.();
       this.divergenceKeyCleanup = null;
       this.selectionChangeCleanup?.();
@@ -3593,6 +3596,9 @@ export class IrReviewView extends ItemView {
     const slotNow = this.current;
     if (slotNow && this.loadedSlotId === slotNow.id) {
       this.captureBookmark();
+      if ((this.editing || this.sessionComplete) && this.activeMediaPlayer) {
+        await this.persistMediaResumeIfChanged(slotNow);
+      }
     }
     this.parkLiveEditor();
     if (!this.editing && this.liveEditor) {
@@ -4330,6 +4336,7 @@ export class IrReviewView extends ItemView {
     const kept = this.queue.filter((slot, i) => i < this.index || !ids.has(slot.id));
     this.queue = kept;
     if (this.index >= this.queue.length) {
+      this.destroyMediaPlayers();
       this.sessionComplete = true;
       this.revealed = false;
       this.editing = false;
@@ -4338,6 +4345,7 @@ export class IrReviewView extends ItemView {
       return;
     }
     if (currentId && ids.has(currentId)) {
+      this.destroyMediaPlayers();
       this.revealed = false;
       this.editing = false;
       this.loadedSlotId = null;
@@ -4471,10 +4479,12 @@ export class IrReviewView extends ItemView {
     nothingDue?: UpcomingLoad;
   }): Promise<void> {
     this.captureBookmark();
+    await this.persistMediaResumeIfChanged(this.current);
     await this.flushEdits();
     if (this.bookmarksLoaded) {
       await this.persistBookmarks();
     }
+    this.destroyMediaPlayers();
     this.teardownLiveEditorSync();
     this.queue = session.queue;
     this.elementsById = session.elementsById;
@@ -4498,6 +4508,7 @@ export class IrReviewView extends ItemView {
     this.skippedSlotIds.clear();
     this.drillEnqueuedByGrade.clear();
     this.resumeFromTop.clear();
+    this.mediaExternalStreamApproved.clear();
     this.pendingEditSelection = null;
     this.clickToEditCaret = null;
     this.skipBookmarkCursor = false;
@@ -5008,17 +5019,13 @@ export class IrReviewView extends ItemView {
     media: MediaAnchorSelector;
     applyDuration: (durationSec: number) => void;
   }): MediaPlayerAdapter {
-    const embedUrl = buildYouTubeEmbedUrl(args.videoId, {
+    const iframeAttrs = buildYouTubeIframeAttrs(args.videoId, {
       startSec: args.startSec,
     });
-    const origin = new URL(embedUrl).origin;
+    const origin = new URL(iframeAttrs.src).origin;
     const iframe = args.host.createEl("iframe", {
       cls: "ir-review-media-iframe",
-      attr: {
-        src: embedUrl,
-        title: "YouTube video",
-        allow: "accelerometer; autoplay; encrypted-media; picture-in-picture; fullscreen",
-      },
+      attr: iframeAttrs,
     }) as HTMLIFrameElement;
 
     const errorEl = args.parent.createDiv({

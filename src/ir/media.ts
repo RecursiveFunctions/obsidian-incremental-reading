@@ -299,6 +299,63 @@ export function resolveMediaDescriptorPriority(
   return clampPriority(explicit ?? descriptorPriority ?? defaultPriority);
 }
 
+export type YouTubeTopicImportOutcome =
+  | "created"
+  | "duplicate"
+  | "in-flight"
+  | "invalid"
+  | "not-marked";
+
+export async function commitYouTubeTopicImport(opts: {
+  videoId: string;
+  canonicalUrl: string;
+  priority: number;
+  inFlightUrls: Set<string>;
+  loadElements: () => Promise<Iterable<IrElement>>;
+  createAndMarkNote: (args: {
+    videoId: string;
+    canonicalUrl: string;
+    priority: number;
+    media: MediaSelector;
+    descriptorPriority?: number;
+  }) => Promise<boolean>;
+  onDuplicate?: (existing: IrElement) => void;
+  onInvalid?: (reason: string) => void;
+}): Promise<YouTubeTopicImportOutcome> {
+  if (opts.inFlightUrls.has(opts.canonicalUrl)) {
+    return "in-flight";
+  }
+  opts.inFlightUrls.add(opts.canonicalUrl);
+  try {
+    const validation = validateMediaDescriptorFrontmatter({
+      "ir-media": opts.canonicalUrl,
+      [IR_KEYS.priority]: opts.priority,
+    });
+    if (validation.kind !== "valid") {
+      opts.onInvalid?.(
+        validation.kind === "invalid" ? validation.reason : "invalid YouTube topic",
+      );
+      return "invalid";
+    }
+    const elements = await opts.loadElements();
+    const existing = findLiveMediaTopicByUrl(elements, opts.canonicalUrl);
+    if (existing) {
+      opts.onDuplicate?.(existing);
+      return "duplicate";
+    }
+    const marked = await opts.createAndMarkNote({
+      videoId: opts.videoId,
+      canonicalUrl: opts.canonicalUrl,
+      priority: opts.priority,
+      media: validation.media,
+      descriptorPriority: validation.priority,
+    });
+    return marked ? "created" : "not-marked";
+  } finally {
+    opts.inFlightUrls.delete(opts.canonicalUrl);
+  }
+}
+
 export function parseMediaDescriptorFrontmatter(
   frontmatter: Record<string, unknown> | null | undefined,
 ): MediaSelector | null {

@@ -120,6 +120,25 @@ export function buildYouTubeEmbedUrl(
   return `https://www.youtube-nocookie.com/embed/${videoId}?enablejsapi=1${start}`;
 }
 
+export function buildYouTubeIframeAttrs(
+  videoId: string,
+  opts?: { startSec?: number },
+): {
+  src: string;
+  title: string;
+  allow: string;
+  sandbox: string;
+  referrerpolicy: string;
+} {
+  return {
+    src: buildYouTubeEmbedUrl(videoId, opts),
+    title: "YouTube video",
+    allow: "autoplay; encrypted-media; picture-in-picture; fullscreen",
+    sandbox: "allow-scripts allow-same-origin allow-presentation",
+    referrerpolicy: "strict-origin-when-cross-origin",
+  };
+}
+
 /**
  * Remove standalone youtube embed/bare-URL lines from markdown. Used when
  * rendering a media topic's body in review: the plugin's own player is

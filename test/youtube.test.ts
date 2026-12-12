@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { newDeviceId, newElementId, newEventId } from "../src/ir/ids";
+import { IrLedger } from "../src/ir/ledger";
 import type { IrElement } from "../src/ir/model";
+import {
+  ObsidianVaultFs,
+  type ObsidianDataAdapter,
+} from "../src/ir/obsidian-vault-fs";
+import * as mediaMod from "../src/ir/media";
 import {
   buildMediaExtractEvent,
   buildMediaTopicEvent,
@@ -10,6 +17,7 @@ import {
   resolveMediaDescriptorPriority,
   validateMediaDescriptorFrontmatter,
 } from "../src/ir/media";
+import * as youtubeMod from "../src/ir/youtube";
 import {
   buildYouTubeEmbedUrl,
   canonicalYouTubeWatchUrl,
@@ -18,6 +26,8 @@ import {
   parseYouTubeVideoId,
   removeYouTubeEmbedLines,
 } from "../src/ir/youtube";
+import { mountPlacementPriorityInput } from "../src/priority-prompt";
+import { FakeApp } from "./fake-obsidian";
 import {
   YouTubePlayerClient,
   buildYouTubeCommand,
@@ -423,4 +433,314 @@ test("YouTubePlayerClient sends seek/play/pause commands and reports errors", ()
   t.emit(JSON.stringify({ event: "infoDelivery", info: { currentTime: 77 } }));
   assert.equal(t.sent.length, before);
   assert.equal(client.getCurrentTime(), 0);
+});
+
+// -- Owner review hardening gates (#159 / PR #160) ----------------------------
+
+function sliceBetween(src: string, startMarker: string, endMarker: string): string {
+  const start = src.indexOf(startMarker);
+  assert.notEqual(start, -1, `missing marker: ${startMarker}`);
+  const end = src.indexOf(endMarker, start + startMarker.length);
+  assert.notEqual(end, -1, `missing end marker: ${endMarker}`);
+  return src.slice(start, end);
+}
+
+test("YouTube iframe attributes enforce sandbox, strict-origin-when-cross-origin referrer policy, and threat model docs", () => {
+  const buildAttrs = (
+    youtubeMod as Record<string, unknown>
+  ).buildYouTubeIframeAttrs as
+    | ((videoId: string, opts?: { startSec?: number }) => Record<string, string>)
+    | undefined;
+  assert.equal(
+    typeof buildAttrs,
+    "function",
+    "youtube.ts must export buildYouTubeIframeAttrs",
+  );
+  const attrs = buildAttrs!(ID, { startSec: 45 });
+  assert.equal(
+    attrs.src,
+    `https://www.youtube-nocookie.com/embed/${ID}?enablejsapi=1&start=45`,
+  );
+  assert.doesNotMatch(attrs.src, /autoplay=1/i);
+  assert.equal(attrs.title, "YouTube video");
+  assert.equal(
+    attrs.sandbox,
+    "allow-scripts allow-same-origin allow-presentation",
+  );
+  assert.equal(attrs.referrerpolicy, "strict-origin-when-cross-origin");
+  assert.doesNotMatch(attrs.allow, /accelerometer/i);
+  assert.match(attrs.allow, /encrypted-media/);
+  assert.match(attrs.allow, /fullscreen/);
+
+  const reviewSrc = readFileSync("src/review-view.ts", "utf8");
+  const adapterSlice = sliceBetween(
+    reviewSrc,
+    "private createYouTubePlayerAdapter(",
+    "private renderMediaSurface(",
+  );
+  assert.match(adapterSlice, /buildYouTubeIframeAttrs\(/);
+
+  const threatModel = readFileSync("docs/SECURITY-THREAT-MODEL.md", "utf8");
+  assert.match(threatModel, /youtube-nocookie\.com/);
+  assert.match(threatModel, /strict-origin-when-cross-origin/);
+  assert.match(threatModel, /allow-scripts allow-same-origin allow-presentation/);
+  assert.match(threatModel, /postMessage/);
+});
+
+test("review-view resets external stream consent across sessions/close and cleans up players + media resume across edit/close/postpone", () => {
+  const reviewSrc = readFileSync("src/review-view.ts", "utf8");
+
+  const onCloseSlice = sliceBetween(
+    reviewSrc,
+    "async onClose(): Promise<void> {",
+    "private get current(): ReviewSlot | undefined",
+  );
+  assert.match(onCloseSlice, /persistMediaResumeIfChanged\(this\.current\)/);
+  assert.match(onCloseSlice, /this\.destroyMediaPlayers\(\)/);
+  assert.match(onCloseSlice, /this\.mediaExternalStreamApproved\.clear\(\)/);
+
+  const adoptSessionSlice = sliceBetween(
+    reviewSrc,
+    "async adoptSession(session: {",
+    "jumpToElement(id: ElementId): boolean",
+  );
+  assert.match(adoptSessionSlice, /persistMediaResumeIfChanged\(this\.current\)/);
+  assert.match(adoptSessionSlice, /this\.destroyMediaPlayers\(\)/);
+  assert.match(adoptSessionSlice, /this\.mediaExternalStreamApproved\.clear\(\)/);
+
+  const removePostponedSlice = sliceBetween(
+    reviewSrc,
+    "removePostponed(ids: ReadonlySet<ElementId>): void {",
+    "refreshView(): void {",
+  );
+  assert.match(removePostponedSlice, /this\.destroyMediaPlayers\(\)/);
+
+  const renderCardNowSlice = sliceBetween(
+    reviewSrc,
+    "private async renderCardNow(seq: number): Promise<void> {",
+    "const slot = this.current;",
+  );
+  assert.match(renderCardNowSlice, /persistMediaResumeIfChanged\(/);
+});
+
+test("main.ts updates irLedgerTypeByPath for media/descriptor topics and uses effective ledger state in file-menu and toggleDismiss", () => {
+  const mainSrc = readFileSync("main.ts", "utf8");
+
+  const fileMenuSlice = sliceBetween(
+    mainSrc,
+    'this.app.workspace.on("file-menu", (menu: Menu, file) => {',
+    "// Obsidian can fire `files-menu` twice per right-click",
+  );
+  assert.doesNotMatch(fileMenuSlice, /getIrType\(this\.app,\s*file\)/);
+  assert.match(fileMenuSlice, /this\.effectiveIrType\(file\)/);
+  assert.doesNotMatch(fileMenuSlice, /isDismissed\(this\.app,\s*file\)/);
+  assert.match(fileMenuSlice, /this\.effectiveDismissed\(file\)/);
+
+  const markMediaSlice = sliceBetween(
+    mainSrc,
+    "private async markMediaAsTopic(",
+    "private async markMediaDescriptorNoteAsTopic(",
+  );
+  assert.match(markMediaSlice, /this\.irLedgerTypeByPath\.set\(file\.path,\s*"topic"\)/);
+
+  const markDescriptorSlice = sliceBetween(
+    mainSrc,
+    "private async markMediaDescriptorNoteAsTopic(",
+    "private async recordElement(",
+  );
+  assert.match(
+    markDescriptorSlice,
+    /this\.irLedgerTypeByPath\.set\(file\.path,\s*"topic"\)/,
+  );
+
+  const toggleDismissSlice = sliceBetween(
+    mainSrc,
+    "private async toggleDismiss(file: TFile)",
+    "private irRadialAnchor()",
+  );
+  assert.match(toggleDismissSlice, /this\.effectiveDismissed\(file\)/);
+});
+
+function makeMemoryLedger(): IrLedger {
+  const files = new Map<string, string>();
+  const folders = new Set<string>();
+  const adapter: ObsidianDataAdapter = {
+    async exists(p) {
+      return files.has(p) || folders.has(p);
+    },
+    async read(p) {
+      const v = files.get(p);
+      if (v === undefined) throw new Error(`ENOENT: ${p}`);
+      return v;
+    },
+    async write(p, d) {
+      files.set(p, d);
+    },
+    async append(p, d) {
+      files.set(p, (files.get(p) ?? "") + d);
+    },
+    async list(dir) {
+      const prefix = dir.endsWith("/") ? dir : `${dir}/`;
+      const outFiles: string[] = [];
+      const outFolders: string[] = [];
+      for (const k of files.keys()) {
+        if (k.startsWith(prefix) && !k.slice(prefix.length).includes("/")) {
+          outFiles.push(k);
+        }
+      }
+      for (const f of folders) {
+        if (f.startsWith(prefix) && !f.slice(prefix.length).includes("/")) {
+          outFolders.push(f);
+        }
+      }
+      return { files: outFiles, folders: outFolders };
+    },
+    async remove(p) {
+      files.delete(p);
+    },
+    async mkdir(p) {
+      folders.add(p);
+    },
+    async rmdir(p) {
+      folders.delete(p);
+    },
+  };
+  return new IrLedger(new ObsidianVaultFs(adapter));
+}
+
+class FakePromptHost {
+  children: FakePromptHost[] = [];
+  textContent = "";
+  createEl(_tag: string, opts?: { cls?: string; text?: string }): FakePromptHost {
+    const child = new FakePromptHost();
+    if (opts?.text !== undefined) child.textContent = opts.text;
+    this.children.push(child);
+    return child;
+  }
+  createDiv(opts?: { cls?: string }): FakePromptHost {
+    return this.createEl("div", opts);
+  }
+  createSpan(opts?: { text?: string }): FakePromptHost {
+    return this.createEl("span", opts);
+  }
+  empty(): void {
+    this.children = [];
+  }
+  addClass(): void {}
+  removeClass(): void {}
+  addEventListener(): void {}
+  removeEventListener(): void {}
+  focus(): void {}
+}
+
+test("staged YouTube clipboard import writes nothing on cancel and prevents commit-time duplicate or concurrent races", async () => {
+  const commitImport = (
+    mediaMod as Record<string, unknown>
+  ).commitYouTubeTopicImport as
+    | ((opts: {
+        videoId: string;
+        canonicalUrl: string;
+        priority: number;
+        inFlightUrls: Set<string>;
+        loadElements: () => Promise<Iterable<IrElement>>;
+        createAndMarkNote: (args: {
+          videoId: string;
+          canonicalUrl: string;
+          priority: number;
+          media: mediaMod.MediaSelector;
+          descriptorPriority?: number;
+        }) => Promise<boolean>;
+        onDuplicate?: (existing: IrElement) => void;
+      }) => Promise<"created" | "duplicate" | "in-flight" | "invalid" | "not-marked">)
+    | undefined;
+  assert.equal(
+    typeof commitImport,
+    "function",
+    "media.ts must export commitYouTubeTopicImport",
+  );
+
+  const ledger = makeMemoryLedger();
+  await ledger.init();
+  const app = new FakeApp();
+  const inFlightUrls = new Set<string>();
+  const duplicatesSeen: string[] = [];
+  let createdNotes = 0;
+
+  const runCommit = (rawClipUrl: string, priority: number) => {
+    const vid = findYouTubeVideoIdInText(rawClipUrl)!;
+    const canonicalUrl = canonicalYouTubeWatchUrl(vid);
+    return commitImport!({
+      videoId: vid,
+      canonicalUrl,
+      priority,
+      inFlightUrls,
+      loadElements: async () => (await ledger.load()).elements.values(),
+      onDuplicate: (existing) => duplicatesSeen.push(existing.id),
+      createAndMarkNote: async ({ videoId, canonicalUrl: url, priority: prio, media }) => {
+        createdNotes += 1;
+        const notePath = `Reading/YouTube ${videoId} ${createdNotes}.md`;
+        await app.vault.createFolder("Reading");
+        const file = await app.vault.create(notePath, "");
+        await app.fileManager.processFrontMatter(file, (fm) => {
+          fm["ir-media"] = url;
+          fm["ir-priority"] = prio;
+        });
+        const now = NOW + createdNotes;
+        const ev = buildMediaTopicEvent({
+          mediaPathOrUrl: media.mediaPathOrUrl,
+          notePath: file.path,
+          elementId: newElementId(),
+          eventId: newEventId(),
+          device: await ledger.getDeviceId(),
+          lamport: await ledger.nextLamport(),
+          now,
+          priority: prio,
+          schedule: { due: now + 86_400_000, interval: 1, aFactor: 2 },
+        });
+        await ledger.appendEvent(ev);
+        await ledger.reconcile();
+        return true;
+      },
+    });
+  };
+
+  // 1. Cancel staged prompt -> zero files and zero ledger events.
+  let commitInvocations = 0;
+  const promptHandle = mountPlacementPriorityInput(new FakePromptHost() as any, {
+    initial: 50,
+    title: "Import YouTube topic",
+    commitLabel: "Create YouTube topic",
+    onCommit: (prio) => {
+      commitInvocations += 1;
+      void runCommit(`https://youtu.be/${ID}`, prio);
+    },
+  });
+  promptHandle.cancel();
+  assert.equal(commitInvocations, 0);
+  assert.equal(app.vault.getMarkdownFiles().length, 0);
+  assert.equal((await ledger.load()).elements.size, 0);
+
+  // 2. Concurrent commit race -> only one note & one topic created.
+  const [r1, r2] = await Promise.all([
+    runCommit(`https://youtu.be/${ID}?t=10`, 25),
+    runCommit(`https://m.youtube.com/watch?v=${ID}&feature=share`, 40),
+  ]);
+  assert.deepEqual([r1, r2].sort(), ["created", "in-flight"]);
+  assert.equal(app.vault.getMarkdownFiles().length, 1);
+  assert.equal((await ledger.load()).elements.size, 1);
+
+  // 3. Second staged prompt committing after topic already exists -> duplicate caught before note creation.
+  const r3 = await runCommit(`https://www.youtube.com/shorts/${ID}`, 30);
+  assert.equal(r3, "duplicate");
+  assert.equal(duplicatesSeen.length, 1);
+  assert.equal(app.vault.getMarkdownFiles().length, 1);
+  assert.equal((await ledger.load()).elements.size, 1);
+
+  const mainSrc = readFileSync("main.ts", "utf8");
+  const clipCommitSlice = sliceBetween(
+    mainSrc,
+    "private async createYouTubeTopicFromClipboardUrl(",
+    "private createdTopicFolder(",
+  );
+  assert.match(clipCommitSlice, /commitYouTubeTopicImport\(/);
 });
