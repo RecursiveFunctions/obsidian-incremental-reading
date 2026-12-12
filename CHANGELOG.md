@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- PDF region extracts now paint a highlight in the source PDF, including mixed and multi-image bundles.
+
 ### Fixed
 
 - Multi-part extracts in Reading view and Review now keep new selections when another selected part was already extracted, skip the old part without duplicating it, and report what was skipped.

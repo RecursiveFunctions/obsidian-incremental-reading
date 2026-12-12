@@ -318,8 +318,12 @@ import {
   startPdfRectSelect,
   startRectSelectOnElement,
 } from "./src/ir/pdf-rect-select";
-import { MultiSelectController } from "./src/ir/multi-select-dom";
 import {
+  MultiSelectController,
+  paintHeldPdfRegionOverlays,
+} from "./src/ir/multi-select-dom";
+import {
+  buildPdfBundleSelector,
   formatHeldSelectionConflictNotice,
   isMultiSelectModifier,
   mergeWithLive,
@@ -372,7 +376,11 @@ import {
   isMediaPath,
   parseMediaDescriptorFrontmatter,
 } from "./src/ir/media";
-import { pdfMarksBySourcePath, type PdfExtractMark } from "./src/ir/pdf-marks";
+import {
+  pdfMarksBySourcePath,
+  pdfSelectorPages,
+  type PdfExtractMark,
+} from "./src/ir/pdf-marks";
 import { PdfHighlightPainter } from "./src/ir/pdf-decorations";
 import {
   findPdfTextSelection,
@@ -686,8 +694,9 @@ export default class IncrementalReadingPlugin extends Plugin {
    * SuperMemo-style multi-selection: spans held with Ctrl+select (PDF text
    * layer, reading view, review card) until the next Extract joins them.
    */
-  private multiSelect = new MultiSelectController((n) =>
-    this.onHeldSelectionsChange(n),
+  private multiSelect = new MultiSelectController(
+    (n) => this.onHeldSelectionsChange(n),
+    (items) => paintHeldPdfRegionOverlays(this.app, items),
   );
   /** Cancels an in-progress PDF rectangle-select mode. */
   private pdfRectCancel: (() => void) | null = null;
@@ -751,6 +760,9 @@ export default class IncrementalReadingPlugin extends Plugin {
     });
     this.addSettingTab(new IrSettingTab(this.app, this));
     this.pdfHighlights = new PdfHighlightPainter(this.app);
+    this.pdfHighlights.setHeldRegionProvider(() =>
+      this.multiSelect.pending.list(),
+    );
     this.registerDomEvent(document, "selectionchange", () => {
       const sel = findPdfTextSelection(this.app);
       if (sel) this.lastPdfSelection = sel;
@@ -2369,7 +2381,7 @@ export default class IncrementalReadingPlugin extends Plugin {
     closeMobileActionSheet();
     closeMobileHubSheet();
     closeMobileCaptureSheet();
-    this.pdfHighlights?.detach();
+    this.pdfHighlights?.dispose();
     this.pdfRectCancel?.();
     this.pdfRectCancel = null;
     this.pdfRightDragCancel?.();
@@ -3291,26 +3303,7 @@ export default class IncrementalReadingPlugin extends Plugin {
         target.kind === "pdf" ||
         (target.kind === "slot" && file.extension === "pdf")
       ) {
-        const first = items[0]!;
-        // Every held PDF span contributes its segments, exactly like the plain
-        // PDF extract path, so later pages still paint and relocate.
-        const pdfSegments = items.flatMap((i) =>
-          i.kind === "pdf" ? i.segments : [],
-        );
-        const pdfFirst = pdfSegments[0];
-        const pdf: PdfSelector = pdfFirst
-          ? {
-              page: pdfFirst.page,
-              selection: pdfFirst.selection,
-              ...(pdfSegments.length > 1 ? { segments: pdfSegments } : {}),
-            }
-          : {
-              page: first.kind === "region" ? (first.page ?? 1) : 1,
-              selection: [0, 0, 0, 0],
-              ...(first.kind === "region" && first.rect
-                ? { rect: first.rect }
-                : {}),
-            };
+        const pdf = buildPdfBundleSelector(items);
         ok = Boolean(
           await this.commitPdfExtract(file, body, pdf, {
             ...(opts?.promote !== undefined ? { promote: opts.promote } : {}),
@@ -4110,7 +4103,7 @@ export default class IncrementalReadingPlugin extends Plugin {
       this.getActiveReviewView()?.adoptElement(created);
       await this.refreshExtractDecorations();
       this.lastPdfSelection = null;
-      const pages = (pdf.segments ?? [pdf]).map((g) => g.page);
+      const pages = pdfSelectorPages(pdf);
       new Notice(
         opts?.noticeLabel ??
           `Extracted (anchored in "${sel.file.basename}", ${pageLabel(pages)}${
@@ -9323,14 +9316,20 @@ export default class IncrementalReadingPlugin extends Plugin {
     const page = el?.closest<HTMLElement>(".page[data-page-number]") ?? null;
     if (!page) return;
     const overlay = page.createDiv({ cls: "ir-pdf-rect-overlay" });
+    overlay.setAttribute?.("aria-hidden", "true");
     const box = overlay.createDiv({ cls: "ir-pdf-rect-box" });
     page.classList.add(PDF_RECT_MODE_CLASS);
+    const clamp01 = (n: number) => Math.max(0, Math.min(1, n));
     const paint = (x: number, y: number) => {
       const r = pointerRectInPage(page, startX, startY, x, y);
-      box.style.left = `${Math.min(r.ax, r.bx) * 100}%`;
-      box.style.top = `${Math.min(r.ay, r.by) * 100}%`;
-      box.style.width = `${Math.abs(r.bx - r.ax) * 100}%`;
-      box.style.height = `${Math.abs(r.by - r.ay) * 100}%`;
+      const ax = clamp01(r.ax);
+      const ay = clamp01(r.ay);
+      const bx = clamp01(r.bx);
+      const by = clamp01(r.by);
+      box.style.left = `${Math.min(ax, bx) * 100}%`;
+      box.style.top = `${Math.min(ay, by) * 100}%`;
+      box.style.width = `${Math.abs(bx - ax) * 100}%`;
+      box.style.height = `${Math.abs(by - ay) * 100}%`;
     };
     paint(startX, startY);
     let done = false;

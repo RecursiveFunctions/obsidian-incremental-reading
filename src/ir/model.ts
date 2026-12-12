@@ -71,11 +71,22 @@ export interface PdfSelector {
   segments?: PdfSegment[];
   /** Region cropped out of the page for an image extract, normalized 0..1. */
   rect?: NormalizedRect;
+  /**
+   * Every PDF region in a bundle, in capture order. When present this is
+   * authoritative for painting; `rect` then duplicates the first region for
+   * older readers, mirroring how `selection` duplicates `segments[0]`.
+   */
+  rects?: PdfRegionSegment[];
 }
 
 export interface PdfSegment {
   page: number;
   selection: [number, number, number, number];
+}
+
+export interface PdfRegionSegment {
+  page: number;
+  rect: NormalizedRect;
 }
 
 export interface NormalizedRect {
@@ -345,7 +356,7 @@ function validSelection(value: unknown): boolean {
   return Array.isArray(value) && value.length === 4 && value.every(nonNegativeInteger);
 }
 
-function validRect(value: unknown): boolean {
+export function isValidNormalizedRect(value: unknown): value is NormalizedRect {
   const rect = record(value);
   return !!rect && ["x", "y", "w", "h"].every((key) => finite(rect[key])) &&
     (rect.x as number) >= 0 && (rect.y as number) >= 0 &&
@@ -360,12 +371,19 @@ function validPdfSegment(value: unknown): boolean {
     validSelection(segment.selection);
 }
 
+function validPdfRegionSegment(value: unknown): boolean {
+  const seg = record(value);
+  return !!seg && Number.isInteger(seg.page) && (seg.page as number) >= 1 &&
+    isValidNormalizedRect(seg.rect);
+}
+
 function validPdf(value: unknown): boolean {
   const pdf = record(value);
   return !!pdf && Number.isInteger(pdf.page) && (pdf.page as number) >= 1 &&
     validSelection(pdf.selection) &&
     (pdf.segments === undefined || (Array.isArray(pdf.segments) && pdf.segments.every(validPdfSegment))) &&
-    (pdf.rect === undefined || validRect(pdf.rect));
+    (pdf.rect === undefined || isValidNormalizedRect(pdf.rect)) &&
+    (pdf.rects === undefined || (Array.isArray(pdf.rects) && pdf.rects.every(validPdfRegionSegment)));
 }
 
 function validAnchorSpan(value: unknown): boolean {

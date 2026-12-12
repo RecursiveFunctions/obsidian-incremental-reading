@@ -53,21 +53,29 @@ export function startPdfRectSelect(
     if (!p) return;
     evt.preventDefault();
     evt.stopPropagation();
+    overlay?.remove();
     page = p;
     startX = evt.clientX;
     startY = evt.clientY;
     overlay = p.createDiv({ cls: "ir-pdf-rect-overlay" });
+    overlay.setAttribute?.("aria-hidden", "true");
     box = overlay.createDiv({ cls: "ir-pdf-rect-box" });
     paint(evt.clientX, evt.clientY);
   };
 
+  const clamp01 = (n: number) => Math.max(0, Math.min(1, n));
+
   const paint = (x: number, y: number) => {
     if (!page || !box) return;
     const r = pointerRectInPage(page, startX, startY, x, y);
-    const left = Math.min(r.ax, r.bx);
-    const top = Math.min(r.ay, r.by);
-    const w = Math.abs(r.bx - r.ax);
-    const h = Math.abs(r.by - r.ay);
+    const ax = clamp01(r.ax);
+    const ay = clamp01(r.ay);
+    const bx = clamp01(r.bx);
+    const by = clamp01(r.by);
+    const left = Math.min(ax, bx);
+    const top = Math.min(ay, by);
+    const w = Math.abs(bx - ax);
+    const h = Math.abs(by - ay);
     box.style.left = `${left * 100}%`;
     box.style.top = `${top * 100}%`;
     box.style.width = `${w * 100}%`;
