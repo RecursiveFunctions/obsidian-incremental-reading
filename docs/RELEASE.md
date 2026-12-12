@@ -28,6 +28,9 @@ flowchart LR
 > Write `CHANGELOG.md` entries in casual, plain user-facing English (no internal function names or hex offsets) and keep the top section body at or under **2,000 characters** so the Discord release webhook posts the full notes without cutting them off. Both `test/zero-network-gate.test.ts` and `version-bump.mjs` enforce this automatically.
 
 1. Confirm `git status -sb` is clean on `main` and `## [Unreleased]` in `CHANGELOG.md` summarizes the user-facing changes.
+   - If external media behavior changed, verify `SECURITY.md`, `docs/SECURITY-THREAT-MODEL.md`, and the exact allowlist in `scripts/check-zero-network.mjs` agree. No external iframe or stream may exist before explicit per-card consent.
+   - If diagnostics changed, verify reports contain useful action order with Debug logging off and contain no note text, filenames, vault paths/names, URLs, custom folder/deck/separator values, clipboard content, or media IDs.
+   - If extraction or PDF overlays changed, run the overlap, PDF renderer, popout cleanup, and mobile layout suites; confirm source Markdown and PDF bytes remain unchanged.
 2. Run the matching ship script:
    ```bash
    npm run ship:patch   # bug fixes & polish

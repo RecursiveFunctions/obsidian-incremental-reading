@@ -42,6 +42,22 @@ flowchart TB
 | **Mobile status bar (Commitment #4)** | Obsidian mobile has no bottom status bar. | The floating brain button displays the live due badge (hiding automatically while you type or during Review), and the Hub sheet shows full queue counts. |
 | **Deleted source & re-link prompts (Commitment #6)** | Deleting a source note or re-attaching a returned file permanently alters provenance. | Uses explicit choice modals (`source-gone-modal.ts`, `relink-confirm-modal.ts`) instead of silent toasts. |
 | **One-time SM-20 upgrade offer (Commitment #6)** | Existing FSRS vaults upgrading to `0.17+` should choose their scheduler explicitly once. | Shows once on legacy FSRS vaults (`sm20-offer-modal.ts`); new vaults default to SM-20 silently. |
+| **External video playback (Commitments #2 and #6)** | Remote playback necessarily embeds a provider-controlled surface and creates network traffic outside the plugin bundle. | Review first shows the provider and target, then requires an explicit **Load video** action for that card. Consent lasts only for the current Review session and is cleared on close/reset; no iframe is created before approval. |
+
+## Extraction feedback contract
+
+- Bundle extraction is atomic for the retained parts: already extracted parts are skipped, while new text, image, and region parts keep capture order.
+- Partial overlaps are not trimmed or guessed. The user-selected boundary remains authoritative.
+- The completion notice reports both the number created and the number skipped.
+- If every selected part was already extracted, show a clear “nothing new” notice and perform no vault or ledger writes.
+- PDF regions expose distinct drag, held, committed, and focused states using Obsidian theme variables. Decorative overlays are hidden from assistive technology and are removed when the source view closes or rerenders.
+
+## Diagnostic feedback contract
+
+- Bug reports describe actions and outcomes, never note content or identity-bearing paths.
+- Action breadcrumbs use stable workflow names such as command, review, extract, PDF, and import, with coarse surface/state fields only.
+- Third-party console errors are shown separately from Incremental Reading errors and cannot displace the plugin action trail.
+- Debug logging may add traces, but normal action/error context remains available when Debug logging is off.
 
 ---
 
