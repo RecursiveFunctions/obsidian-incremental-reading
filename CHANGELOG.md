@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Multi-part extracts in Reading view and Review now keep new selections when another selected part was already extracted, skip the old part without duplicating it, and report what was skipped.
+- **Report a bug** now includes a privacy-safe trail of recent Incremental Reading commands, quick-action menus, review steps, and active review state even when Debug logging is off, separates console errors from other plugins like BRAT so they do not crowd out your report, and strips filenames, vault paths, vault names, custom folder names, URLs, and selected text.
 
 ## [0.18.3] - 2026-12-08
 

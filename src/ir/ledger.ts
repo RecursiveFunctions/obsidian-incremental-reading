@@ -834,10 +834,7 @@ export class IrLedger {
       );
       if (diagnostics.enabled) {
         for (const event of pending) {
-          diagnostics.debug(
-            "ledger",
-            `append ${event.kind} target=${event.target}`,
-          );
+          diagnostics.debug("ledger", `append ${event.kind}`);
         }
       }
       return { landedIds: pending.map((event) => event.id), alreadyPresentIds };

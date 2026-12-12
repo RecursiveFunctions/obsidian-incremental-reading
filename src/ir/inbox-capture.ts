@@ -384,7 +384,7 @@ export function parseInboxEnvelope(rawJson: string): IrInboxEnvelopeV1 | null {
   if (rec.schemaVersion !== 1) {
     diagnostics.debug(
       "inbox",
-      `Normalized inbox envelope ${id} schemaVersion from ${String(rec.schemaVersion)} to 1`,
+      `Normalized inbox envelope schemaVersion from ${String(rec.schemaVersion)} to 1`,
     );
   }
   const rawCreated = rec.createdAt;
@@ -394,7 +394,7 @@ export function parseInboxEnvelope(rawJson: string): IrInboxEnvelopeV1 | null {
     !Number.isFinite(rawCreated) ||
     (rawCreated >= 1e9 && rawCreated < 1e11)
   ) {
-    diagnostics.debug("inbox", `Normalized inbox envelope ${id} createdAt to UTC epoch ms`);
+    diagnostics.debug("inbox", "Normalized inbox envelope createdAt to UTC epoch ms");
   }
   const slicedRawItems = rec.items.slice(0, MAX_ENVELOPE_ITEMS);
   const items: IrInboxItem[] = [];
@@ -405,7 +405,7 @@ export function parseInboxEnvelope(rawJson: string): IrInboxEnvelopeV1 | null {
   if (items.length < slicedRawItems.length) {
     diagnostics.warn(
       "inbox",
-      `Inbox envelope ${id}: skipped ${slicedRawItems.length - items.length} invalid item(s)`,
+      `Inbox envelope skipped ${slicedRawItems.length - items.length} invalid item(s)`,
     );
   }
   if (items.length === 0) return null;
@@ -490,7 +490,7 @@ export async function consumeInboxFilesWithPort(
     if (f.endsWith(".json") && !SAFE_INBOX_FILE_RE.test(f)) {
       diagnostics.warn(
         "inbox",
-        `Ignoring inbox file with non-conformant filename: ${f} (expected .ir/inbox/cap_*.json)`,
+        "Ignoring inbox file with non-conformant filename (expected .ir/inbox/cap_*.json)",
       );
     }
   }
@@ -513,7 +513,7 @@ export async function consumeInboxFilesWithPort(
         if (st && st.size > MAX_ENVELOPE_JSON_CHARS) {
           diagnostics.warn(
             "inbox",
-            `Skipping oversized inbox file ${filePath} (${st.size} bytes > ${MAX_ENVELOPE_JSON_CHARS})`,
+            `Skipping oversized inbox file (${st.size} bytes > ${MAX_ENVELOPE_JSON_CHARS})`,
           );
           skippedFiles += 1;
           continue;
@@ -524,7 +524,7 @@ export async function consumeInboxFilesWithPort(
       if (!env) {
         // Do NOT remove unparseable files: a browser or sync client may still
         // be mid-write (torn write), and deleting it would lose user data.
-        diagnostics.warn("inbox", `Skipping unparseable or mid-write inbox file ${filePath}`);
+        diagnostics.warn("inbox", "Skipping unparseable or mid-write inbox file");
         skippedFiles += 1;
         continue;
       }
