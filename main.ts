@@ -323,6 +323,7 @@ import {
   paintHeldPdfRegionOverlays,
 } from "./src/ir/multi-select-dom";
 import {
+  buildPdfBundleSelector,
   formatHeldSelectionConflictNotice,
   isMultiSelectModifier,
   mergeWithLive,
@@ -370,7 +371,11 @@ import {
   isMediaPath,
   parseMediaDescriptorFrontmatter,
 } from "./src/ir/media";
-import { pdfMarksBySourcePath, type PdfExtractMark } from "./src/ir/pdf-marks";
+import {
+  pdfMarksBySourcePath,
+  pdfSelectorPages,
+  type PdfExtractMark,
+} from "./src/ir/pdf-marks";
 import { PdfHighlightPainter } from "./src/ir/pdf-decorations";
 import {
   findPdfTextSelection,
@@ -2371,7 +2376,7 @@ export default class IncrementalReadingPlugin extends Plugin {
     closeMobileActionSheet();
     closeMobileHubSheet();
     closeMobileCaptureSheet();
-    this.pdfHighlights?.detach();
+    this.pdfHighlights?.dispose();
     this.pdfRectCancel?.();
     this.pdfRectCancel = null;
     this.pdfRightDragCancel?.();
@@ -3236,33 +3241,7 @@ export default class IncrementalReadingPlugin extends Plugin {
         target.kind === "pdf" ||
         (target.kind === "slot" && file.extension === "pdf")
       ) {
-        // Every held PDF span contributes its segments, exactly like the plain
-        // PDF extract path, so later pages still paint and relocate.
-        const pdfSegments = items.flatMap((i) =>
-          i.kind === "pdf" ? i.segments : [],
-        );
-        const pdfFirst = pdfSegments[0];
-        // Every regional capture paints its own outline, whether or not text
-        // spans share the bundle. Keep them all; `rect` below duplicates the
-        // first for older readers in the region-only case.
-        const pdfRegions = items.flatMap((i) =>
-          i.kind === "region" && i.rect
-            ? [{ page: i.page ?? pdfFirst?.page ?? 1, rect: i.rect }]
-            : [],
-        );
-        const pdf: PdfSelector = pdfFirst
-          ? {
-              page: pdfFirst.page,
-              selection: pdfFirst.selection,
-              ...(pdfSegments.length > 1 ? { segments: pdfSegments } : {}),
-              ...(pdfRegions.length > 0 ? { rects: pdfRegions } : {}),
-            }
-          : {
-              page: pdfRegions[0]?.page ?? 1,
-              selection: [0, 0, 0, 0],
-              ...(pdfRegions[0] ? { rect: pdfRegions[0].rect } : {}),
-              ...(pdfRegions.length > 1 ? { rects: pdfRegions } : {}),
-            };
+        const pdf = buildPdfBundleSelector(items);
         ok = Boolean(
           await this.commitPdfExtract(file, body, pdf, {
             ...(opts?.promote !== undefined ? { promote: opts.promote } : {}),
@@ -4009,7 +3988,7 @@ export default class IncrementalReadingPlugin extends Plugin {
       this.getActiveReviewView()?.adoptElement(created);
       await this.refreshExtractDecorations();
       this.lastPdfSelection = null;
-      const pages = (pdf.segments ?? [pdf]).map((g) => g.page);
+      const pages = pdfSelectorPages(pdf);
       new Notice(
         opts?.noticeLabel ??
           `Extracted (anchored in "${sel.file.basename}", ${pageLabel(pages)}${
@@ -9222,14 +9201,20 @@ export default class IncrementalReadingPlugin extends Plugin {
     const page = el?.closest<HTMLElement>(".page[data-page-number]") ?? null;
     if (!page) return;
     const overlay = page.createDiv({ cls: "ir-pdf-rect-overlay" });
+    overlay.setAttribute?.("aria-hidden", "true");
     const box = overlay.createDiv({ cls: "ir-pdf-rect-box" });
     page.classList.add(PDF_RECT_MODE_CLASS);
+    const clamp01 = (n: number) => Math.max(0, Math.min(1, n));
     const paint = (x: number, y: number) => {
       const r = pointerRectInPage(page, startX, startY, x, y);
-      box.style.left = `${Math.min(r.ax, r.bx) * 100}%`;
-      box.style.top = `${Math.min(r.ay, r.by) * 100}%`;
-      box.style.width = `${Math.abs(r.bx - r.ax) * 100}%`;
-      box.style.height = `${Math.abs(r.by - r.ay) * 100}%`;
+      const ax = clamp01(r.ax);
+      const ay = clamp01(r.ay);
+      const bx = clamp01(r.bx);
+      const by = clamp01(r.by);
+      box.style.left = `${Math.min(ax, bx) * 100}%`;
+      box.style.top = `${Math.min(ay, by) * 100}%`;
+      box.style.width = `${Math.abs(bx - ax) * 100}%`;
+      box.style.height = `${Math.abs(by - ay) * 100}%`;
     };
     paint(startX, startY);
     let done = false;

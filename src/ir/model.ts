@@ -356,7 +356,7 @@ function validSelection(value: unknown): boolean {
   return Array.isArray(value) && value.length === 4 && value.every(nonNegativeInteger);
 }
 
-function validRect(value: unknown): boolean {
+export function isValidNormalizedRect(value: unknown): value is NormalizedRect {
   const rect = record(value);
   return !!rect && ["x", "y", "w", "h"].every((key) => finite(rect[key])) &&
     (rect.x as number) >= 0 && (rect.y as number) >= 0 &&
@@ -374,7 +374,7 @@ function validPdfSegment(value: unknown): boolean {
 function validPdfRegionSegment(value: unknown): boolean {
   const seg = record(value);
   return !!seg && Number.isInteger(seg.page) && (seg.page as number) >= 1 &&
-    validRect(seg.rect);
+    isValidNormalizedRect(seg.rect);
 }
 
 function validPdf(value: unknown): boolean {
@@ -382,7 +382,7 @@ function validPdf(value: unknown): boolean {
   return !!pdf && Number.isInteger(pdf.page) && (pdf.page as number) >= 1 &&
     validSelection(pdf.selection) &&
     (pdf.segments === undefined || (Array.isArray(pdf.segments) && pdf.segments.every(validPdfSegment))) &&
-    (pdf.rect === undefined || validRect(pdf.rect)) &&
+    (pdf.rect === undefined || isValidNormalizedRect(pdf.rect)) &&
     (pdf.rects === undefined || (Array.isArray(pdf.rects) && pdf.rects.every(validPdfRegionSegment)));
 }
 

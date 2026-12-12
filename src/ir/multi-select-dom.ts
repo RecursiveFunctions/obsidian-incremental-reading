@@ -37,9 +37,11 @@ function paintHeldPdfOverlays(ranges: ReadonlyArray<Range>): void {
     // against the layer itself, not the page's border box, or every band
     // sits about one border-width right and below the text it covers.
     let layer = page.querySelector<HTMLElement>(`:scope > .${HELD_LAYER_CLASS}`);
+    const doc = page.ownerDocument ?? document;
     if (!layer) {
-      layer = document.createElement("div");
+      layer = doc.createElement("div");
       layer.className = HELD_LAYER_CLASS;
+      layer.setAttribute?.("aria-hidden", "true");
       const textLayer = page.querySelector(":scope > .textLayer");
       if (textLayer) page.insertBefore(layer, textLayer);
       else page.appendChild(layer);
@@ -49,7 +51,7 @@ function paintHeldPdfOverlays(ranges: ReadonlyArray<Range>): void {
     for (const b of Array.from(r.getClientRects())) {
       if (b.width === 0 || b.height === 0) continue;
       const f = fractionInBox(b, pageBox);
-      const d = document.createElement("div");
+      const d = doc.createElement("div");
       d.className = "ir-pdf-held-rect";
       d.style.left = `${f.left * 100}%`;
       d.style.top = `${f.top * 100}%`;
@@ -67,28 +69,39 @@ function paintHeldPdfOverlays(ranges: ReadonlyArray<Range>): void {
  * Re-running first removes the previous region divs, so text-held layers
  * created by `paintHeldPdfOverlays` are preserved.
  */
-export function paintHeldPdfRegionOverlays(
-  app: App,
-  items: ReadonlyArray<HeldSelection>,
-): void {
-  document
-    .querySelectorAll(".ir-pdf-held-region")
-    .forEach((el) => el.remove());
-  document
+function clearHeldRegionsInRoot(root: ParentNode): void {
+  root.querySelectorAll(".ir-pdf-held-region").forEach((el) => el.remove());
+  root
     .querySelectorAll<HTMLElement>(`.${HELD_LAYER_CLASS}`)
     .forEach((layer) => {
       if (layer.childElementCount === 0) layer.remove();
     });
+}
+
+export function paintHeldPdfRegionOverlays(
+  app: App,
+  items: ReadonlyArray<HeldSelection>,
+): void {
+  clearHeldRegionsInRoot(document);
+  const leaves =
+    typeof app?.workspace?.getLeavesOfType === "function"
+      ? app.workspace.getLeavesOfType(PDF_VIEW_TYPE)
+      : [];
+  for (const leaf of leaves) {
+    const container = pdfContainerEl(leaf.view);
+    if (container && container.ownerDocument !== document) {
+      clearHeldRegionsInRoot(container);
+    }
+  }
   const regions = heldPdfRegions(items);
-  if (regions.length === 0) return;
-  if (typeof app?.workspace?.getLeavesOfType !== "function") return;
+  if (regions.length === 0 || leaves.length === 0) return;
   const bySource = new Map<string, typeof regions>();
   for (const r of regions) {
     const bucket = bySource.get(r.sourcePath) ?? [];
     bucket.push(r);
     bySource.set(r.sourcePath, bucket);
   }
-  for (const leaf of app.workspace.getLeavesOfType(PDF_VIEW_TYPE)) {
+  for (const leaf of leaves) {
     const file = pdfFileFromView(leaf.view);
     if (!file) continue;
     const regs = bySource.get(file.path);
@@ -99,16 +112,18 @@ export function paintHeldPdfRegionOverlays(
       const pageN = Number(page.getAttribute("data-page-number"));
       const pageRegs = regs.filter((r) => r.page === pageN);
       if (pageRegs.length === 0) return;
+      const doc = page.ownerDocument ?? document;
       let layer = page.querySelector<HTMLElement>(`:scope > .${HELD_LAYER_CLASS}`);
       if (!layer) {
-        layer = document.createElement("div");
+        layer = doc.createElement("div");
         layer.className = HELD_LAYER_CLASS;
+        layer.setAttribute?.("aria-hidden", "true");
         const textLayer = page.querySelector(":scope > .textLayer");
         if (textLayer) page.insertBefore(layer, textLayer);
         else page.appendChild(layer);
       }
       for (const r of pageRegs) {
-        const d = document.createElement("div");
+        const d = doc.createElement("div");
         d.className = "ir-pdf-held-rect ir-pdf-held-region";
         d.style.left = `${r.rect.x * 100}%`;
         d.style.top = `${r.rect.y * 100}%`;

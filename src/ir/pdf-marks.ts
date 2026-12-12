@@ -3,7 +3,13 @@
  * `pdf-decorations.ts` consumes this; tests do not need a pdf.js runtime.
  */
 
-import type { IrElement, NormalizedRect, PdfSegment } from "./model";
+import {
+  isValidNormalizedRect,
+  type IrElement,
+  type NormalizedRect,
+  type PdfSegment,
+  type PdfSelector,
+} from "./model";
 import { pdfSelectionIsRange } from "./pdf-fragment";
 
 export interface PdfExtractMark {
@@ -136,6 +142,7 @@ export function pdfMarksBySourcePath(
         ? pdf.segments
         : [{ page: pdf.page, selection: pdf.selection }];
     for (const span of spans) {
+      if (!Number.isInteger(span.page) || span.page < 1) continue;
       if (!pdfSelectionIsRange(span.selection)) continue;
       bucket.push({
         elementId: el.id,
@@ -145,6 +152,8 @@ export function pdfMarksBySourcePath(
     }
     if (pdf.rects && pdf.rects.length > 0) {
       for (const seg of pdf.rects) {
+        if (!Number.isInteger(seg.page) || seg.page < 1) continue;
+        if (!isValidNormalizedRect(seg.rect)) continue;
         bucket.push({
           elementId: el.id,
           page: seg.page,
@@ -152,11 +161,16 @@ export function pdfMarksBySourcePath(
           rect: seg.rect,
         });
       }
-    } else if (pdf.rect) {
+    } else if (
+      pdf.rect &&
+      Number.isInteger(pdf.page) &&
+      pdf.page >= 1 &&
+      isValidNormalizedRect(pdf.rect)
+    ) {
       bucket.push({
         elementId: el.id,
         page: pdf.page,
-        selection: pdf.selection,
+        selection: [0, 0, 0, 0],
         rect: pdf.rect,
       });
     }
@@ -207,6 +221,7 @@ export function pdfItemCoveredRanges(
 ): CoveredItemRange[] {
   const out: CoveredItemRange[] = [];
   for (const m of marks) {
+    if (m.rect || !pdfSelectionIsRange(m.selection)) continue;
     const [beginIndex, startOffset, endIndex, endOffset] = m.selection;
     if (!Number.isInteger(beginIndex)) continue;
     const lo = Math.min(beginIndex, endIndex);
@@ -233,6 +248,7 @@ export function pdfTextItemPaint(
   let source = false;
   let focus = false;
   for (const m of marks) {
+    if (m.rect || !pdfSelectionIsRange(m.selection)) continue;
     const [beginIndex, , endIndex] = m.selection;
     const lo = Math.min(beginIndex, endIndex);
     const hi = Math.max(beginIndex, endIndex);
@@ -241,4 +257,20 @@ export function pdfTextItemPaint(
     if (emphasizeId && m.elementId === emphasizeId) focus = true;
   }
   return { source, focus };
+}
+
+/** Pages referenced by a PDF selector across both text segments and region rects. */
+export function pdfSelectorPages(pdf: PdfSelector): number[] {
+  const pages: number[] = [];
+  if (pdf.segments && pdf.segments.length > 0) {
+    for (const seg of pdf.segments) pages.push(seg.page);
+  } else if (pdfSelectionIsRange(pdf.selection)) {
+    pages.push(pdf.page);
+  }
+  if (pdf.rects && pdf.rects.length > 0) {
+    for (const seg of pdf.rects) pages.push(seg.page);
+  } else if (pdf.rect) {
+    pages.push(pdf.page);
+  }
+  return pages.length > 0 ? pages : [pdf.page];
 }

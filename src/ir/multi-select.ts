@@ -9,7 +9,12 @@
  * Highlight API lives in `src/ir/multi-select-dom.ts`.
  */
 
-import type { NormalizedRect, PdfSegment } from "./model";
+import {
+  isValidNormalizedRect,
+  type NormalizedRect,
+  type PdfSegment,
+  type PdfSelector,
+} from "./model";
 
 /** A held span captured from a PDF text layer. */
 export interface PdfHeldSelection {
@@ -126,22 +131,46 @@ export function heldPdfRegions(
   items: ReadonlyArray<HeldSelection>,
 ): HeldPdfRegion[] {
   return items.flatMap((sel) => {
-    if (sel.kind !== "region" || !sel.rect || sel.page === undefined) return [];
-    const { x, y, w, h } = sel.rect;
-    if (
-      !Number.isInteger(sel.page) ||
-      sel.page < 1 ||
-      !Number.isFinite(x) ||
-      !Number.isFinite(y) ||
-      !Number.isFinite(w) ||
-      !Number.isFinite(h) ||
-      w <= 0 ||
-      h <= 0
-    ) {
-      return [];
-    }
+    if (sel.kind !== "region" || sel.page === undefined) return [];
+    if (!Number.isInteger(sel.page) || sel.page < 1) return [];
+    if (!isValidNormalizedRect(sel.rect)) return [];
     return [{ sourcePath: sel.sourcePath, page: sel.page, rect: sel.rect }];
   });
+}
+
+/**
+ * Build the `PdfSelector` for a committed PDF bundle. Collects all PDF text
+ * segments and all valid PDF page regions (requiring an explicit 1-based page
+ * and a normalized `[0, 1]` rect, so embedded-image crops taken from a review
+ * card never fabricate a page-1 PDF highlight).
+ */
+export function buildPdfBundleSelector(
+  items: ReadonlyArray<HeldSelection>,
+): PdfSelector {
+  const pdfSegments = items.flatMap((i) =>
+    i.kind === "pdf" ? i.segments : [],
+  );
+  const pdfFirst = pdfSegments[0];
+  const pdfRegions = items.flatMap((i) => {
+    if (i.kind !== "region" || i.page === undefined) return [];
+    if (!Number.isInteger(i.page) || i.page < 1) return [];
+    if (!isValidNormalizedRect(i.rect)) return [];
+    return [{ page: i.page, rect: i.rect }];
+  });
+  if (pdfFirst) {
+    return {
+      page: pdfFirst.page,
+      selection: pdfFirst.selection,
+      ...(pdfSegments.length > 1 ? { segments: pdfSegments } : {}),
+      ...(pdfRegions.length > 0 ? { rects: pdfRegions } : {}),
+    };
+  }
+  return {
+    page: pdfRegions[0]?.page ?? 1,
+    selection: [0, 0, 0, 0],
+    ...(pdfRegions[0] ? { rect: pdfRegions[0].rect } : {}),
+    ...(pdfRegions.length > 1 ? { rects: pdfRegions } : {}),
+  };
 }
 
 /** Text carried by a text selection; empty for image/region items. */

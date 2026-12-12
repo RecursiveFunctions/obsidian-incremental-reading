@@ -28,7 +28,7 @@ import {
 } from "./pdf-view";
 import { fractionInBox } from "./pdf-box";
 import { locateInTextNodes } from "./pdf-text-nodes";
-import type { NormalizedRect } from "./model";
+import { isValidNormalizedRect, type NormalizedRect } from "./model";
 import { paintHeldPdfRegionOverlays } from "./multi-select-dom";
 import type { HeldSelection } from "./multi-select";
 
@@ -64,35 +64,33 @@ export function paintOverlayRects(
   // so they need no page measurement at all.
   const textLayer = pageEl.querySelector(":scope > .textLayer");
   const hasDomRects = rects.some((r) => r.rect);
-  const pageBox = hasDomRects
+  const rawBox = hasDomRects
     ? textLayer
       ? textLayer.getBoundingClientRect()
       : pageEl.getBoundingClientRect()
     : null;
-  if (pageBox && (pageBox.width === 0 || pageBox.height === 0)) return;
-  const layer = document.createElement("div");
+  const pageBox =
+    rawBox && rawBox.width > 0 && rawBox.height > 0 ? rawBox : null;
+  const doc = pageEl.ownerDocument ?? document;
+  const layer = doc.createElement("div");
   layer.className = PDF_MARK_LAYER_CLASS;
+  layer.setAttribute?.("aria-hidden", "true");
   for (const r of rects) {
     let f: { left: number; top: number; width: number; height: number };
     if (r.fraction) {
-      const frac = r.fraction;
-      if (
-        !Number.isFinite(frac.x) ||
-        !Number.isFinite(frac.y) ||
-        !Number.isFinite(frac.w) ||
-        !Number.isFinite(frac.h) ||
-        frac.w <= 0 ||
-        frac.h <= 0
-      ) {
-        continue;
-      }
-      f = { left: frac.x, top: frac.y, width: frac.w, height: frac.h };
+      if (!isValidNormalizedRect(r.fraction)) continue;
+      f = {
+        left: r.fraction.x,
+        top: r.fraction.y,
+        width: r.fraction.w,
+        height: r.fraction.h,
+      };
     } else {
       const b = r.rect!;
       if (b.width === 0 || b.height === 0 || !pageBox) continue;
       f = fractionInBox(b, pageBox);
     }
-    const d = document.createElement("div");
+    const d = doc.createElement("div");
     d.className = r.region
       ? r.focus
         ? "ir-pdf-mark ir-pdf-mark--region ir-pdf-mark--focus"
@@ -106,6 +104,7 @@ export function paintOverlayRects(
     d.style.height = `${f.height * 100}%`;
     layer.appendChild(d);
   }
+  if (layer.childElementCount === 0) return;
   if (textLayer) pageEl.insertBefore(layer, textLayer);
   else pageEl.appendChild(layer);
 }
@@ -302,5 +301,16 @@ export class PdfHighlightPainter {
       }
     }
     this.unsubs = [];
+  }
+
+  /** Detach all listeners/timers and remove painted committed overlays on unload. */
+  dispose(): void {
+    this.detach();
+    this.heldRegionProvider = null;
+    if (typeof this.app?.workspace?.getLeavesOfType !== "function") return;
+    for (const leaf of this.app.workspace.getLeavesOfType(PDF_VIEW_TYPE)) {
+      const container = pdfContainerEl(leaf.view);
+      if (container) clearPaint(container);
+    }
   }
 }
