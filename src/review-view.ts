@@ -23,6 +23,11 @@ import {
   type DivergenceScale,
 } from "./ir/divergence-track";
 import {
+  diagnostics,
+  formatActionBreadcrumb,
+  type BugReportReviewSessionMeta,
+} from "./ir/diagnostics";
+import {
   computeSixPointDrillPreview,
   formatIntervalShort,
   previewGradeDelays,
@@ -51,7 +56,13 @@ import {
   type BodyHeldSelection,
   type HeldSelection,
 } from "./ir/multi-select";
-import { bundleTextLength, bundleTextSpans } from "./ir/bundle";
+import {
+  bundleTextLength,
+  bundleTextSpans,
+  filterBundleItemsByExtractedRanges,
+  reviewBundleCoverageElements,
+  resolvedExtractRangesForSource,
+} from "./ir/bundle";
 import { resolveSpanSeparator } from "./ir/separator";
 import { findImageEmbedRange } from "./ir/image-embed";
 import { joinSelectionTexts } from "./ir/pdf-canvas";
@@ -4502,7 +4513,26 @@ export class IrReviewView extends ItemView {
       );
     }
     this.contentEl.focus();
+    diagnostics.action("review", "review.session", {
+      phase: this.sessionPhase,
+      queue: this.queue.length,
+      empty: this.emptyVault,
+      nothingDue: Boolean(this.nothingDue),
+    });
     await this.renderCard();
+  }
+
+  /** Coarse, privacy-safe snapshot of the active review session for bug reports. */
+  getDiagnosticState(): BugReportReviewSessionMeta {
+    return {
+      phase: this.sessionPhase,
+      ...(this.current ? { cardType: this.current.element.type } : {}),
+      editing: this.editing,
+      revealed: this.revealed,
+      sessionComplete: this.sessionComplete,
+      queueLength: this.queue.length,
+      cursor: this.index,
+    };
   }
 
   /**
@@ -5590,6 +5620,10 @@ export class IrReviewView extends ItemView {
     }
     this.gradedSlotIds.delete(result.targetId);
     this.processedSlotIds.delete(result.targetId);
+    diagnostics.action("review", "review.step", {
+      action: "undo-grade",
+      phase: this.sessionPhase,
+    });
     this.undoRollCountBySlot.set(
       result.targetId,
       (this.undoRollCountBySlot.get(result.targetId) ?? 0) + 1,
@@ -5795,6 +5829,10 @@ export class IrReviewView extends ItemView {
     }
     this.processedSlotIds.delete(undo.slotId);
     this.skippedSlotIds.delete(undo.slotId);
+    diagnostics.action("review", "review.step", {
+      action: undo.kind === "later" ? "undo-later" : "undo-dismiss",
+      phase: this.sessionPhase,
+    });
     this.reportSessionState();
     this.onChange?.();
     this.flash(
@@ -6794,6 +6832,32 @@ export class IrReviewView extends ItemView {
     return this.runAction(() => this.handleExtractNow(opts));
   }
 
+  /** Filter a slot bundle against fresh Review body and ledger state. */
+  public async filterBundleItems(
+    items: ReadonlyArray<HeldSelection>,
+    slotId?: string,
+  ): Promise<{ items: HeldSelection[]; skippedBodyCount: number } | null> {
+    const slot = this.current;
+    if (!slot || (slotId && slot.id !== slotId)) return null;
+    const sourcePath = slot.file?.path ?? this.resolveProvenanceSourcePath(slot);
+    if (!sourcePath) return null;
+    const state = await this.ledger.load();
+    const current = this.current;
+    if (!current || current.id !== slot.id) return null;
+    return filterBundleItemsByExtractedRanges(
+      items,
+      resolvedExtractRangesForSource(
+        reviewBundleCoverageElements(
+          state.elements.values(),
+          slot.id,
+          Boolean(slot.file),
+        ),
+        sourcePath,
+        this.currentRaw,
+      ),
+    );
+  }
+
   /**
    * Commit the selection bundle for the current card as one extract. Items
    * may mix card-body text, whole images, and rasterized regions; the card
@@ -6812,6 +6876,7 @@ export class IrReviewView extends ItemView {
      */
     items?: ReadonlyArray<HeldSelection>,
     priorityOverride?: number,
+    hostSkippedBodyCount = 0,
   ): Promise<boolean> {
     const slot = this.current;
     if (!slot || !body.trim()) {
@@ -6834,11 +6899,11 @@ export class IrReviewView extends ItemView {
       return false;
     }
     const bodyBeforeExtract = this.currentRaw;
-    // One list for body, anchor, text length, and spans: the merged
-    // held+live set the host built the body from, never a re-read of the
-    // held set that would drop the live span from every input but the text.
-    const cartItems = items ?? this.multiSelect?.pending.list() ?? [];
-    // Anchor on the first item, whatever its kind, exactly like the note path.
+    // The host passes the filtered snapshot used to build `body`; never re-read
+    // pending state here or body/anchors can diverge across an await.
+    const cartItems = [...(items ?? this.multiSelect?.pending.list() ?? [])];
+    const skippedBodyCount = hostSkippedBodyCount;
+    // Anchor on the first retained item, whatever its kind, exactly like the note path.
     const first = cartItems[0];
     let selStart = 0;
     let selEnd = 0;
@@ -6923,7 +6988,11 @@ export class IrReviewView extends ItemView {
       this.dirtyElementIds.add(created.id);
       this.elementsById.set(created.id, created);
       this.multiSelect?.clear();
-      this.flash(`Bundled · ${this.remainingInSession()} left`);
+      this.flash(
+        skippedBodyCount > 0
+          ? `Bundled · skipped ${skippedBodyCount} already extracted part${skippedBodyCount === 1 ? "" : "s"} · ${this.remainingInSession()} left`
+          : `Bundled · ${this.remainingInSession()} left`,
+      );
       this.onChange?.();
       // The extract is recorded; anything below is cosmetic and must not
       // make the host roll the extract's attachments back.
@@ -7056,10 +7125,19 @@ export class IrReviewView extends ItemView {
     }
     if (!live && held.length === 0) {
       if (renderedText.trim()) {
-        console.warn(
-          "Incremental Reading: unmapped review selection:",
-          JSON.stringify(renderedText.slice(0, 200)),
+        diagnostics.warn(
+          "extract",
+          formatActionBreadcrumb("extract.blocked", {
+            surface: isContextSurface ? "review-context" : "review",
+            reason: "unmapped-selection",
+            chars: renderedText.length,
+          }),
         );
+      } else {
+        diagnostics.action("extract", "extract.blocked", {
+          surface: isContextSurface ? "review-context" : "review",
+          reason: "empty-selection",
+        });
       }
       new Notice(
         renderedText.trim()
@@ -7162,6 +7240,12 @@ export class IrReviewView extends ItemView {
     // this the new highlight only appears after the next unrelated reconcile.
     await this.refreshDecorations?.();
     await this.renderCard();
+    if (created) {
+      diagnostics.action("extract", "extract.commit", {
+        surface: isContextSurface ? "review-context" : "review",
+        spans: spans.length,
+      });
+    }
     return created;
   }
 
@@ -7296,10 +7380,19 @@ export class IrReviewView extends ItemView {
     }
     if (!resolved) {
       if (renderedText.trim()) {
-        console.warn(
-          "Incremental Reading: unmapped review cloze selection:",
-          JSON.stringify(renderedText.slice(0, 200)),
+        diagnostics.warn(
+          "cloze",
+          formatActionBreadcrumb("cloze.blocked", {
+            surface: isContextSurface ? "review-context" : "review",
+            reason: "unmapped-selection",
+            chars: renderedText.length,
+          }),
         );
+      } else {
+        diagnostics.action("cloze", "cloze.blocked", {
+          surface: isContextSurface ? "review-context" : "review",
+          reason: "empty-selection",
+        });
       }
       new Notice(
         renderedText.trim()
@@ -7564,6 +7657,9 @@ export class IrReviewView extends ItemView {
     await this.refreshDecorations?.();
     await this.renderCard();
     if (created) {
+      diagnostics.action("cloze", "cloze.commit", {
+        surface: fromContext ? "review-context" : "review",
+      });
       this.flash(`Cloze item created · ${this.remainingInSession()} left`);
     }
   }
@@ -7875,6 +7971,10 @@ export class IrReviewView extends ItemView {
     await this.persistMediaResumeIfChanged(this.current);
     void this.persistBookmarks();
     this.index -= 1;
+    diagnostics.action("review", "review.step", {
+      action: "previous",
+      phase: this.sessionPhase,
+    });
     this.reportSessionState();
     this.revealed = false;
     this.editing = false;
@@ -8199,6 +8299,12 @@ export class IrReviewView extends ItemView {
     this.gradedSlotIds.add(slot.id);
     this.processedSlotIds.add(slot.id);
     this.skippedSlotIds.delete(slot.id);
+    diagnostics.action("review", "review.grade", {
+      phase: this.sessionPhase,
+      scheduler,
+      grade: g,
+      overridden: intervalOverridden,
+    });
     if (shouldEnqueueForDrill(g, this.settings.finalDrillMode)) {
       try {
         const dayKey = repetitionDayKey();
@@ -8293,6 +8399,11 @@ export class IrReviewView extends ItemView {
       this.settings.finalDrillMode,
     );
     await this.ledger.writeDrill(nextDrill);
+    diagnostics.action("review", "review.grade", {
+      phase: "drill",
+      grade: g,
+      outcome: passed ? "pass" : "repeat",
+    });
 
     const nextQueue = this.queue.slice();
     nextQueue.splice(this.index, 1);
@@ -8619,6 +8730,11 @@ export class IrReviewView extends ItemView {
     this.advancedSlotIds.add(slot.id);
     this.processedSlotIds.add(slot.id);
     this.skippedSlotIds.delete(slot.id);
+    diagnostics.action("review", "review.step", {
+      action: "advance",
+      phase: this.sessionPhase,
+      kind: slot.element.type,
+    });
     await this.exciteIfNeural(slot.id);
     this.onChange?.();
     await this.advance();
@@ -8666,6 +8782,11 @@ export class IrReviewView extends ItemView {
     }
     this.skippedSlotIds.add(slot.id);
     this.rememberReversible("later", slot, prevElement);
+    diagnostics.action("review", "review.step", {
+      action: "later",
+      phase: this.sessionPhase,
+      kind: slot.element.type,
+    });
     this.flash(`Later today · ${this.remainingAfterCurrent()} left`, {
       showUndo: true,
     });
@@ -8706,6 +8827,11 @@ export class IrReviewView extends ItemView {
     this.processedSlotIds.add(slot.id);
     this.skippedSlotIds.delete(slot.id);
     this.rememberReversible("dismiss", slot, prevElement);
+    diagnostics.action("review", "review.step", {
+      action: "dismiss",
+      phase: this.sessionPhase,
+      kind: slot.element.type,
+    });
     // Unconditional: on the last card `advance()` swaps in the session-complete
     // screen, which renders the pending flash itself, so the confirmation is
     // no longer swallowed when you dismiss the thing you were finishing on.

@@ -4,11 +4,13 @@
  * in `main.ts` / `review-view.ts`; this module stays dependency-free.
  */
 
+import type { IrElement } from "./model";
 import type {
   BodyHeldSelection,
   HeldSelection,
   RegionHeldSelection,
 } from "./multi-select";
+import { resolveAnchor } from "./anchor";
 import { joinSelectionTexts } from "./pdf-canvas";
 
 /** Embed markup for one region; the caller writes the attachment first. */
@@ -64,6 +66,83 @@ export function bundleTextSpans(
   return items
     .filter((item): item is BodyHeldSelection => item.kind === "body")
     .map((item) => ({ start: item.start, end: item.end }));
+}
+
+export interface BundleRange {
+  start: number;
+  end: number;
+}
+
+/**
+ * Existing extracts that can cover a Review-card-local selection.
+ * Ledger-only cards render their own text, so only direct children use those
+ * offsets; a backed note renders the file body and can use every source anchor.
+ */
+export function reviewBundleCoverageElements(
+  elements: Iterable<IrElement>,
+  slotId: IrElement["id"],
+  hasBackingFile: boolean,
+): IrElement[] {
+  const all = [...elements];
+  return hasBackingFile
+    ? all
+    : all.filter((element) => element.parentId === slotId);
+}
+
+/** Resolve every live Markdown span already represented by an extract. */
+export function resolvedExtractRangesForSource(
+  elements: Iterable<IrElement>,
+  sourcePath: string,
+  sourceBody: string,
+): BundleRange[] {
+  const ranges: BundleRange[] = [];
+  for (const element of elements) {
+    if (element.type !== "extract" || element.anchorState === "detached") continue;
+    const anchor = element.anchor;
+    if (!anchor || anchor.pdf || anchor.sourcePath !== sourcePath) continue;
+    const parts =
+      anchor.spans && anchor.spans.length > 1
+        ? anchor.spans.map((span) => ({
+            sourcePath: anchor.sourcePath,
+            quote: span.quote,
+            ...(span.position ? { position: span.position } : {}),
+          }))
+        : [anchor];
+    for (const part of parts) {
+      const resolved = resolveAnchor(part, sourceBody);
+      if (resolved.status === "ok") {
+        ranges.push({ start: resolved.start, end: resolved.end });
+      }
+    }
+  }
+  return ranges;
+}
+
+/**
+ * Remove body selections already fully represented by an existing extract.
+ * Partial overlap stays intact: trimming an explicit selection would invent
+ * boundaries the user did not choose and can split Markdown syntax.
+ */
+export function filterBundleItemsByExtractedRanges(
+  items: ReadonlyArray<HeldSelection>,
+  existingRanges: ReadonlyArray<BundleRange>,
+): { items: HeldSelection[]; skippedBodyCount: number } {
+  const retained: HeldSelection[] = [];
+  let skippedBodyCount = 0;
+  for (const item of items) {
+    if (
+      item.kind === "body" &&
+      existingRanges.some(
+        (existing) =>
+          existing.start <= item.start && existing.end >= item.end,
+      )
+    ) {
+      skippedBodyCount += 1;
+      continue;
+    }
+    retained.push(item);
+  }
+  return { items: retained, skippedBodyCount };
 }
 
 /**

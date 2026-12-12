@@ -2,10 +2,12 @@
  * Paint ledger-backed PDF extracts onto the core pdf.js text layer.
  *
  * Same contract as markdown decorations (DESIGN §Q3): never mutate the
- * source file. The overlay layer is the only highlight: it is measured
- * from live text-layer rects, so it stays character-precise and needs no
- * `!important` background on the spans themselves (an earlier version
- * classed the whole span, which tinted entire lines).
+ * source file. The overlay layer is the only highlight: text ranges are
+ * measured from live text-layer rects, so they stay character-precise and
+ * need no `!important` background on the spans themselves (an earlier
+ * version classed the whole span, which tinted entire lines). Region
+ * rects are stored normalized to the page box and paint directly from
+ * those fractions.
  *
  * pdf.js builds text layers lazily per page, so this re-paints on
  * `textlayerrendered` / DOM mutation (see `subscribePdfTextLayer`).
@@ -26,6 +28,9 @@ import {
 } from "./pdf-view";
 import { fractionInBox } from "./pdf-box";
 import { locateInTextNodes } from "./pdf-text-nodes";
+import { isValidNormalizedRect, type NormalizedRect } from "./model";
+import { paintHeldPdfRegionOverlays } from "./multi-select-dom";
+import type { HeldSelection } from "./multi-select";
 
 export const PDF_MARK_LAYER_CLASS = "ir-pdf-mark-layer";
 
@@ -41,9 +46,13 @@ function clearPaint(container: HTMLElement): void {
  * visible. Paint the highlight as its own layer between the canvas and
  * the text layer, one rect per marked span, sized from the span's box.
  */
+export type OverlayRectInput =
+  | { rect: DOMRect; fraction?: undefined; focus: boolean; region?: false }
+  | { rect?: undefined; fraction: NormalizedRect; focus: boolean; region: true };
+
 export function paintOverlayRects(
   pageEl: HTMLElement,
-  rects: ReadonlyArray<{ rect: DOMRect; focus: boolean }>,
+  rects: ReadonlyArray<OverlayRectInput>,
 ): void {
   pageEl.querySelectorAll(`:scope > .${PDF_MARK_LAYER_CLASS}`).forEach((el) => el.remove());
   if (rects.length === 0) return;
@@ -51,26 +60,51 @@ export function paintOverlayRects(
   // page's content box, not its border box (pdf.js gives `.page` a 4px
   // border with content-box sizing). The text layer occupies that same box
   // and is already in the DOM, so it is the reference the percentages
-  // resolve against.
+  // resolve against. Region fractions are already normalized to that box,
+  // so they need no page measurement at all.
   const textLayer = pageEl.querySelector(":scope > .textLayer");
-  const pageBox = textLayer
-    ? textLayer.getBoundingClientRect()
-    : pageEl.getBoundingClientRect();
-  if (pageBox.width === 0 || pageBox.height === 0) return;
-  const layer = document.createElement("div");
+  const hasDomRects = rects.some((r) => r.rect);
+  const rawBox = hasDomRects
+    ? textLayer
+      ? textLayer.getBoundingClientRect()
+      : pageEl.getBoundingClientRect()
+    : null;
+  const pageBox =
+    rawBox && rawBox.width > 0 && rawBox.height > 0 ? rawBox : null;
+  const doc = pageEl.ownerDocument ?? document;
+  const layer = doc.createElement("div");
   layer.className = PDF_MARK_LAYER_CLASS;
+  layer.setAttribute?.("aria-hidden", "true");
   for (const r of rects) {
-    const b = r.rect;
-    if (b.width === 0 || b.height === 0) continue;
-    const f = fractionInBox(b, pageBox);
-    const d = document.createElement("div");
-    d.className = r.focus ? "ir-pdf-mark ir-pdf-mark--focus" : "ir-pdf-mark";
+    let f: { left: number; top: number; width: number; height: number };
+    if (r.fraction) {
+      if (!isValidNormalizedRect(r.fraction)) continue;
+      f = {
+        left: r.fraction.x,
+        top: r.fraction.y,
+        width: r.fraction.w,
+        height: r.fraction.h,
+      };
+    } else {
+      const b = r.rect!;
+      if (b.width === 0 || b.height === 0 || !pageBox) continue;
+      f = fractionInBox(b, pageBox);
+    }
+    const d = doc.createElement("div");
+    d.className = r.region
+      ? r.focus
+        ? "ir-pdf-mark ir-pdf-mark--region ir-pdf-mark--focus"
+        : "ir-pdf-mark ir-pdf-mark--region"
+      : r.focus
+        ? "ir-pdf-mark ir-pdf-mark--focus"
+        : "ir-pdf-mark";
     d.style.left = `${f.left * 100}%`;
     d.style.top = `${f.top * 100}%`;
     d.style.width = `${f.width * 100}%`;
     d.style.height = `${f.height * 100}%`;
     layer.appendChild(d);
   }
+  if (layer.childElementCount === 0) return;
   if (textLayer) pageEl.insertBefore(layer, textLayer);
   else pageEl.appendChild(layer);
 }
@@ -137,18 +171,20 @@ function paintPage(
   marks: PdfExtractMark[],
   emphasizeId: string | null,
 ): void {
-  const items = textLayerItems(pageEl);
-  const rects: Array<{ rect: DOMRect; focus: boolean }> = [];
+  const textMarks = marks.filter((m) => !m.rect);
+  const regionMarks = marks.filter((m) => m.rect);
+  const items = textMarks.length > 0 ? textLayerItems(pageEl) : [];
+  const rects: OverlayRectInput[] = [];
   items.forEach((el, i) => {
     const rawIdx = el.dataset.idx;
     const fromAttr =
       rawIdx !== undefined && rawIdx !== "" ? Number(rawIdx) : Number.NaN;
     const idx = Number.isInteger(fromAttr) ? fromAttr : i;
-    const paint = pdfTextItemPaint(idx, marks, emphasizeId);
+    const paint = pdfTextItemPaint(idx, textMarks, emphasizeId);
     if (paint.source) {
       // One set of rects per covering mark, so a line with several extracts
       // shows all of them rather than only the first.
-      const covered = pdfItemCoveredRanges(idx, marks, emphasizeId);
+      const covered = pdfItemCoveredRanges(idx, textMarks, emphasizeId);
       const boxes =
         covered.length > 0
           ? covered.flatMap((c) =>
@@ -170,6 +206,14 @@ function paintPage(
       }
     }
   });
+  for (const m of regionMarks) {
+    if (!m.rect) continue;
+    rects.push({
+      fraction: m.rect,
+      focus: emphasizeId !== null && m.elementId === emphasizeId,
+      region: true,
+    });
+  }
   paintOverlayRects(pageEl, rects);
 }
 
@@ -199,8 +243,17 @@ export function paintPdfView(
 
 export class PdfHighlightPainter {
   private unsubs: Array<() => void> = [];
+  private heldRegionProvider: (() => ReadonlyArray<HeldSelection>) | null =
+    null;
 
   constructor(private readonly app: App) {}
+
+  /** Live held regions to repaint orange on every paint, or null to stop. */
+  setHeldRegionProvider(
+    provider: (() => ReadonlyArray<HeldSelection>) | null,
+  ): void {
+    this.heldRegionProvider = provider;
+  }
 
   refresh(
     marksByPath: Map<string, PdfExtractMark[]>,
@@ -213,6 +266,13 @@ export class PdfHighlightPainter {
         const file = pdfFileFromView(view);
         const marks = file ? (marksByPath.get(file.path) ?? []) : [];
         paintPdfView(view, marks, emphasizeId);
+        if (this.heldRegionProvider) {
+          try {
+            paintHeldPdfRegionOverlays(this.app, this.heldRegionProvider());
+          } catch {
+            // Held paint is cosmetic; committed paint above already succeeded.
+          }
+        }
       };
       paint();
       const unsub = subscribePdfTextLayer(view, paint);
@@ -241,5 +301,16 @@ export class PdfHighlightPainter {
       }
     }
     this.unsubs = [];
+  }
+
+  /** Detach all listeners/timers and remove painted committed overlays on unload. */
+  dispose(): void {
+    this.detach();
+    this.heldRegionProvider = null;
+    if (typeof this.app?.workspace?.getLeavesOfType !== "function") return;
+    for (const leaf of this.app.workspace.getLeavesOfType(PDF_VIEW_TYPE)) {
+      const container = pdfContainerEl(leaf.view);
+      if (container) clearPaint(container);
+    }
   }
 }

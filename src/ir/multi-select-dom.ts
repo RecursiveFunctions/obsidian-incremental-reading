@@ -5,13 +5,16 @@
  * the API; the held set still works, it just isn't painted.
  */
 
+import type { App } from "obsidian";
 import {
   PendingSelections,
+  heldPdfRegions,
   type CartTarget,
   type HeldSelection,
   type HoldAttemptResult,
 } from "./multi-select";
 import { fractionInBox } from "./pdf-box";
+import { PDF_VIEW_TYPE, pdfContainerEl, pdfFileFromView } from "./pdf-view";
 
 export const HELD_HIGHLIGHT_NAME = "ir-held-selection";
 const HELD_LAYER_CLASS = "ir-pdf-held-layer";
@@ -34,9 +37,11 @@ function paintHeldPdfOverlays(ranges: ReadonlyArray<Range>): void {
     // against the layer itself, not the page's border box, or every band
     // sits about one border-width right and below the text it covers.
     let layer = page.querySelector<HTMLElement>(`:scope > .${HELD_LAYER_CLASS}`);
+    const doc = page.ownerDocument ?? document;
     if (!layer) {
-      layer = document.createElement("div");
+      layer = doc.createElement("div");
       layer.className = HELD_LAYER_CLASS;
+      layer.setAttribute?.("aria-hidden", "true");
       const textLayer = page.querySelector(":scope > .textLayer");
       if (textLayer) page.insertBefore(layer, textLayer);
       else page.appendChild(layer);
@@ -46,7 +51,7 @@ function paintHeldPdfOverlays(ranges: ReadonlyArray<Range>): void {
     for (const b of Array.from(r.getClientRects())) {
       if (b.width === 0 || b.height === 0) continue;
       const f = fractionInBox(b, pageBox);
-      const d = document.createElement("div");
+      const d = doc.createElement("div");
       d.className = "ir-pdf-held-rect";
       d.style.left = `${f.left * 100}%`;
       d.style.top = `${f.top * 100}%`;
@@ -54,6 +59,79 @@ function paintHeldPdfOverlays(ranges: ReadonlyArray<Range>): void {
       d.style.height = `${f.height * 100}%`;
       layer.appendChild(d);
     }
+  }
+}
+
+/**
+ * Paint held PDF page regions orange while they sit in the cart, before
+ * extraction. Region captures carry no DOM Range (their slot in `ranges`
+ * is null), so they need fraction-based divs keyed by source file + page.
+ * Re-running first removes the previous region divs, so text-held layers
+ * created by `paintHeldPdfOverlays` are preserved.
+ */
+function clearHeldRegionsInRoot(root: ParentNode): void {
+  root.querySelectorAll(".ir-pdf-held-region").forEach((el) => el.remove());
+  root
+    .querySelectorAll<HTMLElement>(`.${HELD_LAYER_CLASS}`)
+    .forEach((layer) => {
+      if (layer.childElementCount === 0) layer.remove();
+    });
+}
+
+export function paintHeldPdfRegionOverlays(
+  app: App,
+  items: ReadonlyArray<HeldSelection>,
+): void {
+  clearHeldRegionsInRoot(document);
+  const leaves =
+    typeof app?.workspace?.getLeavesOfType === "function"
+      ? app.workspace.getLeavesOfType(PDF_VIEW_TYPE)
+      : [];
+  for (const leaf of leaves) {
+    const container = pdfContainerEl(leaf.view);
+    if (container && container.ownerDocument !== document) {
+      clearHeldRegionsInRoot(container);
+    }
+  }
+  const regions = heldPdfRegions(items);
+  if (regions.length === 0 || leaves.length === 0) return;
+  const bySource = new Map<string, typeof regions>();
+  for (const r of regions) {
+    const bucket = bySource.get(r.sourcePath) ?? [];
+    bucket.push(r);
+    bySource.set(r.sourcePath, bucket);
+  }
+  for (const leaf of leaves) {
+    const file = pdfFileFromView(leaf.view);
+    if (!file) continue;
+    const regs = bySource.get(file.path);
+    if (!regs?.length) continue;
+    const container = pdfContainerEl(leaf.view);
+    if (!container) continue;
+    container.querySelectorAll<HTMLElement>(".page[data-page-number]").forEach((page) => {
+      const pageN = Number(page.getAttribute("data-page-number"));
+      const pageRegs = regs.filter((r) => r.page === pageN);
+      if (pageRegs.length === 0) return;
+      const doc = page.ownerDocument ?? document;
+      let layer = page.querySelector<HTMLElement>(`:scope > .${HELD_LAYER_CLASS}`);
+      if (!layer) {
+        layer = doc.createElement("div");
+        layer.className = HELD_LAYER_CLASS;
+        layer.setAttribute?.("aria-hidden", "true");
+        const textLayer = page.querySelector(":scope > .textLayer");
+        if (textLayer) page.insertBefore(layer, textLayer);
+        else page.appendChild(layer);
+      }
+      for (const r of pageRegs) {
+        const d = doc.createElement("div");
+        d.className = "ir-pdf-held-rect ir-pdf-held-region";
+        d.style.left = `${r.rect.x * 100}%`;
+        d.style.top = `${r.rect.y * 100}%`;
+        d.style.width = `${r.rect.w * 100}%`;
+        d.style.height = `${r.rect.h * 100}%`;
+        layer.appendChild(d);
+      }
+    });
   }
 }
 
@@ -94,7 +172,12 @@ export class MultiSelectController {
   /** True while the host commits the cart: new holds wait for the commit. */
   private commitBusy = false;
 
-  constructor(private readonly onChange?: (count: number) => void) {}
+  constructor(
+    private readonly onChange?: (count: number) => void,
+    private readonly paintHeldRegions?: (
+      items: ReadonlyArray<HeldSelection>,
+    ) => void,
+  ) {}
 
   /** Gate holds while a commit is in flight so nothing lands mid-commit. */
   setCommitBusy(busy: boolean): void {
@@ -159,6 +242,7 @@ export class MultiSelectController {
     // `null` (images, regions, editor multi-selections) hold no paint.
     const live = this.ranges.filter((r): r is Range => r !== null);
     paintHeldPdfOverlays(live);
+    this.paintHeldRegions?.(this.pending.list());
     const reg = highlightRegistry();
     if (!reg) return;
     if (live.length === 0) {
@@ -177,7 +261,6 @@ export class MultiSelectController {
   dispose(): void {
     this.pending.clear();
     this.ranges = [];
-    paintHeldPdfOverlays([]);
-    highlightRegistry()?.delete(HELD_HIGHLIGHT_NAME);
+    this.repaint();
   }
 }

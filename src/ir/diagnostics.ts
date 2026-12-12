@@ -16,19 +16,27 @@
  *   prioritizing recent `error`/`warn` entries ahead of trailing debug lines.
  */
 
-export type DiagnosticLevel = "debug" | "info" | "warn" | "error";
+export type DiagnosticLevel = "debug" | "info" | "action" | "warn" | "error";
+export type DiagnosticOrigin = "plugin" | "external";
 
 export interface DiagnosticEntry {
   ts: number;
   level: DiagnosticLevel;
   tag: string;
   message: string;
+  origin?: DiagnosticOrigin;
 }
 
 /** Hard cap on retained entries (~small: strings are truncated too). */
 export const MAX_ENTRIES = 500;
-/** Error slots protected from eviction by verbose debug/info floods. */
+/** Error slots protected from eviction by verbose debug/info or action floods. */
 export const MAX_RESERVED_ERROR_SLOTS = 100;
+/** Action breadcrumb slots protected from eviction by verbose debug/info floods. */
+export const MAX_RESERVED_ACTION_SLOTS = 80;
+/** Cap on retained third-party console/window entries so external plugin spam cannot flood the ring. */
+export const MAX_EXTERNAL_ENTRIES = 40;
+/** Tighter per-entry cap for external console dumps (e.g. BRAT JSON errors). */
+export const MAX_EXTERNAL_MESSAGE_CHARS = 320;
 /** Per-entry message cap so one stack trace can't evict the whole ring. */
 export const MAX_MESSAGE_CHARS = 900;
 /** Entries considered for a bug report (newest). */
@@ -41,6 +49,97 @@ export const MAX_ISSUE_URL_CHARS = 6500;
 
 const FORBIDDEN_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const MAX_SETTING_DEPTH = 8;
+const MAX_BREADCRUMB_FIELDS = 16;
+
+const FORBIDDEN_BREADCRUMB_KEYS = new Set([
+  "answer",
+  "author",
+  "authors",
+  "basename",
+  "body",
+  "citekey",
+  "clipboard",
+  "content",
+  "doi",
+  "file",
+  "filename",
+  "filepath",
+  "folder",
+  "hint",
+  "href",
+  "html",
+  "link",
+  "markdown",
+  "mediaid",
+  "mediapath",
+  "mediapathorurl",
+  "name",
+  "note",
+  "notepath",
+  "path",
+  "prompt",
+  "quote",
+  "raw",
+  "selectedtext",
+  "selection",
+  "sourcepath",
+  "targetfolder",
+  "targetpath",
+  "text",
+  "title",
+  "uri",
+  "url",
+  "vault",
+  "vaultname",
+  "videoid",
+]);
+
+const CANONICAL_BREADCRUMB_KEY_ORDER: ReadonlyArray<string> = [
+  "id",
+  "action",
+  "surface",
+  "view",
+  "mode",
+  "phase",
+  "kind",
+  "format",
+  "scope",
+  "scheduler",
+  "scale",
+  "grade",
+  "outcome",
+  "reason",
+];
+
+const CANONICAL_KEY_RANK = new Map<string, number>(
+  CANONICAL_BREADCRUMB_KEY_ORDER.map((k, idx) => [k, idx]),
+);
+
+export type ActionFieldValue = string | number | boolean | null | undefined;
+export type ActionFields = Readonly<Record<string, ActionFieldValue>>;
+
+const SAFE_EVENT_NAME_RE = /^[a-z][a-z0-9._-]{0,63}$/;
+const SAFE_COARSE_TOKEN_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+const INTERNAL_OPAQUE_ID_PREFIX_RE = /^(?:el|ev|cap|dev)[_-]|^sm-media-/;
+const CONTENT_FILE_EXT_PATTERN =
+  "(?:md|pdf|epub|x?html?|mp[34]|m4a|ogg|wav|webm|png|jpe?g|gif|webp|svg|avif)";
+const QUOTED_CONTENT_FILE_RE = new RegExp(
+  `(["'\`])[^"'\`\\r\\n]{1,160}?\\.${CONTENT_FILE_EXT_PATTERN}\\1`,
+  "gi",
+);
+const SLASHED_CONTENT_PATH_RE = new RegExp(
+  `(?:\\b[A-Za-z0-9_.-]+[/\\\\])+(?:[^/\\\\|"'\`:;<>\\r\\n]{1,120}?)\\.${CONTENT_FILE_EXT_PATTERN}\\b`,
+  "gi",
+);
+const STANDALONE_CONTENT_FILE_RE = new RegExp(
+  `(?<!:\\/\\/)\\b(?!obsidian\\.md\\b)[A-Za-z0-9_.-]+\\.${CONTENT_FILE_EXT_PATTERN}\\b`,
+  "gi",
+);
+const REDACTED_SETTING_STRING_KEYS = new Set([
+  "extractFolder",
+  "ankiDeckName",
+  "spanSeparatorCustom",
+]);
 
 /**
  * Strip ANSI terminal CSI escapes, non-whitespace ASCII control bytes, and
@@ -86,13 +185,87 @@ export function redactSecrets(text: string): string {
       /\b(?:gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|sk-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})\b/g,
       "[REDACTED]",
     )
+    .replace(/\bobsidian:\/\/[^\s"'`<>|)]+/gi, "obsidian://[REDACTED]")
+    .replace(/\b(el|ev)_mig_[0-9a-fA-F_]+\b/g, "$1_mig_[REDACTED]")
+    .replace(/\{\{c\d+:(?::|=)[\s\S]*?\}\}/g, "{{cloze:[REDACTED]}}")
+    .replace(/\[\[[^\r\n\]]+\]\]/g, "[[REDACTED]]")
     .replace(/\b([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+:[^/\s@]+)@/gi, "$1[REDACTED]@")
     .replace(
       /([?&](?:token|access_token|api_key|apikey|secret|password|auth|sig|signature)=)[^&\s#]+/gi,
       "$1[REDACTED]",
     )
     .replace(/(\/(?:Users|home)\/)(?!Shared\/)([^/\s"'`:;<>|]+)(?=\/)/g, "$1[REDACTED]")
-    .replace(/(\b[A-Za-z]:[\\/]Users[\\/])(?!Public[\\/])([^\\/\s"'`:;<>|]+)(?=[\\/])/gi, "$1[REDACTED]");
+    .replace(/(\b[A-Za-z]:[\\/]Users[\\/])(?!Public[\\/])([^\\/\s"'`:;<>|]+)(?=[\\/])/gi, "$1[REDACTED]")
+    .replace(QUOTED_CONTENT_FILE_RE, "$1[REDACTED_FILE]$1")
+    .replace(SLASHED_CONTENT_PATH_RE, "[REDACTED_FILE]")
+    .replace(STANDALONE_CONTENT_FILE_RE, "[REDACTED_FILE]");
+}
+
+function sanitizeActionFieldValue(value: ActionFieldValue): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value === "boolean") return value ? "true" : "false";
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return "nonfinite";
+    return Number.isInteger(value) ? String(value) : String(Math.round(value * 100) / 100);
+  }
+  if (typeof value !== "string") return "[REDACTED]";
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (!SAFE_COARSE_TOKEN_RE.test(trimmed) || INTERNAL_OPAQUE_ID_PREFIX_RE.test(trimmed)) {
+    return "[REDACTED]";
+  }
+  return trimmed;
+}
+
+export function formatActionBreadcrumb(event: string, fields?: ActionFields): string {
+  const cleanEventRaw = typeof event === "string" ? event.trim().toLowerCase() : "";
+  const safeEvent =
+    SAFE_EVENT_NAME_RE.test(cleanEventRaw) && !STANDALONE_CONTENT_FILE_RE.test(cleanEventRaw)
+      ? cleanEventRaw
+      : "invalid.event";
+  STANDALONE_CONTENT_FILE_RE.lastIndex = 0;
+
+  if (!fields || typeof fields !== "object") return safeEvent;
+
+  const candidateKeys = Object.keys(fields).filter((k) => {
+    if (FORBIDDEN_OBJECT_KEYS.has(k)) return false;
+    if (!/^[A-Za-z][A-Za-z0-9_-]{0,31}$/.test(k)) return false;
+    if (FORBIDDEN_BREADCRUMB_KEYS.has(k.toLowerCase())) return false;
+    return fields[k] !== undefined && fields[k] !== null;
+  });
+
+  candidateKeys.sort((a, b) => {
+    const ra = CANONICAL_KEY_RANK.get(a);
+    const rb = CANONICAL_KEY_RANK.get(b);
+    if (ra !== undefined && rb !== undefined) return ra - rb;
+    if (ra !== undefined) return -1;
+    if (rb !== undefined) return 1;
+    return a < b ? -1 : a > b ? 1 : 0;
+  });
+
+  const parts: string[] = [safeEvent];
+  for (const key of candidateKeys.slice(0, MAX_BREADCRUMB_FIELDS)) {
+    const formattedVal = sanitizeActionFieldValue(fields[key]);
+    if (formattedVal !== null) {
+      parts.push(`${key}=${formattedVal}`);
+    }
+  }
+  return parts.join(" ");
+}
+
+export function redactSettingsForBugReport<T extends Record<string, unknown>>(
+  current: T,
+  defaults: Record<string, unknown>,
+): T {
+  if (!current || typeof current !== "object") return current;
+  const out = { ...current } as Record<string, unknown>;
+  for (const key of REDACTED_SETTING_STRING_KEYS) {
+    const val = out[key];
+    if (typeof val === "string" && val !== "" && val !== defaults?.[key]) {
+      out[key] = "(custom)";
+    }
+  }
+  return out as T;
 }
 
 export function truncateMessage(text: string, max = MAX_MESSAGE_CHARS): string {
@@ -111,35 +284,117 @@ export function truncateMessage(text: string, max = MAX_MESSAGE_CHARS): string {
 
 export class DiagnosticRing {
   private entries: DiagnosticEntry[] = [];
-  /** Verbose (debug/info) tracing; errors and warnings are recorded regardless. */
+  /** Verbose (debug/info) tracing; action breadcrumbs, warnings, and errors are recorded regardless. */
   enabled = false;
 
-  push(level: DiagnosticLevel, tag: string, message: string, ts = Date.now()): void {
+  push(
+    level: DiagnosticLevel,
+    tag: string,
+    message: string,
+    ts = Date.now(),
+    origin: DiagnosticOrigin = "plugin",
+  ): void {
     if ((level === "debug" || level === "info") && !this.enabled) return;
     const safeTs = Number.isFinite(ts) ? ts : Date.now();
+    const maxChars = origin === "external" ? MAX_EXTERNAL_MESSAGE_CHARS : MAX_MESSAGE_CHARS;
+    const rawMsg = origin === "external" ? redactConsoleUrls(message) : message;
     this.entries.push({
       ts: safeTs,
       level,
       tag: truncateMessage(tag || "ir", 48),
-      message: truncateMessage(message),
+      message: truncateMessage(rawMsg, maxChars),
+      ...(origin === "external" ? { origin } : {}),
     });
-    while (this.entries.length > MAX_ENTRIES) {
-      if (this.entries[0].level === "error") {
-        let errorCount = 0;
-        for (const e of this.entries) {
-          if (e.level === "error") errorCount++;
-        }
-        if (errorCount <= MAX_RESERVED_ERROR_SLOTS) {
-          const verboseIdx = this.entries.findIndex(
-            (e) => e.level === "debug" || e.level === "info",
-          );
-          if (verboseIdx !== -1) {
-            this.entries.splice(verboseIdx, 1);
-            continue;
-          }
+    if (origin === "external") {
+      let extCount = 0;
+      let firstExtIdx = -1;
+      for (let i = 0; i < this.entries.length; i++) {
+        if (this.entries[i]!.origin === "external") {
+          extCount++;
+          if (firstExtIdx === -1) firstExtIdx = i;
         }
       }
-      this.entries.shift();
+      if (extCount > MAX_EXTERNAL_ENTRIES && firstExtIdx !== -1) {
+        this.entries.splice(firstExtIdx, 1);
+      }
+    }
+    while (this.entries.length > MAX_ENTRIES) {
+      const evictIdx = this.pickEvictionIndex();
+      this.entries.splice(evictIdx, 1);
+    }
+  }
+
+  private pickEvictionIndex(): number {
+    const head = this.entries[0];
+    if (!head) return 0;
+
+    let pluginErrorCount = 0;
+    let actionCount = 0;
+    for (const e of this.entries) {
+      if (e.level === "error" && e.origin !== "external") pluginErrorCount++;
+      else if (e.level === "action") actionCount++;
+    }
+
+    const headProtectedError =
+      head.level === "error" &&
+      head.origin !== "external" &&
+      pluginErrorCount <= MAX_RESERVED_ERROR_SLOTS;
+    const headProtectedAction =
+      head.level === "action" && actionCount <= MAX_RESERVED_ACTION_SLOTS;
+
+    if (headProtectedError || headProtectedAction) {
+      const verboseIdx = this.entries.findIndex(
+        (e) => e.level === "debug" || e.level === "info",
+      );
+      if (verboseIdx !== -1) return verboseIdx;
+    }
+
+    if (headProtectedError) {
+      const externalIdx = this.entries.findIndex((e) => e.origin === "external");
+      if (externalIdx !== -1) return externalIdx;
+      const nonErrorIdx = this.entries.findIndex(
+        (e) => e.level !== "error" || e.origin === "external",
+      );
+      if (nonErrorIdx !== -1) return nonErrorIdx;
+    }
+
+    return 0;
+  }
+
+  action(tag: string, event: string, fields?: ActionFields, ts?: number): void {
+    try {
+      const cleanTag = sanitizeActionFieldValue(tag) ?? "action";
+      this.push("action", cleanTag, formatActionBreadcrumb(event, fields), ts, "plugin");
+    } catch {
+      // Diagnostics must never interrupt user actions.
+    }
+  }
+
+  insertActionAfter(
+    anchor: DiagnosticEntry | undefined,
+    tag: string,
+    event: string,
+    fields?: ActionFields,
+    ts = Date.now(),
+  ): void {
+    try {
+      const cleanTag = sanitizeActionFieldValue(tag) ?? "action";
+      const safeTs = Number.isFinite(ts) ? ts : Date.now();
+      const entry: DiagnosticEntry = {
+        ts: safeTs,
+        level: "action",
+        tag: truncateMessage(cleanTag || "action", 48),
+        message: truncateMessage(formatActionBreadcrumb(event, fields), MAX_MESSAGE_CHARS),
+      };
+      const anchorIdx = anchor ? this.entries.lastIndexOf(anchor) : -1;
+      const insertIdx = anchor ? (anchorIdx === -1 ? 0 : anchorIdx + 1) : 0;
+      this.entries.splice(insertIdx, 0, entry);
+      while (this.entries.length > MAX_ENTRIES) {
+        const evictIdx = this.pickEvictionIndex();
+        this.entries.splice(evictIdx, 1);
+      }
+    } catch {
+      // Diagnostics must never interrupt user actions.
     }
   }
 
@@ -176,11 +431,33 @@ export class DiagnosticRing {
 /** Process-wide ring shared by the plugin; `enabled` tracks the setting. */
 export const diagnostics = new DiagnosticRing();
 
-/** Format one entry for console output when verbose tracing is on. */
+/** Format one entry for console or report output. */
 export function formatForConsole(entry: DiagnosticEntry): string {
   const iso = Number.isFinite(entry.ts) ? new Date(entry.ts).toISOString() : "0000-00-00T00:00:00.000Z";
   const time = iso.slice(11, 23);
-  return `[ir ${entry.level} ${time} ${entry.tag}] ${entry.message}`;
+  const scope = entry.origin === "external" ? "ext" : "ir";
+  return `[${scope} ${entry.level} ${time} ${entry.tag}] ${entry.message}`;
+}
+
+function formatReportSections(entries: ReadonlyArray<DiagnosticEntry>): string[] {
+  if (entries.length === 0) return [];
+  const pluginEntries = entries.filter((e) => e.origin !== "external");
+  const externalEntries = entries.filter((e) => e.origin === "external");
+  if (externalEntries.length === 0) {
+    return pluginEntries.map(formatForConsole);
+  }
+  const out: string[] = [];
+  if (pluginEntries.length > 0) {
+    out.push("# Incremental Reading actions & diagnostics");
+    out.push(...pluginEntries.map(formatForConsole));
+    out.push("");
+    out.push("# Other console output (external plugins / host)");
+    out.push(...externalEntries.map(formatForConsole));
+  } else {
+    out.push("# Other console output (external plugins / host; no Incremental Reading actions recorded)");
+    out.push(...externalEntries.map(formatForConsole));
+  }
+  return out;
 }
 
 /**
@@ -273,12 +550,22 @@ export interface BugReportTrackedCounts {
   items: number;
 }
 
+export interface BugReportReviewSessionMeta {
+  phase: string;
+  cardType?: "topic" | "extract" | "item";
+  editing?: boolean;
+  revealed?: boolean;
+  sessionComplete?: boolean;
+  queueLength?: number;
+  cursor?: number;
+}
+
 export interface BugReportMeta {
   pluginVersion: string;
   obsidianVersion: string;
   platform: string;
   userAgent: string;
-  vaultName: string;
+  vaultName?: string;
   capturedAt: string;
   /** Active workspace leaf view type (e.g. "ir-review", "markdown", "pdf"). */
   activeView?: string;
@@ -298,6 +585,10 @@ export interface BugReportMeta {
   trackedNotes?: BugReportTrackedCounts;
   /** Current due count if known. */
   dueCount?: number;
+  /** Coarse state of the active review session (counts/booleans/enums only, never paths). */
+  reviewSession?: BugReportReviewSessionMeta;
+  /** Count of held multi-select segments (0 when none; never segment text). */
+  heldSelectionCount?: number;
   /** Active primary scheduler ("sm20" | "fsrs"). */
   scheduler?: string;
   /** Active grading scale ("4-point" | "sm20-6-point"). */
@@ -476,6 +767,12 @@ export function buildBugReportMetadata(meta: BugReportMeta, compact = false): st
   }
   if (meta.trackedNotes !== undefined) payload.trackedElements = meta.trackedNotes;
   if (meta.dueCount !== undefined) payload.dueCount = meta.dueCount;
+  if (meta.reviewSession !== undefined) {
+    payload.reviewSession = sanitizeSettingValue("reviewSession", meta.reviewSession);
+  }
+  if (meta.heldSelectionCount !== undefined) {
+    payload.heldSelectionCount = meta.heldSelectionCount;
+  }
   payload.userAgent = truncateMessage(meta.userAgent, 240);
 
   if (meta.settingsOverrides !== undefined) {
@@ -514,7 +811,9 @@ export function buildBugReport(
   lines.push(`- Plugin version: ${meta.pluginVersion}`);
   lines.push(`- Obsidian version: ${meta.obsidianVersion}`);
   lines.push(`- Platform: ${meta.platform}`);
-  lines.push(`- Vault: ${redactSecrets(meta.vaultName)}`);
+  if (meta.vaultName) {
+    lines.push(`- Vault: ${redactSecrets(meta.vaultName)}`);
+  }
   lines.push(`- Captured: ${meta.capturedAt}`);
   if (meta.activeView) {
     const modeSuffix = meta.markdownMode ? ` (${meta.markdownMode})` : "";
@@ -540,15 +839,29 @@ export function buildBugReport(
   if (meta.dueCount !== undefined) {
     lines.push(`- Due count: ${meta.dueCount}`);
   }
+  if (meta.reviewSession) {
+    const rs = meta.reviewSession;
+    const rsParts = [`phase=${sanitizeActionFieldValue(rs.phase) ?? "other"}`];
+    if (rs.cardType) rsParts.push(`card=${rs.cardType}`);
+    if (rs.editing !== undefined) rsParts.push(`editing=${rs.editing}`);
+    if (rs.revealed !== undefined) rsParts.push(`revealed=${rs.revealed}`);
+    if (rs.cursor !== undefined && rs.queueLength !== undefined) {
+      rsParts.push(`pos=${rs.cursor}/${rs.queueLength}`);
+    }
+    lines.push(`- Review session: ${rsParts.join(", ")}`);
+  }
+  if (meta.heldSelectionCount !== undefined && meta.heldSelectionCount > 0) {
+    lines.push(`- Held selection segments: ${meta.heldSelectionCount}`);
+  }
   lines.push(`- User agent: \`${truncateMessage(meta.userAgent, 240)}\``);
   lines.push("");
   lines.push("### Recent activity log");
   lines.push("");
   lines.push("```text");
   if (entries.length === 0) {
-    lines.push("(no entries — errors are always captured; enable Debug logging in settings for full traces)");
+    lines.push("(no entries — actions and errors are always captured; enable Debug logging in settings for full traces)");
   } else {
-    lines.push(...formatLogLines(entries));
+    lines.push(...formatReportSections(selectReportEntries(entries)));
   }
   lines.push("```");
   if (meta.settingsJson) {
@@ -596,13 +909,15 @@ function buildPriorityOrder(
   windowEntries: ReadonlyArray<DiagnosticEntry>,
   maxErrors = 20,
   maxWarns = 10,
+  maxActions = 25,
 ): number[] {
   const order: number[] = [];
   const picked = new Set<number>();
 
   let errorsPicked = 0;
   for (let i = windowEntries.length - 1; i >= 0 && errorsPicked < maxErrors; i--) {
-    if (windowEntries[i].level === "error") {
+    const e = windowEntries[i]!;
+    if (e.origin !== "external" && e.level === "error") {
       order.push(i);
       picked.add(i);
       errorsPicked++;
@@ -611,10 +926,29 @@ function buildPriorityOrder(
 
   let warnsPicked = 0;
   for (let i = windowEntries.length - 1; i >= 0 && warnsPicked < maxWarns; i--) {
-    if (windowEntries[i].level === "warn" && !picked.has(i)) {
+    const e = windowEntries[i]!;
+    if (e.origin !== "external" && e.level === "warn" && !picked.has(i)) {
       order.push(i);
       picked.add(i);
       warnsPicked++;
+    }
+  }
+
+  let actionsPicked = 0;
+  for (let i = windowEntries.length - 1; i >= 0 && actionsPicked < maxActions; i--) {
+    const e = windowEntries[i]!;
+    if (e.origin !== "external" && e.level === "action" && !picked.has(i)) {
+      order.push(i);
+      picked.add(i);
+      actionsPicked++;
+    }
+  }
+
+  for (let i = windowEntries.length - 1; i >= 0; i--) {
+    const e = windowEntries[i]!;
+    if (e.origin !== "external" && !picked.has(i)) {
+      order.push(i);
+      picked.add(i);
     }
   }
 
@@ -680,8 +1014,7 @@ export function buildBugReportIssueUrl(
   }
 
   const windowEntries = selectReportEntries(entries, MAX_REPORT_ENTRIES);
-  const allLines = windowEntries.map(formatForConsole);
-  if (allLines.length === 0) {
+  if (windowEntries.length === 0) {
     const withPlaceholder = makeUrl(EMPTY_CONSOLE_PLACEHOLDER, metadataText);
     return {
       url: withPlaceholder.length <= maxUrlChars ? withPlaceholder : makeUrl(undefined, metadataText),
@@ -690,12 +1023,12 @@ export function buildBugReportIssueUrl(
     };
   }
 
-  const fullConsole = allLines.join("\n");
+  const fullConsole = formatReportSections(windowEntries).join("\n");
   const fullUrl = makeUrl(fullConsole, metadataText);
-  if (fullUrl.length <= maxUrlChars && entries.length <= allLines.length) {
+  if (fullUrl.length <= maxUrlChars && entries.length <= windowEntries.length) {
     return {
       url: fullUrl,
-      includedLogCount: allLines.length,
+      includedLogCount: windowEntries.length,
       truncatedLog: false,
     };
   }
@@ -704,25 +1037,25 @@ export function buildBugReportIssueUrl(
   const priorityOrder = buildPriorityOrder(windowEntries);
   const formatTrimmed = (keepCount: number): string => {
     const chosenIndices = priorityOrder.slice(0, keepCount).sort((a, b) => a - b);
-    const chosenLines = chosenIndices.map((idx) => allLines[idx]);
+    const chosenEntries = chosenIndices.map((idx) => windowEntries[idx]!);
     const header = `# Showing ${keepCount} of ${totalEntries} log entries (errors prioritized; full report copied to clipboard)`;
-    return `${header}\n${chosenLines.join("\n")}`;
+    return `${header}\n${formatReportSections(chosenEntries).join("\n")}`;
   };
 
-  if (fullUrl.length <= maxUrlChars && totalEntries > allLines.length) {
-    const cappedWithHeader = formatTrimmed(allLines.length);
+  if (fullUrl.length <= maxUrlChars && totalEntries > windowEntries.length) {
+    const cappedWithHeader = formatTrimmed(windowEntries.length);
     const cappedUrl = makeUrl(cappedWithHeader, metadataText);
     if (cappedUrl.length <= maxUrlChars) {
       return {
         url: cappedUrl,
-        includedLogCount: allLines.length,
+        includedLogCount: windowEntries.length,
         truncatedLog: true,
       };
     }
   }
 
   let lo = 1;
-  let hi = allLines.length;
+  let hi = windowEntries.length;
   let bestCount = 0;
   let bestUrl = "";
   while (lo <= hi) {
@@ -738,7 +1071,7 @@ export function buildBugReportIssueUrl(
   }
 
   if (bestCount > 0) {
-    while (bestCount < allLines.length) {
+    while (bestCount < windowEntries.length) {
       const nextUrl = makeUrl(formatTrimmed(bestCount + 1), metadataText);
       if (nextUrl.length > maxUrlChars) break;
       bestCount++;
@@ -752,7 +1085,7 @@ export function buildBugReportIssueUrl(
   }
 
   // Even a single full line exceeded the remaining budget: slice the highest-priority line to fit.
-  const topLine = allLines[priorityOrder[0]];
+  const topLine = formatForConsole(windowEntries[priorityOrder[0]!]!);
   let charHi = topLine.length;
   let charLo = 16;
   let slicedUrl = "";
@@ -863,23 +1196,107 @@ export interface ConsoleTapTarget {
   debug?: (...args: unknown[]) => void;
 }
 
+function redactConsoleUrls(text: string): string {
+  // Scrub remote/custom URLs from console/window errors without matching Electron app://obsidian.md frames.
+  // Avoids literal banned scheme tokens enforced by scripts/check-zero-network.mjs.
+  return text.replace(
+    /\b(?!app:\/\/obsidian\.md\b)[a-z][a-z0-9+.-]*:\/\/[^\s"'`<>)\]}]+/gi,
+    "[REDACTED_URL]",
+  );
+}
+
+const FIRST_PARTY_CONSOLE_PREFIX_RE = /^\s*(?:Incremental Reading\b|\[ir\b|ir:)/i;
+const JS_ERROR_HEADER_RE = /^\s*(?:Uncaught\s+(?:in\s+promise\s+)?)?(?:[A-Z][A-Za-z0-9]*Error|DOMException):\s/;
+const THIRD_PARTY_CONSOLE_PREFIX_RE = /^\s*[A-Za-z0-9_.-]{2,32}:\s/;
+const FIRST_PARTY_STACK_RE =
+  /(?:plugin:(?:obsidian-)?incremental-reading\b|[/\\]plugins[/\\](?:obsidian-)?incremental-reading[/\\])/i;
+
+function hasThirdPartyPluginPrefix(text: string): boolean {
+  return THIRD_PARTY_CONSOLE_PREFIX_RE.test(text) && !JS_ERROR_HEADER_RE.test(text);
+}
+
+export function classifyConsoleOrigin(args: ReadonlyArray<unknown>, formatted: string): DiagnosticOrigin {
+  if (FIRST_PARTY_CONSOLE_PREFIX_RE.test(formatted)) return "plugin";
+  if (hasThirdPartyPluginPrefix(formatted)) return "external";
+  for (const arg of args) {
+    if (arg instanceof Error && typeof arg.stack === "string" && FIRST_PARTY_STACK_RE.test(arg.stack)) {
+      return "plugin";
+    }
+  }
+  return "external";
+}
+
+export interface WindowErrorCaptureInput {
+  error?: unknown;
+  message?: string;
+  filename?: string;
+  lineno?: number;
+  colno?: number;
+  reason?: unknown;
+  unhandledRejection?: boolean;
+}
+
+export function recordWindowError(ring: DiagnosticRing, input: WindowErrorCaptureInput): void {
+  try {
+    if (input.unhandledRejection) {
+      const reason = input.reason;
+      const rawText =
+        reason instanceof Error
+          ? `${reason.message ?? "error"}${reason.stack ? `\n${reason.stack}` : ""}`
+          : String(reason);
+      const origin: DiagnosticOrigin =
+        FIRST_PARTY_CONSOLE_PREFIX_RE.test(rawText) ||
+        (!hasThirdPartyPluginPrefix(rawText) && FIRST_PARTY_STACK_RE.test(rawText))
+          ? "plugin"
+          : "external";
+      ring.push(
+        "error",
+        "window",
+        redactConsoleUrls(`unhandled rejection: ${rawText}`),
+        undefined,
+        origin,
+      );
+      return;
+    }
+
+    const errObj = input.error;
+    const rawText =
+      errObj instanceof Error
+        ? `${errObj.message ?? "error"}\n${errObj.stack ?? ""}`
+        : `${input.message ?? "error"}${input.filename ? ` @ ${input.filename}:${input.lineno ?? 0}:${input.colno ?? 0}` : ""}`;
+    const origin: DiagnosticOrigin =
+      FIRST_PARTY_CONSOLE_PREFIX_RE.test(rawText) ||
+      (!hasThirdPartyPluginPrefix(rawText) &&
+        (FIRST_PARTY_STACK_RE.test(rawText) ||
+          (typeof input.filename === "string" && FIRST_PARTY_STACK_RE.test(input.filename))))
+        ? "plugin"
+        : "external";
+    ring.push("error", "window", redactConsoleUrls(rawText), undefined, origin);
+  } catch {
+    // Never break host window error handlers.
+  }
+}
+
 function formatConsoleArgs(args: unknown[]): string {
-  return args
-    .map((arg) =>
-      arg instanceof Error
-        ? `${arg.message}${arg.stack ? `\n${arg.stack}` : ""}`
-        : typeof arg === "string"
-          ? arg
-          : safeStringify(arg),
-    )
-    .join(" ");
+  return redactConsoleUrls(
+    args
+      .map((arg) =>
+        arg instanceof Error
+          ? `${arg.message}${arg.stack ? `\n${arg.stack}` : ""}`
+          : typeof arg === "string"
+            ? arg
+            : safeStringify(arg),
+      )
+      .join(" "),
+  );
 }
 
 /**
  * Install console taps so `console.error` and `console.warn` sites (plus
  * `Incremental Reading:` `console.info`/`console.debug` calls when debug
  * logging is active) land in the ring automatically without editing every
- * catch block. Always passes through to the originals and returns a restore fn.
+ * catch block. Classifies third-party console chatter (`origin: "external"`)
+ * separately so unrelated plugins (e.g. BRAT) cannot crowd out IR context.
  */
 export function installConsoleErrorTap(
   ring: DiagnosticRing,
@@ -900,7 +1317,9 @@ export function installConsoleErrorTap(
     if (!inTap) {
       inTap = true;
       try {
-        ring.error("console", formatConsoleArgs(args));
+        const msg = formatConsoleArgs(args);
+        const origin = classifyConsoleOrigin(args, msg);
+        ring.push("error", "console", msg, undefined, origin);
       } catch {
         // Never break host logging.
       } finally {
@@ -915,7 +1334,9 @@ export function installConsoleErrorTap(
       if (!inTap) {
         inTap = true;
         try {
-          ring.warn("console", formatConsoleArgs(args));
+          const msg = formatConsoleArgs(args);
+          const origin = classifyConsoleOrigin(args, msg);
+          ring.push("warn", "console", msg, undefined, origin);
         } catch {
           // Never break host logging.
         } finally {
@@ -932,7 +1353,7 @@ export function installConsoleErrorTap(
         inTap = true;
         try {
           const msg = formatConsoleArgs(args);
-          if (/^(?:Incremental Reading|\s*\[ir\b)/i.test(msg)) {
+          if (FIRST_PARTY_CONSOLE_PREFIX_RE.test(msg)) {
             ring.info("console", msg);
           }
         } catch {
@@ -951,7 +1372,7 @@ export function installConsoleErrorTap(
         inTap = true;
         try {
           const msg = formatConsoleArgs(args);
-          if (/^(?:Incremental Reading|\s*\[ir\b)/i.test(msg)) {
+          if (FIRST_PARTY_CONSOLE_PREFIX_RE.test(msg)) {
             ring.debug("console", msg);
           }
         } catch {
@@ -979,4 +1400,211 @@ function safeStringify(value: unknown): string {
   } catch {
     return String(value);
   }
+}
+
+const VIEW_TYPE_SURFACES: Readonly<Record<string, string>> = {
+  "ir-review-view": "review",
+  "ir-review": "review",
+  "ir-tree-view": "collection",
+  "ir-stats-view": "stats",
+  "ir-session-view": "session-log",
+  "ir-help-view": "help",
+  "ir-occlusion-editor": "occlusion-editor",
+  pdf: "pdf",
+  empty: "empty",
+};
+
+export function resolveDiagnosticSurface(
+  activeView: string | undefined,
+  markdownMode?: "reading" | "live-preview" | "source",
+): string {
+  if (!activeView) return "none";
+  const clean = activeView.trim().toLowerCase();
+  if (clean === "markdown") {
+    if (markdownMode === "reading") return "markdown-reading";
+    if (markdownMode === "source") return "markdown-source";
+    return "markdown-live-preview";
+  }
+  const mapped = VIEW_TYPE_SURFACES[clean];
+  if (mapped) return mapped;
+  return SAFE_COARSE_TOKEN_RE.test(clean) && !INTERNAL_OPAQUE_ID_PREFIX_RE.test(clean)
+    ? clean
+    : "other";
+}
+
+const STATIC_HUB_TITLES: Readonly<Record<string, string>> = {
+  "start ir review": "start-review",
+  "open ir collection": "open-collection",
+  "go neural": "go-neural",
+  "mark as ir topic": "mark-topic",
+  "extract selection": "extract-selection",
+  "extract to standalone note": "extract-standalone",
+  "cloze selection": "cloze-selection",
+  "new cloze item (separate note)": "new-cloze-separate",
+  "split cloze into separate item notes": "split-cloze",
+  "fork this extract": "fork-extract",
+  "promote this extract to a note": "promote-extract",
+  "show ir stats": "show-stats",
+  "postpone overdue (mercy)": "mercy-postpone",
+  "extract paragraph at cursor": "extract-paragraph",
+  "extract heading section at cursor": "extract-heading",
+};
+
+export function hubActionSlug(title: string): string {
+  const norm = typeof title === "string" ? title.trim().toLowerCase() : "";
+  const exact = STATIC_HUB_TITLES[norm];
+  if (exact) return exact;
+  if (/^extract every blockquote(?:\s*\(\d+\))?$/.test(norm)) return "extract-blockquotes";
+  if (/^extract every list item(?:\s*\(\d+\))?$/.test(norm)) return "extract-list-items";
+  if (/^extract every paragraph(?:\s*\(\d+\))?$/.test(norm)) return "extract-paragraphs";
+  return "other-hub-action";
+}
+
+export interface HubEntryBreadcrumbMeta {
+  mode: "radial" | "sheet";
+  surface: string;
+}
+
+export function wrapHubEntries<T extends { title: string; run: () => unknown }>(
+  entries: ReadonlyArray<T>,
+  ring: DiagnosticRing,
+  meta: HubEntryBreadcrumbMeta,
+): T[] {
+  return entries.map((entry) => ({
+    ...entry,
+    run: () => {
+      const slug = hubActionSlug(entry.title);
+      ring.action("hub", "hub.select", {
+        action: slug,
+        surface: meta.surface,
+        mode: meta.mode,
+      });
+      return observeInvocationResult(entry.run, ring, "hub", "hub.error", {
+        action: slug,
+        surface: meta.surface,
+        mode: meta.mode,
+      });
+    },
+  }));
+}
+
+export interface DiagnosticCommandShape {
+  id: string;
+  name?: string;
+  callback?: () => unknown;
+  checkCallback?: (checking: boolean) => boolean | void;
+  editorCallback?: (...args: any[]) => unknown;
+  editorCheckCallback?: (checking: boolean, ...args: any[]) => boolean | void;
+}
+
+function isPromiseLike(val: unknown): val is PromiseLike<unknown> {
+  return (
+    val !== null &&
+    (typeof val === "object" || typeof val === "function") &&
+    typeof (val as PromiseLike<unknown>).then === "function"
+  );
+}
+
+function observeInvocationResult<R>(
+  fn: () => R,
+  ring: DiagnosticRing,
+  tag: string,
+  errorEvent: string,
+  fields: ActionFields,
+): R {
+  try {
+    const res = fn();
+    if (isPromiseLike(res)) {
+      res.then(undefined, () => {
+        ring.error(tag, formatActionBreadcrumb(errorEvent, fields));
+      });
+    }
+    return res;
+  } catch (err) {
+    ring.error(tag, formatActionBreadcrumb(errorEvent, fields));
+    throw err;
+  }
+}
+
+export function wrapCommandCallbacks<T extends DiagnosticCommandShape>(
+  cmd: T,
+  ring: DiagnosticRing,
+  getSurface: () => string,
+): T {
+  if (!cmd || cmd.id === "report-bug") return cmd;
+  const wrapped: T = { ...cmd };
+
+  const safeSurface = (): string => {
+    try {
+      return sanitizeActionFieldValue(getSurface()) ?? "other";
+    } catch {
+      return "other";
+    }
+  };
+
+  if (typeof cmd.callback === "function") {
+    const orig = cmd.callback.bind(cmd);
+    wrapped.callback = () => {
+      const fields: ActionFields = { id: cmd.id, surface: safeSurface() };
+      ring.action("cmd", "command.invoke", fields);
+      return observeInvocationResult(orig, ring, "cmd", "command.error", fields);
+    };
+  }
+
+  if (typeof cmd.editorCallback === "function") {
+    const orig = cmd.editorCallback.bind(cmd);
+    wrapped.editorCallback = (...args: unknown[]) => {
+      const fields: ActionFields = { id: cmd.id, surface: safeSurface() };
+      ring.action("cmd", "command.invoke", fields);
+      return observeInvocationResult(() => orig(...args), ring, "cmd", "command.error", fields);
+    };
+  }
+
+  if (typeof cmd.checkCallback === "function") {
+    const orig = cmd.checkCallback.bind(cmd);
+    wrapped.checkCallback = (checking: boolean) => {
+      if (checking) return orig(true);
+      const snapEntries = ring.snapshot();
+      const anchor = snapEntries[snapEntries.length - 1];
+      const startTs = Date.now();
+      const surface = safeSurface();
+      const fields: ActionFields = { id: cmd.id, surface };
+      try {
+        const ok = orig(false);
+        if (ok !== false) {
+          ring.insertActionAfter(anchor, "cmd", "command.invoke", fields, startTs);
+        }
+        return ok;
+      } catch (err) {
+        ring.insertActionAfter(anchor, "cmd", "command.invoke", fields, startTs);
+        ring.error("cmd", formatActionBreadcrumb("command.error", fields));
+        throw err;
+      }
+    };
+  }
+
+  if (typeof cmd.editorCheckCallback === "function") {
+    const orig = cmd.editorCheckCallback.bind(cmd);
+    wrapped.editorCheckCallback = (checking: boolean, ...args: unknown[]) => {
+      if (checking) return orig(true, ...args);
+      const snapEntries = ring.snapshot();
+      const anchor = snapEntries[snapEntries.length - 1];
+      const startTs = Date.now();
+      const surface = safeSurface();
+      const fields: ActionFields = { id: cmd.id, surface };
+      try {
+        const ok = orig(false, ...args);
+        if (ok !== false) {
+          ring.insertActionAfter(anchor, "cmd", "command.invoke", fields, startTs);
+        }
+        return ok;
+      } catch (err) {
+        ring.insertActionAfter(anchor, "cmd", "command.invoke", fields, startTs);
+        ring.error("cmd", formatActionBreadcrumb("command.error", fields));
+        throw err;
+      }
+    };
+  }
+
+  return wrapped;
 }

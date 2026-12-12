@@ -160,6 +160,9 @@ export function buildPdfExtractEvent(input: PdfExtractInput): IrEvent {
         ? { segments: input.pdf.segments }
         : {}),
       ...(input.pdf.rect ? { rect: input.pdf.rect } : {}),
+      ...(input.pdf.rects && input.pdf.rects.length > 0
+        ? { rects: input.pdf.rects }
+        : {}),
     },
   };
 

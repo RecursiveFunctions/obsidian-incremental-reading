@@ -54,7 +54,7 @@ body:
     id: console
     attributes:
       label: Console & diagnostic log (optional)
-      description: Auto-filled from Obsidian's session diagnostic ring (console errors, warnings, and debug traces with secrets scrubbed), or paste errors from the developer console (Ctrl/Cmd+Shift+I).
+      description: Auto-filled from Obsidian's in-memory diagnostic ring (recent Incremental Reading action breadcrumbs, plugin errors/warnings, and separated external console errors, with note text, paths, URLs, and secrets scrubbed), or paste errors from the developer console (Ctrl/Cmd+Shift+I).
       render: shell
 
   - type: textarea

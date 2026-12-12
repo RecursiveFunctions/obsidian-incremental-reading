@@ -22,7 +22,7 @@ flowchart LR
     subgraph Plugin["Incremental Reading plugin (offline)"]
         San["Local sanitizers<br/>Strip scripts, raw HTML & remote image beacons"]
         Engine["Schedulers & views<br/>Zero network APIs in main.js"]
-        Diag["Session diagnostic ring<br/>In-memory only, paths/IDs only, tokens redacted"]
+        Diag["Session diagnostic ring<br/>In-memory only, coarse actions & errors, paths/tokens redacted"]
     end
 
     subgraph UserControlled["Only when you choose"]
@@ -40,8 +40,8 @@ flowchart LR
 | **Vault notes & `.ir/` schedules** | Read and written inside your vault folder. Path checks reject `../` or absolute paths outside the vault. | None. |
 | **Imports, clipboard & browser clips** | EPUB, HTML, SuperMemo, clipboard imports, mobile quick captures, `.ir/inbox/cap_*.json` files, and `obsidian://ir-capture` links (behind a confirmation prompt) strip `<script>`, `<iframe>`, raw HTML, and remote tracking images locally. | None. |
 | **External media links** | Notes pointing to remote video/audio streams — including youtube embeds built from the stored video ID — stay idle until you explicitly click approve on that card. | None from `main.js`; the browser loads the approved stream/embed itself. |
-| **Error ring & Debug logging** | Session errors (and extra activity when **Debug logging** is enabled in Settings, off by default) sit in a 500-entry memory buffer and clear when Obsidian closes. Never written to disk. | None. |
-| **Report a bug button** | Opens the GitHub new-issue form in your browser with versions, platform, non-default settings, and sanitized console/activity logs (no note text, tokens scrubbed) pre-filled into the form boxes, and copies the full report to your clipboard. | User reviews, edits, and decides whether to submit. |
+| **Action & error ring + Debug logging** | Coarse plugin actions and session errors (plus verbose traces when **Debug logging** is enabled in Settings, off by default) sit in a 500-entry memory buffer and clear when Obsidian closes. Never written to disk. | None. |
+| **Report a bug button** | Opens the GitHub new-issue form in your browser with versions, platform, sanitized non-default settings, and recent plugin actions/errors (no note text, selections, filenames, vault paths, vault name, URLs, or tokens; third-party console chatter separated) pre-filled into the form boxes, and copies the full report to your clipboard. | User reviews, edits, and decides whether to submit. |
 
 ---
 
