@@ -332,7 +332,12 @@ import {
   type PdfHeldSelection,
   type RegionHeldSelection,
 } from "./src/ir/multi-select";
-import { buildBundleBody, bundleTextSpans } from "./src/ir/bundle";
+import {
+  buildBundleBody,
+  bundleTextSpans,
+  filterBundleItemsByExtractedRanges,
+  resolvedExtractRangesForSource,
+} from "./src/ir/bundle";
 import {
   OCCLUSION_LANG,
   normalizeDragRect,
@@ -3182,10 +3187,10 @@ export default class IncrementalReadingPlugin extends Plugin {
       );
       return;
     }
-    const items =
+    let items =
       live && selectionSourcePath(live) === selectionSourcePath(held[0]!)
         ? mergeWithLive(held, live)
-        : held;
+        : [...held];
     if (live && selectionSourcePath(live) !== selectionSourcePath(held[0]!)) {
       new Notice(
         `Incremental Reading: the live selection belongs to another file and was left out. Commit this bundle first (Alt+X).`,
@@ -3201,8 +3206,65 @@ export default class IncrementalReadingPlugin extends Plugin {
       return;
     }
     let ok = false;
+    let skippedBodyCount = 0;
     const written: TFile[] = [];
     try {
+      // Slot-local body offsets index the Review card, not its provenance note.
+      // Ask Review to filter fresh ledger coverage before any attachments/body
+      // are created, then use that one retained snapshot for the whole commit.
+      if (target.kind === "slot") {
+        let reviewTarget: IrReviewView | null = null;
+        for (const leaf of this.app.workspace.getLeavesOfType(IR_REVIEW_VIEW_TYPE)) {
+          const candidate = leaf.view;
+          if (
+            candidate instanceof IrReviewView &&
+            candidate.getCurrentElementId() === target.slotId
+          ) {
+            reviewTarget = candidate;
+            break;
+          }
+        }
+        if (!reviewTarget) {
+          new Notice(
+            "Incremental Reading: the card this bundle came from is no longer under review. Commit or clear the bundle (Alt+X / Alt+Shift+C).",
+          );
+          return;
+        }
+        const filtered = await reviewTarget.filterBundleItems(
+          items,
+          target.slotId,
+        );
+        if (!filtered) {
+          new Notice(
+            "Incremental Reading: could not verify this bundle against its review card.",
+          );
+          return;
+        }
+        items = filtered.items;
+        skippedBodyCount = filtered.skippedBodyCount;
+      } else if (file.extension !== "pdf") {
+        const sourceBody = stripFrontmatter(await this.liveSourceFullText(file));
+        const state = await this.ledger?.load();
+        const existingRanges = state
+          ? resolvedExtractRangesForSource(
+              state.elements.values(),
+              sourcePath,
+              sourceBody,
+            )
+          : [];
+        const filtered = filterBundleItemsByExtractedRanges(
+          items,
+          existingRanges,
+        );
+        items = filtered.items;
+        skippedBodyCount = filtered.skippedBodyCount;
+      }
+      if (items.length === 0) {
+        new Notice(
+          "Incremental Reading: all selected parts were already extracted.",
+        );
+        return;
+      }
       const regionPaths = new Map<RegionHeldSelection, string>();
       for (const item of items) {
         if (item.kind !== "region") continue;
@@ -3282,6 +3344,7 @@ export default class IncrementalReadingPlugin extends Plugin {
             opts?.promote,
             items,
             opts?.priorityOverride,
+            skippedBodyCount,
           );
         }
       } else {
@@ -3295,6 +3358,8 @@ export default class IncrementalReadingPlugin extends Plugin {
               text: anchor.text,
               textOverride: body,
               spans: bundleTextSpans(items),
+              overlapFiltered: true,
+              skippedBodyCount,
             },
             {
               spanCount: Math.max(1, bundleTextSpans(items).length),
@@ -3483,6 +3548,8 @@ export default class IncrementalReadingPlugin extends Plugin {
       text: string;
       textOverride?: string;
       spans?: ReadonlyArray<{ start: number; end: number }>;
+      overlapFiltered?: boolean;
+      skippedBodyCount?: number;
     },
     opts?: { promote?: boolean; priorityOverride?: number; spanCount?: number },
   ): Promise<boolean> {
@@ -3503,6 +3570,52 @@ export default class IncrementalReadingPlugin extends Plugin {
       (await this.resolveElementIdForFile(source)) ??
       elementIdForPath(source.path);
     const state = await this.ledger.load();
+    let skippedBodyCount = mapped.skippedBodyCount ?? 0;
+    if (!mapped.overlapFiltered) {
+      const candidateItems: HeldSelection[] = (mapped.spans ?? [
+        { start: mapped.start, end: mapped.end },
+      ]).map((span) => ({
+        kind: "body",
+        sourcePath: source.path,
+        text: bodyBeforeExtract.slice(span.start, span.end),
+        start: span.start,
+        end: span.end,
+      }));
+      const filtered = filterBundleItemsByExtractedRanges(
+        candidateItems,
+        resolvedExtractRangesForSource(
+          state.elements.values(),
+          source.path,
+          bodyBeforeExtract,
+        ),
+      );
+      skippedBodyCount = filtered.skippedBodyCount;
+      if (filtered.items.length === 0) {
+        new Notice(
+          "Incremental Reading: all selected parts were already extracted.",
+        );
+        return false;
+      }
+      if (skippedBodyCount > 0) {
+        const retained = filtered.items.filter(
+          (item): item is BodyHeldSelection => item.kind === "body",
+        );
+        mapped = {
+          ...mapped,
+          start: retained[0]!.start,
+          end: retained[0]!.end,
+          text: retained[0]!.text,
+          textOverride: joinSelectionTexts(
+            retained.map((item) => item.text),
+            this.spanSeparator(),
+          ),
+          spans: retained.map((item) => ({
+            start: item.start,
+            end: item.end,
+          })),
+        };
+      }
+    }
     const parentEl = state.elements.get(parentId);
     const extractText =
       mapped.textOverride ?? bodyBeforeExtract.slice(mapped.start, mapped.end);
@@ -3554,11 +3667,13 @@ export default class IncrementalReadingPlugin extends Plugin {
         }
         return true;
       }
-      const spanCount = opts?.spanCount ?? 1;
+      const spanCount = (mapped.spans?.length ?? opts?.spanCount) ?? 1;
       new Notice(
-        spanCount > 1
-          ? `Extracted ${spanCount} spans as one extract (anchored in "${source.basename}").`
-          : `Extracted (anchored in "${source.basename}", not a separate note).`,
+        skippedBodyCount > 0
+          ? `Extracted ${spanCount} new span${spanCount === 1 ? "" : "s"}; skipped ${skippedBodyCount} already extracted part${skippedBodyCount === 1 ? "" : "s"}.`
+          : spanCount > 1
+            ? `Extracted ${spanCount} spans as one extract (anchored in "${source.basename}").`
+            : `Extracted (anchored in "${source.basename}", not a separate note).`,
       );
       return true;
     } catch (e) {
