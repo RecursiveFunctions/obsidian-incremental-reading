@@ -413,6 +413,11 @@ import {
   SWITCH_TO_EDIT_COPY,
 } from "./src/ir/selection-map";
 import {
+  captureFromRenderedDom,
+  newOperationId,
+} from "./src/ir/selection-capture";
+import { SelectionActionService } from "./src/ir/selection-action";
+import {
   captureEditorSelection,
   restoreEditorSelection,
   snapshotSelectionText,
@@ -3446,6 +3451,58 @@ export default class IncrementalReadingPlugin extends Plugin {
       });
       const mapped = hostRes.kind === "mapped" ? hostRes : null;
       if (!mapped && held.length === 0) {
+        const renderedText = range.toString();
+        if (
+          renderedText.trim() &&
+          this.settings.universalSelectionFallback !== false &&
+          this.ledger
+        ) {
+          const cap = captureFromRenderedDom({
+            operationId: newOperationId(),
+            action: "extract",
+            surface: "markdown-reading",
+            sourcePath: file.path,
+            root,
+            range,
+          });
+          if (cap.ok) {
+            const parentId =
+              (await this.resolveElementIdForFile(file)) ??
+              elementIdForPath(file.path);
+            const svc = new SelectionActionService({
+              getDeviceId: () => this.ledger!.getDeviceId(),
+              nextLamport: () => this.ledger!.nextLamport(),
+              now: () => Date.now(),
+              appendEvent: (ev) => this.ledger!.appendEvent(ev),
+            });
+            const outcome = await svc.execute(cap.capture, {
+              parentId,
+              priority: opts?.priorityOverride ?? this.settings.defaultPriority,
+              resolveOptions: {
+                currentBody: body,
+                includeHeadingPrefix: true,
+              },
+            });
+            if (outcome.kind === "created") {
+              mv.contentEl.ownerDocument?.getSelection()?.removeAllRanges();
+              const promote =
+                opts?.promote ?? this.settings.extractCreatesStandaloneNote;
+              if (promote) {
+                try {
+                  await this.applyIrPromote(outcome.element.id, outcome.element);
+                } catch (pe) {
+                  console.error(
+                    "Incremental Reading: promote after snapshot extract failed",
+                    pe,
+                  );
+                }
+              } else {
+                new Notice(outcome.noticeText);
+              }
+              return;
+            }
+          }
+        }
         const reason =
           hostRes.kind === "blocked-non-host"
             ? hostRes.domClassification.kind
@@ -3460,7 +3517,7 @@ export default class IncrementalReadingPlugin extends Plugin {
           formatActionBreadcrumb("extract.blocked", {
             surface: "markdown-reading",
             reason,
-            chars: range.toString().length,
+            chars: renderedText.length,
           }),
         );
         new Notice(

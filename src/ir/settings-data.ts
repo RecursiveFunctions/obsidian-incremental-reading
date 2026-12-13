@@ -157,6 +157,12 @@ export interface IrSettings {
    * captured whether or not this is on. Nothing is written to disk.
    */
   debugLogging: boolean;
+  /**
+   * Universal selection snapshot fallback: when exact source anchoring is
+   * unavailable (generated/transcluded/ambiguous/external DOM), create a valid
+   * detached snapshot extract/cloze instead of failing. Default on.
+   */
+  universalSelectionFallback: boolean;
 }
 
 export interface SortingPolicySettings {
@@ -314,6 +320,7 @@ export const DEFAULT_SETTINGS: IrSettings = {
   },
   sm20AutoAdaptArena: true,
   debugLogging: false,
+  universalSelectionFallback: true,
 };
 
 /** Fresh copy so restoring defaults cannot mutate the constant. */

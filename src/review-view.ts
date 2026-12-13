@@ -210,6 +210,8 @@ import {
   stripExtractMarks,
 } from "./ir/frontmatter-body";
 import { mapRenderedSelectionToRaw, resolveHostRenderedSelection, locateTextInBody, SWITCH_TO_EDIT_COPY, mapRenderedCaretToRaw, caretOffsetInRendered, renderedPlainText, previewScrollNeedle, uniqueIndex, alignRawOffsetToRendered, textPointAtTextOffset, expandSelectionAroundLinks, expandSelectionAroundHeadingPrefix } from "./ir/selection-map";
+import { captureFromReview, newOperationId } from "./ir/selection-capture";
+import { SelectionActionService } from "./ir/selection-action";
 import {
   canUseReviewLivePreview,
   type ReviewEditorKind,
@@ -6884,6 +6886,59 @@ export class IrReviewView extends ItemView {
     }
     if (!live && held.length === 0) {
       const surfaceTag = isContextSurface ? "review-source-context" : "review-body";
+      if (
+        renderedText.trim() &&
+        this.settings.universalSelectionFallback !== false
+      ) {
+        const snapSourcePath = isContextSurface
+          ? (this.currentSourceMeta?.path ||
+              slot.file?.path ||
+              this.resolveProvenanceSourcePath(slot) ||
+              undefined)
+          : (slot.file?.path ??
+              this.resolveProvenanceSourcePath(slot) ??
+              undefined);
+        const cap = captureFromReview({
+          operationId: newOperationId(),
+          action: "extract",
+          surface: surfaceTag,
+          slotId: slot.id,
+          renderGeneration: 0,
+          sourcePath: snapSourcePath,
+          selectedText: renderedText,
+          domClassification: nonHostDom
+            ? { kind: nonHostDom as "generated" | "transclusion" | "backlinks" | "math" | "cross-file" | "external" }
+            : undefined,
+        });
+        if (cap.ok) {
+          const parentId = isContextSurface
+            ? (this.currentSourceMeta?.parentId ?? slot.id)
+            : slot.id;
+          const svc = new SelectionActionService({
+            getDeviceId: () => this.ledger.getDeviceId(),
+            nextLamport: () => this.ledger.nextLamport(),
+            now: () => Date.now(),
+            appendEvent: (ev) => this.ledger.appendEvent(ev),
+          });
+          const outcome = await svc.execute(cap.capture, {
+            parentId,
+            priority: opts?.priorityOverride ?? slot.element.priority,
+            resolveOptions: {
+              currentBody: activeRaw,
+              isLedgerOnlyReview: !snapSourcePath,
+            },
+          });
+          if (outcome.kind === "created") {
+            this.adoptElement(outcome.element);
+            this.contentEl.ownerDocument?.getSelection()?.removeAllRanges();
+            if (!opts?.silent) {
+              this.flash(outcome.noticeText);
+            }
+            this.onChange?.();
+            return outcome.element;
+          }
+        }
+      }
       if (renderedText.trim()) {
         const reason = nonHostDom ?? "unmapped-selection";
         diagnostics.recordSelection({

@@ -93,6 +93,14 @@ export type SelectionCaptureResult =
 export const MAX_RENDERED_CONTEXT_CHARS = 180;
 export const DEFAULT_SNAPSHOT_TTL_MS = 60_000;
 
+let opSeq = 0;
+
+/** Generate a unique operation ID for synchronous selection capture idempotency. */
+export function newOperationId(): string {
+  opSeq += 1;
+  return `op_${Date.now().toString(36)}_${opSeq.toString(36)}`;
+}
+
 /**
  * Deterministic, fast, non-cryptographic buffer revision fingerprint (FNV-1a 64-bit
  * split into two 32-bit lanes + length) for verifying that an unsaved editor or
