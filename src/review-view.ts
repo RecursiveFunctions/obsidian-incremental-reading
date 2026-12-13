@@ -1645,6 +1645,7 @@ export class IrReviewView extends ItemView {
     if (slot.file) return true;
     const body = slot.element.text?.trim() ?? "";
     if (!body) return false;
+    if (this.settings.universalSelectionFallback !== false) return true;
     return (
       this.resolveProvenanceSourcePath(slot) !== null &&
       this.resolvePlacementFile(slot) !== null
@@ -7699,6 +7700,43 @@ export class IrReviewView extends ItemView {
     const sourcePath =
       slot.file?.path ?? this.resolveProvenanceSourcePath(slot);
     if (!sourcePath) {
+      if (this.settings.universalSelectionFallback !== false) {
+        const extractText = bodyBeforeExtract.slice(span.start, span.end);
+        const cap = captureFromReview({
+          operationId: newOperationId(),
+          action: "extract",
+          surface: "review-body",
+          slotId: slot.id,
+          renderGeneration: this.renderSeq,
+          selectedText: extractText,
+        });
+        if (cap.ok) {
+          const svc = this.getSelectionActionService();
+          const { childPriority } = this.prepareExtractScheduleAndPriority(
+            slot,
+            extractText.length,
+            Date.now(),
+          );
+          const outcome = await svc.execute(cap.capture, {
+            parentId: slot.id,
+            priority: childPriority,
+            resolveOptions: { isLedgerOnlyReview: true },
+          });
+          if (outcome.kind === "created") {
+            this.adoptElement(outcome.element);
+            this.flash(outcome.noticeText);
+            this.onChange?.();
+            await this.reloadCurrentRaw();
+            await this.refreshDecorations?.();
+            await this.renderCard();
+            return;
+          }
+          if (outcome.kind === "error" || outcome.kind === "duplicate-blocked") {
+            new Notice(outcome.noticeText);
+            return;
+          }
+        }
+      }
       new Notice(
         "Incremental Reading: could not resolve a vault path for this extract.",
       );

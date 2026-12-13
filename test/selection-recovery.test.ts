@@ -309,3 +309,23 @@ test("Phase 5.9 (Adversarial review fixes): detached Review snapshot items suppo
   const cartStart = mainSrc.indexOf("const anchor = await this.bundleBodyAnchor(file, items);");
   assert.match(mainSrc.slice(cartStart, cartStart + 2500), /onCreated:/);
 });
+
+test("Phase 5.10: canMakeChild enables detached snapshot extracts and extractSpanInReview falls back to snapshot creation when sourcePath is null", () => {
+  const reviewSrc = readFileSync(join(process.cwd(), "src/review-view.ts"), "utf8");
+
+  const canMakeStart = reviewSrc.indexOf("private canMakeChild(): boolean {");
+  const canMakeEnd = reviewSrc.indexOf("private canMakeClozeChild(): boolean {", canMakeStart);
+  assert.match(
+    reviewSrc.slice(canMakeStart, canMakeEnd),
+    /universalSelectionFallback !== false/,
+    "canMakeChild must allow non-empty detached snapshot extracts when universalSelectionFallback is enabled",
+  );
+
+  const spanStart = reviewSrc.indexOf("private async extractSpanInReview(");
+  const spanEnd = reviewSrc.indexOf("private async commitCloze(", spanStart);
+  assert.match(
+    reviewSrc.slice(spanStart, spanEnd),
+    /getSelectionActionService\(/,
+    "extractSpanInReview must fall back to SelectionActionService when sourcePath is null",
+  );
+});
