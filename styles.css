@@ -5545,6 +5545,12 @@ button.ir-concept-chip {
   font-family: var(--font-text);
 }
 
+.ir-recovery-error {
+  margin: 0;
+  color: var(--text-error);
+  font-size: var(--font-ui-small);
+}
+
 .ir-recovery-actions {
   display: flex;
   justify-content: flex-end;

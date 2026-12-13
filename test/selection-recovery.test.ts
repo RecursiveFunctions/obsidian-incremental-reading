@@ -157,6 +157,16 @@ test("Phase 5.5: classifyUnreadableLeaf distinguishes readable external selectio
 
   assert.deepEqual(
     classifyUnreadableLeaf({
+      viewType: "pdf",
+      hasCanvas: true,
+      hasSelectablePdfText: true,
+      selectedText: "",
+    }),
+    { kind: "none" },
+  );
+
+  assert.deepEqual(
+    classifyUnreadableLeaf({
       viewType: "webview",
       hasIframe: true,
       selectedText: "   ",
@@ -271,8 +281,11 @@ test("Phase 5.8: sibling surfaces wire synchronous pre-await capture, stale bund
   assert.match(modalSrc, /Ctrl|metaKey|ctrlKey/);
   assert.match(modalSrc, /navigator\.clipboard/);
   assert.doesNotMatch(modalSrc, /setClipboard/);
+  assert.match(modalSrc, /role", "alert"/);
+  assert.match(modalSrc, /ir-recovery-error/);
   assert.match(stylesSrc, /\.ir-selection-recovery-modal\b/);
   assert.match(stylesSrc, /\.ir-recovery-textarea\b/);
+  assert.match(stylesSrc, /\.ir-recovery-error\b/);
   assert.match(stylesSrc, /\.ir-recovery-actions\b/);
 });
 

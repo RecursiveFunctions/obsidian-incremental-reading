@@ -125,6 +125,13 @@ export class SelectionRecoveryModal extends Modal {
       hintLabel.appendChild(hintInput);
     }
 
+    const errorEl = contentEl.createEl("p", {
+      cls: "ir-recovery-error",
+      text: "",
+    });
+    errorEl.setAttribute("role", "alert");
+    errorEl.hidden = true;
+
     const actions = contentEl.createDiv({ cls: "ir-recovery-actions" });
     const copyBtn = actions.createEl("button", { text: "Copy text" });
     copyBtn.type = "button";
@@ -157,6 +164,8 @@ export class SelectionRecoveryModal extends Modal {
       if (submitBtn.disabled) return;
       void (async () => {
         submitBtn.disabled = true;
+        errorEl.hidden = true;
+        errorEl.textContent = "";
         const outcome = await submitRecoveryDraft(this.opts.service, {
           action: draft.action,
           text: textInput.value,
@@ -167,6 +176,8 @@ export class SelectionRecoveryModal extends Modal {
           priority: this.opts.priority,
         });
         if (outcome.kind === "needs-recovery") {
+          errorEl.textContent = outcome.noticeText;
+          errorEl.hidden = false;
           submitBtn.disabled = false;
           textInput.focus();
           return;

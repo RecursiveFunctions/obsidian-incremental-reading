@@ -155,8 +155,10 @@ export function classifyUnreadableLeaf(
     return { kind: "readable-external", text: trimmed };
   }
   const vt = (input.viewType ?? "").toLowerCase();
-  if (vt === "pdf" && input.hasSelectablePdfText === false) {
-    return { kind: "unreadable", reason: "pdf-no-ocr" };
+  if (vt === "pdf") {
+    return input.hasSelectablePdfText === false
+      ? { kind: "unreadable", reason: "pdf-no-ocr" }
+      : { kind: "none" };
   }
   if (input.hasIframe || vt.includes("webview") || vt.includes("iframe")) {
     return { kind: "unreadable", reason: "cross-origin-iframe" };
