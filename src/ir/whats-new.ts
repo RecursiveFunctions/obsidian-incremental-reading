@@ -18,6 +18,11 @@ export interface WhatsNewEntry {
 /** Newest first. Add an entry when cutting a version with user-visible changes. */
 export const WHATS_NEW: ReadonlyArray<WhatsNewEntry> = [
   {
+    version: "0.19.1",
+    headline:
+      "Fixed mobile Reading-mode selection bar on notes with embeds, and kept child extracts from snapshot cards cleanly detached in Review.",
+  },
+  {
     version: "0.19.0",
     headline:
       "YouTube video topics, PDF region highlights, universal selection snapshot fallback with one-step recovery, and privacy-safe bug report trails.",

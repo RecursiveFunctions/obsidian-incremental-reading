@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.1] - 2026-12-13
+
 ### Fixed
 
 - Reading-mode selections and the mobile Extract/Cloze selection bar now work reliably in notes that contain embedded notes or transclusions (hidden editor embeds can no longer hijack Reading-view detection).
