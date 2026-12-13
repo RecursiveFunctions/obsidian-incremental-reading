@@ -129,6 +129,7 @@ When **Show scheduler interval alerts** is turned on in Settings (off by default
 | Rule | Guarantee |
 | :--- | :--- |
 | **Layered anchor lookup** | Resolves UTF-16 character offset first, falls back to exact quote + prefix/suffix context, and then whitespace/Markdown-normalized quote + normalized context. Ambiguous matches persist `needs-reanchor` on the extract (activating Collection and Review repair banners) rather than guessing when recorded context does not match. |
+| **Snapshot provenance fallback** | Generated blocks (Dataview, math, backlinks, transclusions), stale bundle edits, ambiguous duplicates, and readable external views never attach guessed offsets to host notes. Instead, they save a reviewable detached snapshot with optional additive provenance metadata so older plugin versions can still fold and review the item while newer builds preserve source hints and rename tracking. |
 | **Deleted & restored sources** | Deleting a source file never deletes its child extracts (the verbatim quote lives in `.ir/`). Live deletes and startup scans write a tombstone and prompt to promote orphans to notes, keep them ledger-only, or keep waiting; if the file returns at that path, a prompt offers to re-link them. |
 
 ### Q2. Multi-device sync ledger & compaction

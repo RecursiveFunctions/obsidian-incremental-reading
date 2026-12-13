@@ -469,4 +469,13 @@ Primary integrations:
 
 ## Residual limits
 
-The plugin cannot read selections inside cross-origin iframes or inaccessible third-party canvases. In those cases, “always succeed” means opening a recovery sheet with paste support, not bypassing browser security. It also cannot guarantee a source highlight for text that has no stable source range. It can guarantee that readable selected text is preserved as a valid item and that failure never becomes a dead end.
+The plugin cannot read selections inside cross-origin iframes or inaccessible third-party canvases. In those cases, "always succeed" means opening a recovery sheet with paste support, not bypassing browser security. It also cannot guarantee a source highlight for text that has no stable source range. It can guarantee that readable selected text is preserved as a valid item and that failure never becomes a dead end.
+
+## Grounded implementation adjustments
+
+During implementation against the live codebase, the following API details were adapted while preserving every architectural invariant:
+
+- Persisted optional provenance uses `captureProvenance` (`surface`, `strength`, optional `reason`, `sourcePath`, `pdfPageHint`) on `IrElement` alongside existing `anchorState: "detached"` rather than duplicating full `capturedText` inside a separate `DetachedProvenance` object, since `IrElement.text` already stores the verbatim sanitized text and older readers ignore the optional field cleanly.
+- Unified creation is exposed as `SelectionActionService.execute(capture, opts)` in `src/ir/selection-action.ts` with an injected `SelectionActionPort` (routing `element-created` through `appendCreatedWithPlacement` in `main.ts`), enabling stateful bounded `operationId` idempotency and unit testing without Obsidian runtime imports.
+- Recovery UI is implemented as `SelectionRecoveryModal` (`src/selection-recovery-view.ts`) backed by pure controller helpers in `src/ir/selection-recovery.ts`, supporting Escape cancel with zero writes, `Ctrl/Cmd+Enter` submit, clipboard copy without `setClipboard`, and optional cloze context editing.
+- Rollback toggle is exposed in Settings as `universalSelectionFallback` (default `true`, normalized via `saved.universalSelectionFallback !== false` in `src/ir/settings-resolve.ts`).
