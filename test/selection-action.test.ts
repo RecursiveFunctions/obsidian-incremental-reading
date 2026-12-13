@@ -311,3 +311,100 @@ test("Phase 4.4: snapshot cloze creates valid detached item with {{c1::...}} or 
   assert.equal(rRecover.prefillText, "ATP synthase");
   assert.equal(events.length, 1);
 });
+
+test("Phase 4.5 (Concurrency, rollback & security): in-flight operationId dedupes concurrent calls, pre-append failure rolls back attachments, and pure hostile HTML requests recovery with zero writes", async () => {
+  const events: IrEvent[] = [];
+  let lamport = 1;
+  let releaseAppend!: () => void;
+  let startedCount = 0;
+  const gate = new Promise<void>((resolve) => {
+    releaseAppend = resolve;
+  });
+
+  const svc = new SelectionActionService({
+    getDeviceId: async () => "dev_race" as DeviceId,
+    nextLamport: async () => lamport++,
+    now: () => 1_700_000_000_000,
+    appendEvent: async (ev) => {
+      startedCount += 1;
+      await gate;
+      events.push(ev);
+    },
+  });
+
+  const cap = captureFromExternalView({
+    operationId: "op_concurrent_race",
+    action: "extract",
+    selectedText: "Concurrent deduplicated passage.",
+  });
+  assert.equal(cap.ok, true);
+  if (!cap.ok) return;
+
+  const p1 = svc.execute(cap.capture, { parentId: null, priority: 40 });
+  const p2 = svc.execute(cap.capture, { parentId: null, priority: 40 });
+  await Promise.resolve();
+  await Promise.resolve();
+  releaseAppend();
+
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(startedCount, 1, "concurrent identical operationId must append only once");
+  assert.equal(events.length, 1);
+  assert.equal(r1.kind, "created");
+  assert.equal(r2.kind, "created");
+  if (r1.kind === "created" && r2.kind === "created") {
+    assert.equal(r1.element.id, r2.element.id);
+    assert.equal(r1.deduplicated || r2.deduplicated, true);
+  }
+
+  // Pre-append port failure (nextLamport throws) still rolls back attachments
+  const rolledBack: string[] = [];
+  const failingPreAppend = new SelectionActionService({
+    getDeviceId: async () => "dev_race" as DeviceId,
+    nextLamport: async () => {
+      throw new Error("lamport storage unavailable");
+    },
+    now: () => 1_700_000_000_000,
+    appendEvent: async () => {},
+    rollbackAttachment: async (path: string) => {
+      rolledBack.push(path);
+    },
+  });
+  const cap2 = captureFromExternalView({
+    operationId: "op_pre_append_fail",
+    action: "extract",
+    selectedText: "Passage with staged crop",
+  });
+  assert.equal(cap2.ok, true);
+  if (!cap2.ok) return;
+  const failRes = await failingPreAppend.execute(cap2.capture, {
+    parentId: null,
+    priority: 40,
+    createdAttachments: ["attachments/staged-crop.png"],
+  });
+  assert.equal(failRes.kind, "error");
+  assert.deepEqual(rolledBack, ["attachments/staged-crop.png"]);
+
+  // Pure hostile HTML/beacon must route to needs-recovery with zero writes
+  const hostileEvents: IrEvent[] = [];
+  const secSvc = new SelectionActionService({
+    getDeviceId: async () => "dev_sec" as DeviceId,
+    nextLamport: async () => 1,
+    now: () => 1_700_000_000_000,
+    appendEvent: async (ev) => {
+      hostileEvents.push(ev);
+    },
+  });
+  const hostileCap = captureFromExternalView({
+    operationId: "op_hostile_only",
+    action: "extract",
+    selectedText: "<script>alert(1)</script>",
+  });
+  assert.equal(hostileCap.ok, true);
+  if (!hostileCap.ok) return;
+  const secRes = await secSvc.execute(hostileCap.capture, {
+    parentId: null,
+    priority: 50,
+  });
+  assert.equal(secRes.kind, "needs-recovery");
+  assert.equal(hostileEvents.length, 0);
+});

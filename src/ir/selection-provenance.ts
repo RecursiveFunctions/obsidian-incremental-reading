@@ -329,7 +329,9 @@ function makeSnapshotFallback(
   overrideSourcePath?: string,
 ): ResolvedSelection {
   const sanitized = sanitizeSnapshotText(capture.capturedText);
-  const text = sanitized || capture.capturedText.trim();
+  if (!sanitized) {
+    return { kind: "empty", stage: "empty", reason: "sanitized-empty" };
+  }
   const sourcePath = overrideSourcePath ?? capture.sourcePath;
   const hint = buildSourceHint(capture, domClassification);
 
@@ -339,7 +341,7 @@ function makeSnapshotFallback(
       strength: "source-identified",
       stage: "source-snapshot",
       sourcePath,
-      text,
+      text: sanitized,
       reason,
       sourceHint: hint,
     };
@@ -348,7 +350,7 @@ function makeSnapshotFallback(
     kind: "detached",
     strength: "snapshot-only",
     stage: "detached-snapshot",
-    text,
+    text: sanitized,
     reason,
     sourceHint: hint,
   };

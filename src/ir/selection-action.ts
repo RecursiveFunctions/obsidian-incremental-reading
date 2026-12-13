@@ -251,6 +251,7 @@ export class SelectionActionService {
     string,
     Extract<SelectionActionOutcome, { kind: "created" }>
   >();
+  private readonly inFlight = new Map<string, Promise<SelectionActionOutcome>>();
 
   constructor(private readonly port: SelectionActionPort) {}
 
@@ -282,11 +283,32 @@ export class SelectionActionService {
     capture: SelectionCapture,
     opts: ExecuteSelectionActionOptions,
   ): Promise<SelectionActionOutcome> {
-    // Idempotent replay for duplicate operationId
+    // Idempotent replay for duplicate operationId (completed or in-flight)
     const cached = this.completed.get(capture.operationId);
     if (cached) {
       return { ...cached, deduplicated: true };
     }
+    const pending = this.inFlight.get(capture.operationId);
+    if (pending) {
+      const res = await pending;
+      return res.kind === "created" ? { ...res, deduplicated: true } : res;
+    }
+
+    const work = this.executeInternal(capture, opts);
+    this.inFlight.set(capture.operationId, work);
+    try {
+      return await work;
+    } finally {
+      if (this.inFlight.get(capture.operationId) === work) {
+        this.inFlight.delete(capture.operationId);
+      }
+    }
+  }
+
+  private async executeInternal(
+    capture: SelectionCapture,
+    opts: ExecuteSelectionActionOptions,
+  ): Promise<SelectionActionOutcome> {
 
     const resolved =
       opts.preResolved ??
@@ -388,22 +410,36 @@ export class SelectionActionService {
       ...(opts.conceptId ? { conceptId: opts.conceptId } : {}),
     };
 
-    const deviceId = this.port.getDeviceId
-      ? await this.port.getDeviceId()
-      : this.port.deviceId;
-    if (!deviceId) {
+    let deviceId: DeviceId | undefined;
+    let lamport: number;
+    try {
+      deviceId = this.port.getDeviceId
+        ? await this.port.getDeviceId()
+        : this.port.deviceId;
+      if (!deviceId) {
+        await this.rollbackAttachments(opts.createdAttachments);
+        return {
+          kind: "error",
+          reason: "missing-device-id",
+          noticeText:
+            "Incremental Reading: ledger device ID is unavailable.",
+        };
+      }
+      lamport = await this.port.nextLamport();
+    } catch {
+      await this.rollbackAttachments(opts.createdAttachments);
       return {
         kind: "error",
-        reason: "missing-device-id",
+        reason: "ledger-append-failed",
         noticeText:
-          "Incremental Reading: ledger device ID is unavailable.",
+          "Incremental Reading: could not save the captured selection.",
       };
     }
 
     const event: IrEvent = {
       id: newEventId(),
       ts: now,
-      lamport: await this.port.nextLamport(),
+      lamport,
       device: deviceId,
       kind: "element-created",
       target: element.id,

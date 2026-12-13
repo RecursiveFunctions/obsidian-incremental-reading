@@ -275,3 +275,37 @@ test("Phase 5.8: sibling surfaces wire synchronous pre-await capture, stale bund
   assert.match(stylesSrc, /\.ir-recovery-textarea\b/);
   assert.match(stylesSrc, /\.ir-recovery-actions\b/);
 });
+
+test("Phase 5.9 (Adversarial review fixes): detached Review snapshot items support extract/bundle/cloze, Review service attaches priority placement, and main.ts passes existingExtractRanges & recovery ok-flag", () => {
+  const mainSrc = readFileSync(join(process.cwd(), "main.ts"), "utf8");
+  const reviewSrc = readFileSync(join(process.cwd(), "src/review-view.ts"), "utf8");
+
+  // 1. resolveProvenanceSourcePath checks captureProvenance?.sourcePath
+  const provStart = reviewSrc.indexOf("private resolveProvenanceSourcePath(");
+  const provEnd = reviewSrc.indexOf("private isClozeLike(", provStart);
+  assert.match(reviewSrc.slice(provStart, provEnd), /captureProvenance\?\.sourcePath/);
+
+  // 2. Review getSelectionActionService attaches buildPriorityPlacement
+  const rvSvcStart = reviewSrc.indexOf("private getSelectionActionService(");
+  const rvSvcEnd = reviewSrc.indexOf("private readonly touchSelection", rvSvcStart);
+  assert.match(reviewSrc.slice(rvSvcStart, rvSvcEnd), /buildPriorityPlacement\(/);
+
+  // 3. Detached snapshot items in Review (no sourcePath / no vault placement) fall back to snapshot extract/bundle/cloze
+  const bundleNoPathStart = reviewSrc.indexOf("if (!sourcePath) {", reviewSrc.indexOf("async commitBundle("));
+  assert.match(reviewSrc.slice(bundleNoPathStart, bundleNoPathStart + 1400), /getSelectionActionService\(/);
+
+  const extractNoPathStart = reviewSrc.indexOf("if (!sourcePath) {", reviewSrc.indexOf("private async handleExtractNow("));
+  assert.match(reviewSrc.slice(extractNoPathStart, extractNoPathStart + 1400), /getSelectionActionService\(/);
+
+  const clozeNoPlacementStart = reviewSrc.indexOf("if (!placement) {", reviewSrc.indexOf("private async commitCloze("));
+  assert.match(reviewSrc.slice(clozeNoPlacementStart, clozeNoPlacementStart + 1600), /getSelectionActionService\(/);
+
+  // 4. main.ts extractFromMarkdownView passes existingExtractRanges to svc.execute
+  const exStart = mainSrc.indexOf("private async extractFromMarkdownView(");
+  const exEnd = mainSrc.indexOf("private async extractMappedBodyRange(", exStart);
+  assert.match(mainSrc.slice(exStart, exEnd), /existingExtractRanges\b/);
+
+  // 5. main.ts commitCart tracks created outcome even across SelectionRecoveryModal
+  const cartStart = mainSrc.indexOf("const anchor = await this.bundleBodyAnchor(file, items);");
+  assert.match(mainSrc.slice(cartStart, cartStart + 2500), /onCreated:/);
+});

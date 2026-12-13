@@ -743,6 +743,7 @@ export default class IncrementalReadingPlugin extends Plugin {
       hint?: string;
       sourcePath?: string;
       clearSelectionDoc?: Document | null;
+      onCreated?: () => void;
     },
   ): Promise<boolean> {
     let outcome = initialOutcome;
@@ -760,6 +761,7 @@ export default class IncrementalReadingPlugin extends Plugin {
       });
     }
     if (outcome.kind === "created") {
+      opts.onCreated?.();
       opts.clearSelectionDoc?.getSelection()?.removeAllRanges();
       await this.ledger?.reconcile();
       void this.refreshStatusBar();
@@ -3651,6 +3653,9 @@ export default class IncrementalReadingPlugin extends Plugin {
               promote: opts?.promote,
               prefillText: body,
               sourcePath: file.path,
+              onCreated: () => {
+                ok = true;
+              },
             });
           }
         } else {
@@ -3794,14 +3799,23 @@ export default class IncrementalReadingPlugin extends Plugin {
           if (cap.ok) {
             const svc = this.getSelectionActionService();
             if (svc) {
+              if (this.settings.autoMarkSourceAsTopic) {
+                await this.ensureIrSource(file);
+              }
+              const ledgerState = await this.ledger.load();
+              const existingExtractRanges = resolvedExtractRangesForSource(
+                ledgerState.elements.values(),
+                file.path,
+                body,
+              );
               const parentId =
-                (await this.resolveElementIdForFile(file)) ??
-                elementIdForPath(file.path);
+                (await this.resolveElementIdForFile(file)) ?? null;
               const priority =
                 opts?.priorityOverride ?? this.settings.defaultPriority;
               const outcome = await svc.execute(cap.capture, {
                 parentId,
                 priority,
+                existingExtractRanges,
                 resolveOptions: {
                   currentBody: body,
                   includeHeadingPrefix: true,
@@ -3862,9 +3876,11 @@ export default class IncrementalReadingPlugin extends Plugin {
       ) {
         const svc = this.getSelectionActionService();
         if (svc) {
+          if (this.settings.autoMarkSourceAsTopic) {
+            await this.ensureIrSource(file);
+          }
           const parentId =
-            (await this.resolveElementIdForFile(file)) ??
-            elementIdForPath(file.path);
+            (await this.resolveElementIdForFile(file)) ?? null;
           const priority =
             opts?.priorityOverride ?? this.settings.defaultPriority;
           const outcome = await svc.execute(
@@ -4129,9 +4145,11 @@ export default class IncrementalReadingPlugin extends Plugin {
           if (svc) {
             const hintR = await promptClozeHintInline(mv.contentEl);
             if (!hintR.ok) return;
+            if (this.settings.autoMarkSourceAsTopic) {
+              await this.ensureIrSource(file);
+            }
             const parentId =
-              (await this.resolveElementIdForFile(file)) ??
-              elementIdForPath(file.path);
+              (await this.resolveElementIdForFile(file)) ?? null;
             const priority = this.settings.defaultPriority;
             const outcome = await svc.execute(cap.capture, {
               parentId,

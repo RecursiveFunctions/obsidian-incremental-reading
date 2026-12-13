@@ -454,3 +454,37 @@ test("Phase 2.7: body-only editor revision match emits exact provenance and snap
   assert.match(clean, /diagram/);
   assert.doesNotMatch(clean, /<svg|<video|<img|onload=|evil\.example/i);
 });
+
+test("Phase 2.8 (Security): makeSnapshotFallback never restores raw unsanitized HTML or remote image beacons when sanitization strips everything", () => {
+  const hostilePayloads = [
+    "<script>alert(1)</script>",
+    '<img src="https://evil.example/pixel.png">',
+    "![](https://evil.example/beacon.gif)",
+    "<!-- hidden tracking comment -->",
+    "<svg onload=alert(1)></svg>",
+  ];
+
+  for (const payload of hostilePayloads) {
+    const cap = captureFromReview({
+      operationId: `op_hostile_${payload.length}`,
+      action: "extract",
+      surface: "review-body",
+      slotId: "el_slot_sec" as ElementId,
+      renderGeneration: 1,
+      sourcePath: "Notes/Hostile.md",
+      selectedText: payload,
+      domClassification: { kind: "generated" },
+    });
+    assert.equal(cap.ok, true);
+    if (!cap.ok) continue;
+
+    const resolved = resolveSelectionProvenance(cap.capture, {
+      currentBody: "Benign host prose.",
+    });
+    assert.equal(
+      resolved.kind,
+      "empty",
+      `hostile payload ${JSON.stringify(payload)} must resolve to empty, never raw snapshot`,
+    );
+  }
+});
