@@ -127,3 +127,10 @@ test("resolveSettings normalizes hand-edited span separator fields", () => {
   assert.equal(empty.spanSeparatorMode, "custom");
   assert.equal(empty.spanSeparatorCustom, "");
 });
+
+test("resolveSettings normalizes universalSelectionFallback defensively", () => {
+  assert.equal(resolveSettings(null).universalSelectionFallback, true);
+  assert.equal(resolveSettings({ universalSelectionFallback: false }).universalSelectionFallback, false);
+  assert.equal(resolveSettings({ universalSelectionFallback: null } as never).universalSelectionFallback, true);
+  assert.equal(resolveSettings({ universalSelectionFallback: "false" } as never).universalSelectionFallback, true);
+});
