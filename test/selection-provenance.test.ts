@@ -416,3 +416,41 @@ test("Phase 2.6 (Property/fuzz): random markdown wrappers, Unicode, and duplicat
     }
   }
 });
+
+test("Phase 2.7: body-only editor revision match emits exact provenance and snapshot sanitizer strips svg/video/unquoted-img/angle-remote-images while preserving generics", () => {
+  const body = "Alpha sentence. Target fact about spaced repetition. Omega sentence.";
+  const edCap = captureFromEditor({
+    operationId: "op_body_rev_exact",
+    action: "extract",
+    surface: "markdown-source",
+    sourcePath: "Notes/Study.md",
+    rawBuffer: body,
+    fromOffset: body.indexOf("Target fact"),
+    toOffset: body.indexOf("Target fact") + "Target fact about spaced repetition.".length,
+  });
+  assert.equal(edCap.ok, true);
+  if (!edCap.ok) return;
+
+  const exactRes = resolveSelectionProvenance(edCap.capture, {
+    currentBody: body,
+  });
+  assert.equal(exactRes.kind, "anchored");
+  if (exactRes.kind === "anchored") {
+    assert.equal(exactRes.strength, "exact");
+    assert.equal(exactRes.stage, "editor-offsets");
+  }
+
+  const hostile = [
+    "Keep Array<T> and Map<K, V> intact.",
+    '<svg onload="alert(1)"><script>x()</script></svg>',
+    '<video src="https://evil.example/a.mp4">bad</video>',
+    "<img src=https://evil.example/pixel.gif>",
+    "![diagram](<https://evil.example/track.png>)",
+    "![[local-figure.png]]",
+  ].join("\n");
+  const clean = sanitizeSnapshotText(hostile);
+  assert.match(clean, /Array<T> and Map<K, V>/);
+  assert.match(clean, /!\[\[local-figure\.png\]\]/);
+  assert.match(clean, /diagram/);
+  assert.doesNotMatch(clean, /<svg|<video|<img|onload=|evil\.example/i);
+});

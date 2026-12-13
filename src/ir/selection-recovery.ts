@@ -52,10 +52,12 @@ function explanationForReason(reason: string, action: SelectionActionKind): stri
   const noun = action === "cloze" ? "cloze" : "extract";
   switch (reason) {
     case "cross-origin-iframe":
+    case "cross-origin-unreadable":
       return `This embedded iframe blocks programmatic selection reading. Paste or type the passage below to save a snapshot ${noun}.`;
     case "canvas-unreadable":
       return `This canvas or image surface has no readable text layer. Paste or type the text below to save a snapshot ${noun}.`;
     case "pdf-no-ocr":
+    case "image-only-no-ocr":
       return `This PDF page has no selectable text layer. Paste or type the passage below (or capture a region) to save a snapshot ${noun}.`;
     case "cloze-needs-context":
       return "Add or confirm the surrounding sentence so the cloze card makes sense during review.";

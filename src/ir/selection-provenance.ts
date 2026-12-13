@@ -55,6 +55,7 @@ import {
   type ProvenanceStrength,
   type SelectionCapture,
 } from "./selection-capture";
+import { stripRemoteMarkdownImages } from "./html-to-markdown";
 import { isSafeVaultRelativePath } from "./source-paths";
 
 export type DetachedProvenanceReason =
@@ -177,25 +178,23 @@ export function sanitizeSnapshotText(raw: string): string {
     .replace(/\r\n/g, "\n")
     .replace(/\r/g, "\n");
 
-  // Remove script/style/iframe/object/embed blocks and their contents
+  // Strip HTML comments and active/media HTML blocks and their contents
+  s = s.replace(/<!--[\s\S]*?-->/g, "");
   s = s.replace(
-    /<(script|style|iframe|object|embed|applet|form)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,
+    /<(script|style|noscript|iframe|object|embed|applet|svg|form|video|audio|source)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,
     "",
   );
-  // Remove self-closing or unclosed active tags and remote <img> tags
+  // Remove self-closing or unclosed active/media tags and remote <img> tags
   s = s.replace(
-    /<(?:script|style|iframe|object|embed|applet|base|meta|link)\b[^>]*\/?>/gi,
+    /<(?:script|style|noscript|iframe|object|embed|applet|svg|form|video|audio|source|base|meta|link)\b[^>]*\/?>/gi,
     "",
   );
   s = s.replace(
-    /<img\b[^>]*\bsrc\s*=\s*(?:"(?:https?:|data:|\/\/)[^"]*"|'(?:https?:|data:|\/\/)[^']*')[^>]*\/?>/gi,
+    /<img\b[^>]*\bsrc\s*=\s*(?:"(?:[a-z][a-z0-9+.-]*:|\/\/)[^"]*"|'(?:[a-z][a-z0-9+.-]*:|\/\/)[^']*'|(?:[a-z][a-z0-9+.-]*:|\/\/)[^\s>]*)[^>]*\/?>/gi,
     "",
   );
-  // Strip javascript:/vbscript:/data: links in markdown syntax
-  s = s.replace(
-    /!\[([^\]]*)\]\(\s*(?:https?:|data:|\/\/)[^)]*\)/gi,
-    (_, alt: string) => (alt.trim() ? alt.trim() : ""),
-  );
+  // Strip remote/data markdown images (including angle-bracketed URLs) while preserving local ![[...]] embeds
+  s = stripRemoteMarkdownImages(s);
   s = s.replace(
     /\[([^\]]+)\]\(\s*(?:javascript|vbscript|data):[^)]*\)/gi,
     "$1",
@@ -513,14 +512,22 @@ export function resolveSelectionProvenance(
     isSafeVaultRelativePath(capture.sourcePath)
   ) {
     const { from, to } = capture.editorOffsets;
+    const matchingFullText =
+      opts.currentFullText !== undefined
+        ? opts.currentFullText
+        : opts.currentBody !== undefined &&
+            capture.editorRevision !== undefined &&
+            computeBufferRevision(opts.currentBody) === capture.editorRevision
+          ? opts.currentBody
+          : undefined;
     const revisionMatches =
-      opts.currentFullText !== undefined &&
+      matchingFullText !== undefined &&
       capture.editorRevision !== undefined &&
-      computeBufferRevision(opts.currentFullText) === capture.editorRevision;
+      computeBufferRevision(matchingFullText) === capture.editorRevision;
 
-    if (!disabled?.has("editor-offsets") && revisionMatches && opts.currentFullText !== undefined) {
-      const mapped = bodyOffsetsFromFullOffsets(opts.currentFullText, from, to);
-      const body = currentBody ?? stripFrontmatter(opts.currentFullText);
+    if (!disabled?.has("editor-offsets") && revisionMatches && matchingFullText !== undefined) {
+      const mapped = bodyOffsetsFromFullOffsets(matchingFullText, from, to);
+      const body = currentBody ?? stripFrontmatter(matchingFullText);
       if (mapped && isVerifiedAnchorMatch(body, mapped.start, mapped.end, capture.capturedText)) {
         const rawText = body.slice(mapped.start, mapped.end);
         return {

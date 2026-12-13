@@ -198,3 +198,17 @@ test("Phase 5.6: main.ts and review-view.ts share SelectionActionService, wire o
   assert.match(reviewSrc, /openSelectionRecoveryModal/);
   assert.match(reviewSrc, /getSelectionActionService\(/);
 });
+
+test("Phase 5.7: buildRecoveryDraft maps both capture NoSelectionReason and recovery reason codes to specific explanations", () => {
+  const iframeDraft = buildRecoveryDraft({
+    action: "extract",
+    reason: "cross-origin-unreadable",
+  });
+  assert.match(iframeDraft.explanation, /iframe/i);
+
+  const ocrDraft = buildRecoveryDraft({
+    action: "cloze",
+    reason: "image-only-no-ocr",
+  });
+  assert.match(ocrDraft.explanation, /text layer|PDF/i);
+});
