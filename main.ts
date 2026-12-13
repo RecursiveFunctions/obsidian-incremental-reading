@@ -3739,6 +3739,46 @@ export default class IncrementalReadingPlugin extends Plugin {
     const mapped = hostRes.kind === "mapped" ? hostRes : null;
     // Never flip a Reading-mode view into raw Editor mode on Alt+Z (#153).
     if (!mapped) {
+      if (
+        renderedSlice.trim() &&
+        this.settings.universalSelectionFallback !== false &&
+        this.ledger
+      ) {
+        const cap = captureFromRenderedDom({
+          operationId: newOperationId(),
+          action: "cloze",
+          surface: "markdown-reading",
+          sourcePath: file.path,
+          root,
+          range,
+        });
+        if (cap.ok) {
+          const hintR = await promptClozeHintInline(mv.contentEl);
+          if (!hintR.ok) return;
+          const parentId =
+            (await this.resolveElementIdForFile(file)) ??
+            elementIdForPath(file.path);
+          const svc = new SelectionActionService({
+            getDeviceId: () => this.ledger!.getDeviceId(),
+            nextLamport: () => this.ledger!.nextLamport(),
+            now: () => Date.now(),
+            appendEvent: (ev) => this.ledger!.appendEvent(ev),
+          });
+          const outcome = await svc.execute(cap.capture, {
+            parentId,
+            priority: this.settings.defaultPriority,
+            clozeHint: hintR.hint,
+            resolveOptions: {
+              currentBody: body,
+            },
+          });
+          if (outcome.kind === "created") {
+            mv.contentEl.ownerDocument?.getSelection()?.removeAllRanges();
+            new Notice(outcome.noticeText);
+            return;
+          }
+        }
+      }
       if (renderedSlice.trim()) {
         const reason =
           hostRes.kind === "blocked-non-host"

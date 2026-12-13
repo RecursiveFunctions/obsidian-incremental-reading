@@ -25,7 +25,9 @@ export type SelectionSurface =
   | "review-source-context"
   | "pdf-text"
   | "pdf-region"
-  | "rendered-external";
+  | "rendered-external"
+  | "mobile-touch"
+  | "manual-recovery";
 
 export type ProvenanceStrength =
   | "exact"

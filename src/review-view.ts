@@ -7207,6 +7207,60 @@ export class IrReviewView extends ItemView {
     }
     if (!resolved) {
       const surfaceTag = isContextSurface ? "review-source-context" : "review-body";
+      if (
+        renderedText.trim() &&
+        this.settings.universalSelectionFallback !== false
+      ) {
+        const snapSourcePath = isContextSurface
+          ? (this.currentSourceMeta?.path ||
+              slot.file?.path ||
+              this.resolveProvenanceSourcePath(slot) ||
+              undefined)
+          : (slot.file?.path ??
+              this.resolveProvenanceSourcePath(slot) ??
+              undefined);
+        const cap = captureFromReview({
+          operationId: newOperationId(),
+          action: "cloze",
+          surface: surfaceTag,
+          slotId: slot.id,
+          renderGeneration: 0,
+          sourcePath: snapSourcePath,
+          selectedText: renderedText,
+          domClassification: nonHostDom
+            ? { kind: nonHostDom as "generated" | "transclusion" | "backlinks" | "math" | "cross-file" | "external" }
+            : undefined,
+        });
+        if (cap.ok) {
+          const hintR = await promptClozeHintInline(this.contentEl);
+          if (!hintR.ok) return;
+          const parentId = isContextSurface
+            ? (this.currentSourceMeta?.parentId ?? slot.id)
+            : slot.id;
+          const svc = new SelectionActionService({
+            getDeviceId: () => this.ledger.getDeviceId(),
+            nextLamport: () => this.ledger.nextLamport(),
+            now: () => Date.now(),
+            appendEvent: (ev) => this.ledger.appendEvent(ev),
+          });
+          const outcome = await svc.execute(cap.capture, {
+            parentId,
+            priority: slot.element.priority,
+            clozeHint: hintR.hint,
+            resolveOptions: {
+              currentBody: targetRaw,
+              isLedgerOnlyReview: !snapSourcePath,
+            },
+          });
+          if (outcome.kind === "created") {
+            this.adoptElement(outcome.element);
+            this.contentEl.ownerDocument?.getSelection()?.removeAllRanges();
+            this.flash(outcome.noticeText);
+            this.onChange?.();
+            return;
+          }
+        }
+      }
       if (renderedText.trim()) {
         const reason = nonHostDom ?? "unmapped-selection";
         diagnostics.recordSelection({
