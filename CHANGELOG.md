@@ -11,9 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - YouTube links can now be incremental video topics: put a YouTube link in a note's `ir-media:` frontmatter, mark it as a topic, then watch, clip segments by timestamp, and review them later. Or copy a link and run **Import YouTube topic from clipboard**. Videos stream in the review card after you load them; nothing is downloaded.
 - PDF region extracts now paint a highlight in the source PDF, including mixed and multi-image bundles.
+- Universal selection snapshot fallback: extracting or clozing from generated blocks, transclusions, math, or ambiguous passages now saves a reviewable snapshot extract or cloze instead of failing, with an optional Settings toggle to roll back to strict source-only mapping.
 
 ### Fixed
 
+- Stale multi-selection bundle offsets and non-host rendered blocks (such as Dataview, embeds, backlinks, and math) can no longer attach false highlights to unrelated host prose.
 - Multi-part extracts in Reading view and Review now keep new selections when another selected part was already extracted, skip the old part without duplicating it, and report what was skipped.
 - **Report a bug** now includes a privacy-safe trail of recent Incremental Reading commands, quick-action menus, review steps, and active review state even when Debug logging is off, separates console errors from other plugins like BRAT so they do not crowd out your report, and strips filenames, vault paths, vault names, custom folder names, URLs, and selected text.
 

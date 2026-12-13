@@ -44,13 +44,15 @@ flowchart TB
 | **Deleted source & re-link prompts (Commitment #6)** | Deleting a source note or re-attaching a returned file permanently alters provenance. | Uses explicit choice modals (`source-gone-modal.ts`, `relink-confirm-modal.ts`) instead of silent toasts. |
 | **One-time SM-20 upgrade offer (Commitment #6)** | Existing FSRS vaults upgrading to `0.17+` should choose their scheduler explicitly once. | Shows once on legacy FSRS vaults (`sm20-offer-modal.ts`); new vaults default to SM-20 silently. |
 | **External video playback (Commitments #2 and #6)** | Remote playback necessarily embeds a provider-controlled surface and creates network traffic outside the plugin bundle. | Review first shows the provider and target, then requires an explicit **Load video** action for that card. Consent lasts only for the current Review session and is cleared on close/reset; no iframe is created before approval. |
+| **Unreadable selection recovery (Commitment #6)** | Cross-origin iframes, image-only PDFs without OCR, canvas views, and context-free clozes cannot expose selectable text programmatically. | Opens a one-step recovery prompt pre-filled with any captured text and a clear reason; Escape or Cancel closes with zero vault or ledger writes. |
 
 ## Extraction feedback contract
 
 - Bundle extraction is atomic for the retained parts: already extracted parts are skipped, while new text, image, and region parts keep capture order.
 - Partial overlaps are not trimmed or guessed. The user-selected boundary remains authoritative.
 - The completion notice reports both the number created and the number skipped.
-- If every selected part was already extracted, show a clear “nothing new” notice and perform no vault or ledger writes.
+- If every selected part was already extracted, show a clear "nothing new" notice and perform no vault or ledger writes.
+- When exact source anchoring is unavailable (generated blocks, transclusions, math, ambiguous duplicates, or stale bundle edits), the plugin saves a reviewable snapshot extract or cloze and explicitly states that source highlighting is unavailable rather than dropping the selection.
 - PDF regions expose distinct drag, held, committed, and focused states using Obsidian theme variables. Decorative overlays are hidden from assistive technology and are removed when the source view closes or rerenders.
 
 ## Diagnostic feedback contract

@@ -58,8 +58,8 @@ import {
 } from "./ir/multi-select";
 import {
   bundleTextLength,
-  bundleTextSpans,
   filterBundleItemsByExtractedRanges,
+  resolveBundleBodyAnchor,
   reviewBundleCoverageElements,
   resolvedExtractRangesForSource,
 } from "./ir/bundle";
@@ -209,7 +209,10 @@ import {
   saveBody,
   stripExtractMarks,
 } from "./ir/frontmatter-body";
-import { mapRenderedSelectionToRaw, locateTextInBody, SWITCH_TO_EDIT_COPY, mapRenderedCaretToRaw, caretOffsetInRendered, renderedPlainText, previewScrollNeedle, uniqueIndex, alignRawOffsetToRendered, textPointAtTextOffset, expandSelectionAroundLinks, expandSelectionAroundHeadingPrefix } from "./ir/selection-map";
+import { mapRenderedSelectionToRaw, resolveHostRenderedSelection, locateTextInBody, SWITCH_TO_EDIT_COPY, mapRenderedCaretToRaw, caretOffsetInRendered, renderedPlainText, previewScrollNeedle, uniqueIndex, alignRawOffsetToRendered, textPointAtTextOffset, expandSelectionAroundLinks, expandSelectionAroundHeadingPrefix } from "./ir/selection-map";
+import { captureFromReview, newOperationId } from "./ir/selection-capture";
+import { SelectionActionService } from "./ir/selection-action";
+import { openSelectionRecoveryModal } from "./selection-recovery-view";
 import {
   canUseReviewLivePreview,
   type ReviewEditorKind,
@@ -503,6 +506,47 @@ export class IrReviewView extends ItemView {
   private mobileLayoutCleanup?: () => void;
   /** Re-measures edit pane when the viewport or leaf size changes. */
   private mobileEditResizeObserver?: ResizeObserver;
+  private selectionActionService: SelectionActionService | null = null;
+
+  private getSelectionActionService(): SelectionActionService {
+    if (!this.selectionActionService) {
+      this.selectionActionService = new SelectionActionService({
+        getDeviceId: () => this.ledger.getDeviceId(),
+        nextLamport: () => this.ledger.nextLamport(),
+        now: () => Date.now(),
+        appendEvent: async (ev) => {
+          if (ev.kind === "element-created") {
+            const el = ev.payload.element as IrElement | undefined;
+            if (el) {
+              if (el.parentId) {
+                const parent = this.elementsById.get(el.parentId);
+                if (parent) {
+                  if (!el.conceptId && parent.conceptId) {
+                    el.conceptId = parent.conceptId;
+                  }
+                  if (!el.reference && parent.reference) {
+                    el.reference = parent.reference;
+                  }
+                }
+              }
+              if (ev.payload.placement === undefined) {
+                const placement = buildPriorityPlacement(
+                  this.elementsById.values(),
+                  el.id,
+                  el.priority,
+                );
+                if (placement) {
+                  ev.payload.placement = placement;
+                }
+              }
+            }
+          }
+          await this.ledger.appendEvent(ev);
+        },
+      });
+    }
+    return this.selectionActionService;
+  }
   /** Working text for the current slot; updated live by the textarea. */
   private currentRaw = "";
   /** Last known on-disk body for the current slot (for dirty-check). */
@@ -1659,6 +1703,7 @@ export class IrReviewView extends ItemView {
     if (slot.file) return true;
     const body = slot.element.text?.trim() ?? "";
     if (!body) return false;
+    if (this.settings.universalSelectionFallback !== false) return true;
     return (
       this.resolveProvenanceSourcePath(slot) !== null &&
       this.resolvePlacementFile(slot) !== null
@@ -1678,6 +1723,7 @@ export class IrReviewView extends ItemView {
     const slot = this.current;
     if (!slot || this.bodyMissing) return false;
     if (slot.element.type !== "item" || !this.revealed) return false;
+    if (this.settings.universalSelectionFallback !== false) return true;
     return this.resolvePlacementFile(slot) !== null;
   }
 
@@ -1685,14 +1731,21 @@ export class IrReviewView extends ItemView {
   private resolveProvenanceSourcePath(slot: ReviewSlot): string | null {
     let cur: IrElement | undefined = slot.element;
     const seen = new Set<ElementId>();
+    let provenanceHint: string | null = null;
     while (cur) {
       if (seen.has(cur.id)) break;
       seen.add(cur.id);
       if (cur.notePath) return cur.notePath;
+      if (!provenanceHint && cur.anchor?.sourcePath) {
+        provenanceHint = cur.anchor.sourcePath;
+      }
+      if (!provenanceHint && cur.captureProvenance?.sourcePath) {
+        provenanceHint = cur.captureProvenance.sourcePath;
+      }
       if (!cur.parentId) break;
       cur = this.elementsById.get(cur.parentId);
     }
-    return slot.element.anchor?.sourcePath ?? null;
+    return provenanceHint;
   }
 
   /** Cards with a hidden answer: text clozes, typed clozes, MCQ/order blocks, and image occlusions. */
@@ -2053,17 +2106,20 @@ export class IrReviewView extends ItemView {
     }
     const targetRaw =
       surface === "main" ? this.currentRaw : (this.currentSourceMeta?.raw ?? "");
-    const mapped = targetRaw
-      ? mapRenderedSelectionToRaw(targetRaw, container, clampedRange)
+    const hostRes = targetRaw
+      ? resolveHostRenderedSelection(targetRaw, container, clampedRange, {
+          rawSelectionText,
+        })
       : null;
-    const fallbackLocated =
-      !mapped && targetRaw ? fuzzyLocateInBody(targetRaw, rawSelectionText) : null;
-    const resolved = mapped ?? fallbackLocated;
+    const resolved = hostRes?.kind === "mapped" ? hostRes : null;
+    const nonHostDom =
+      hostRes?.kind === "blocked-non-host" ? hostRes.domClassification.kind : null;
     this.touchSelection.updateLiveSelection({
       slotId: slot.id,
       surface,
       text: resolved?.text ?? rawSelectionText,
       offsets: resolved ? { start: resolved.start, end: resolved.end } : null,
+      nonHostDom,
       sourcePath:
         surface === "context"
           ? this.currentSourceMeta?.path ?? null
@@ -2262,11 +2318,72 @@ export class IrReviewView extends ItemView {
         ? (snap?.parentId ?? heldMeta.parentId ?? this.currentSourceMeta?.parentId ?? slot.id)
         : slot.id;
 
-    if (spans.length === 0 && snap?.text.trim() && sourceRaw) {
+    if (spans.length === 0 && snap?.text.trim() && !snap.nonHostDom && sourceRaw) {
       const located = fuzzyLocateInBody(sourceRaw, snap.text);
       if (located) spans.push(located);
     }
     if (spans.length === 0 || !sourcePath || !sourceRaw) {
+      if (
+        snap?.text.trim() &&
+        this.settings.universalSelectionFallback !== false
+      ) {
+        const cap = captureFromReview({
+          operationId: newOperationId(),
+          action: "extract",
+          surface: surface === "context" ? "review-source-context" : "review-body",
+          slotId: slot.id,
+          renderGeneration: this.renderSeq,
+          sourcePath: sourcePath ?? undefined,
+          selectedText: snap.text,
+          domClassification: snap.nonHostDom
+            ? {
+                kind: snap.nonHostDom as
+                  | "generated"
+                  | "transclusion"
+                  | "backlinks"
+                  | "math"
+                  | "cross-file"
+                  | "external",
+              }
+            : undefined,
+        });
+        if (cap.ok) {
+          await this.runAction(async () => {
+            const svc = this.getSelectionActionService();
+            let outcome = await svc.execute(cap.capture, {
+              parentId,
+              priority: slot.element.priority,
+              resolveOptions: {
+                currentBody: sourceRaw,
+                isLedgerOnlyReview: !sourcePath,
+              },
+            });
+            if (outcome.kind === "needs-recovery") {
+              outcome = await openSelectionRecoveryModal(this.app, {
+                service: svc,
+                action: "extract",
+                reason: outcome.reason,
+                prefillText: outcome.prefillText ?? snap.text,
+                sourcePath: outcome.sourcePath ?? sourcePath ?? undefined,
+                parentId,
+                priority: slot.element.priority,
+              });
+            }
+            if (outcome.kind === "created") {
+              this.adoptElement(outcome.element);
+              this.touchSelection.clearAll();
+              doc.getSelection()?.removeAllRanges();
+              this.flash(outcome.noticeText);
+              this.onChange?.();
+              return;
+            }
+            if (outcome.kind === "error" || outcome.kind === "duplicate-blocked") {
+              new Notice(outcome.noticeText);
+            }
+          });
+          return;
+        }
+      }
       new Notice("Incremental Reading: could not resolve selection offsets in source text.");
       return;
     }
@@ -6646,7 +6763,13 @@ export class IrReviewView extends ItemView {
 
   private resolveSelection(opts?: { includeHeadingPrefix?: boolean }):
     | { ok: true; text: string; start: number; end: number; surface?: SelectionSurface }
-    | { ok: false; reason: string; renderedText?: string; surface?: SelectionSurface } {
+    | {
+        ok: false;
+        reason: string;
+        renderedText?: string;
+        surface?: SelectionSurface;
+        nonHostDom?: string;
+      } {
     if (this.editing) {
       if (this.liveEditor) {
         this.currentRaw = this.liveEditor.getBody();
@@ -6740,6 +6863,7 @@ export class IrReviewView extends ItemView {
           reason: SWITCH_TO_EDIT_COPY,
           renderedText: buffered.text,
           surface: buffered.surface,
+          ...(buffered.nonHostDom ? { nonHostDom: buffered.nonHostDom } : {}),
         };
       }
       return { ok: false, reason: "Nothing selected." };
@@ -6753,27 +6877,29 @@ export class IrReviewView extends ItemView {
     const { surface, container: containerEl, clampedRange } = resolvedContainer;
     const targetRaw =
       surface === "context" ? (this.currentSourceMeta?.raw ?? "") : this.currentRaw;
-    const mapped = targetRaw
-      ? mapRenderedSelectionToRaw(
-          targetRaw,
-          containerEl,
-          clampedRange,
-          opts,
-        )
+    const renderedText = clampedRange.toString();
+    const hostRes = targetRaw
+      ? resolveHostRenderedSelection(targetRaw, containerEl, clampedRange, {
+          includeHeadingPrefix: opts?.includeHeadingPrefix,
+          rawSelectionText: renderedText,
+        })
       : null;
-    if (!mapped) {
+    if (!hostRes || hostRes.kind !== "mapped") {
       return {
         ok: false,
         reason: SWITCH_TO_EDIT_COPY,
-        renderedText: clampedRange.toString(),
+        renderedText,
         surface,
+        ...(hostRes?.kind === "blocked-non-host"
+          ? { nonHostDom: hostRes.domClassification.kind }
+          : {}),
       };
     }
     return {
       ok: true,
-      text: mapped.text,
-      start: mapped.start,
-      end: mapped.end,
+      text: hostRes.text,
+      start: hostRes.start,
+      end: hostRes.end,
       surface,
     };
   }
@@ -6900,6 +7026,46 @@ export class IrReviewView extends ItemView {
     const sourcePath =
       slot.file?.path ?? this.resolveProvenanceSourcePath(slot);
     if (!sourcePath) {
+      if (
+        this.settings.universalSelectionFallback !== false &&
+        body.trim()
+      ) {
+        const cap = captureFromReview({
+          operationId: newOperationId(),
+          action: "extract",
+          surface: "review-body",
+          slotId: slot.id,
+          renderGeneration: this.renderSeq,
+          selectedText: body,
+        });
+        if (cap.ok) {
+          const svc = this.getSelectionActionService();
+          const cartItems = [...(items ?? this.multiSelect?.pending.list() ?? [])];
+          const textLength = bundleTextLength(cartItems) || body.length;
+          const { childPriority } = this.prepareExtractScheduleAndPriority(
+            slot,
+            textLength,
+            Date.now(),
+            priorityOverride,
+          );
+          const outcome = await svc.execute(cap.capture, {
+            parentId: slot.id,
+            priority: childPriority,
+            resolveOptions: { isLedgerOnlyReview: true },
+          });
+          if (outcome.kind === "created") {
+            this.adoptElement(outcome.element);
+            this.contentEl.ownerDocument?.getSelection()?.removeAllRanges();
+            this.flash(outcome.noticeText);
+            this.onChange?.();
+            return true;
+          }
+          if (outcome.kind === "error" || outcome.kind === "duplicate-blocked") {
+            new Notice(outcome.noticeText);
+            return false;
+          }
+        }
+      }
       new Notice(
         "Incremental Reading: could not resolve a vault path for this extract.",
       );
@@ -6910,50 +7076,66 @@ export class IrReviewView extends ItemView {
     // pending state here or body/anchors can diverge across an await.
     const cartItems = [...(items ?? this.multiSelect?.pending.list() ?? [])];
     const skippedBodyCount = hostSkippedBodyCount;
-    // Anchor on the first retained item, whatever its kind, exactly like the note path.
-    const first = cartItems[0];
-    let selStart = 0;
-    let selEnd = 0;
-    if (first && first.kind === "body") {
-      if (bodyBeforeExtract.slice(first.start, first.end) !== first.text) {
-        // The card body changed since the span was held: re-locate it.
-        const hit = fuzzyLocateInBody(bodyBeforeExtract, first.text);
-        if (!hit) {
-          new Notice(
-            "Incremental Reading: could not locate the held text in this card any more. Clear the bundle and select again.",
+    const anchorRes = resolveBundleBodyAnchor(bodyBeforeExtract, cartItems);
+    if (anchorRes.kind === "downgraded") {
+      diagnostics.warn(
+        "extract",
+        formatActionBreadcrumb("extract.blocked", {
+          surface: "review",
+          reason: anchorRes.reason,
+        }),
+      );
+      if (
+        this.settings.universalSelectionFallback !== false &&
+        body.trim()
+      ) {
+        const snapSourcePath =
+          slot.file?.path ?? this.resolveProvenanceSourcePath(slot) ?? undefined;
+        const cap = captureFromReview({
+          operationId: newOperationId(),
+          action: "extract",
+          surface: "review-body",
+          slotId: slot.id,
+          renderGeneration: this.renderSeq,
+          sourcePath: snapSourcePath,
+          selectedText: body,
+        });
+        if (cap.ok) {
+          const svc = this.getSelectionActionService();
+          const textLength = bundleTextLength(cartItems);
+          const { childPriority } = this.prepareExtractScheduleAndPriority(
+            slot,
+            textLength,
+            Date.now(),
+            priorityOverride,
           );
-          return false;
+          const outcome = await svc.execute(cap.capture, {
+            parentId: slot.id,
+            priority: childPriority,
+            resolveOptions: { isLedgerOnlyReview: true },
+          });
+          if (outcome.kind === "created") {
+            this.adoptElement(outcome.element);
+            this.contentEl.ownerDocument?.getSelection()?.removeAllRanges();
+            this.flash(outcome.noticeText);
+            this.onChange?.();
+            return true;
+          }
+          if (outcome.kind === "error" || outcome.kind === "duplicate-blocked") {
+            new Notice(outcome.noticeText);
+            return false;
+          }
         }
-        selStart = hit.start;
-        selEnd = hit.end;
-      } else {
-        selStart = first.start;
-        selEnd = first.end;
       }
-    } else if (first) {
-      const imgPath =
-        first.kind === "note-image"
-          ? first.imagePath
-          : first.kind === "region"
-            ? first.anchorImagePath
-            : undefined;
-      if (!imgPath) {
-        new Notice(
-          "Incremental Reading: could not anchor the bundle in this card.",
-        );
-        return false;
-      }
-      const r = findImageEmbedRange(bodyBeforeExtract, imgPath);
-      if (!r) {
-        // Refusing here lets the host roll the region attachments back.
-        new Notice(
-          "Incremental Reading: could not find the image this bundle starts with.",
-        );
-        return false;
-      }
-      selStart = r.start;
-      selEnd = r.end;
+      new Notice(
+        anchorRes.reason === "missing-image-anchor"
+          ? "Incremental Reading: could not find the image this bundle starts with."
+          : "Incremental Reading: could not locate the held text in this card any more. Clear the bundle and select again.",
+      );
+      return false;
     }
+    const selStart = anchorRes.start;
+    const selEnd = anchorRes.end;
     // Priority follows the text, so an image-only bundle is not treated as a
     // 14-character extract.
     const textLength = bundleTextLength(cartItems);
@@ -6973,8 +7155,8 @@ export class IrReviewView extends ItemView {
         selStart,
         selEnd,
         textOverride: body,
-        ...(bundleTextSpans(cartItems).length > 1
-          ? { spans: bundleTextSpans(cartItems) }
+        ...(anchorRes.spans.length > 1
+          ? { spans: anchorRes.spans }
           : {}),
         parentId: slot.id,
         priority: childPriority,
@@ -7110,7 +7292,8 @@ export class IrReviewView extends ItemView {
     // back to a formatting-tolerant match instead of dumping the user
     // into edit mode. Extract must never change the view mode.
     const renderedText = liveRes.ok ? "" : (liveRes.renderedText ?? "");
-    if (!live && renderedText.trim() && activeRaw) {
+    const nonHostDom = liveRes.ok ? undefined : liveRes.nonHostDom;
+    if (!live && renderedText.trim() && !nonHostDom && activeRaw) {
       const f = fuzzyLocateInBody(activeRaw, renderedText);
       if (f) {
         const snappedLinks = expandSelectionAroundLinks(activeRaw, f.start, f.end);
@@ -7131,16 +7314,94 @@ export class IrReviewView extends ItemView {
       }
     }
     if (!live && held.length === 0) {
+      const surfaceTag = isContextSurface ? "review-source-context" : "review-body";
+      if (
+        renderedText.trim() &&
+        this.settings.universalSelectionFallback !== false
+      ) {
+        const snapSourcePath = isContextSurface
+          ? (this.currentSourceMeta?.path ||
+              slot.file?.path ||
+              this.resolveProvenanceSourcePath(slot) ||
+              undefined)
+          : (slot.file?.path ??
+              this.resolveProvenanceSourcePath(slot) ??
+              undefined);
+        const cap = captureFromReview({
+          operationId: newOperationId(),
+          action: "extract",
+          surface: surfaceTag,
+          slotId: slot.id,
+          renderGeneration: this.renderSeq,
+          sourcePath: snapSourcePath,
+          selectedText: renderedText,
+          domClassification: nonHostDom
+            ? { kind: nonHostDom as "generated" | "transclusion" | "backlinks" | "math" | "cross-file" | "external" }
+            : undefined,
+        });
+        if (cap.ok) {
+          const parentId = isContextSurface
+            ? (this.currentSourceMeta?.parentId ?? slot.id)
+            : slot.id;
+          const svc = this.getSelectionActionService();
+          let outcome = await svc.execute(cap.capture, {
+            parentId,
+            priority: opts?.priorityOverride ?? slot.element.priority,
+            resolveOptions: {
+              currentBody: activeRaw,
+              isLedgerOnlyReview: !snapSourcePath,
+            },
+          });
+          if (outcome.kind === "needs-recovery") {
+            outcome = await openSelectionRecoveryModal(this.app, {
+              service: svc,
+              action: "extract",
+              reason: outcome.reason,
+              prefillText: outcome.prefillText ?? renderedText,
+              sourcePath: outcome.sourcePath ?? snapSourcePath,
+              parentId,
+              priority: opts?.priorityOverride ?? slot.element.priority,
+            });
+          }
+          if (outcome.kind === "created") {
+            this.adoptElement(outcome.element);
+            this.contentEl.ownerDocument?.getSelection()?.removeAllRanges();
+            if (!opts?.silent) {
+              this.flash(outcome.noticeText);
+            }
+            this.onChange?.();
+            return outcome.element;
+          }
+          if (outcome.kind === "cancelled") {
+            return;
+          }
+          if (outcome.kind === "error" || outcome.kind === "duplicate-blocked") {
+            new Notice(outcome.noticeText);
+            return;
+          }
+        }
+      }
       if (renderedText.trim()) {
+        const reason = nonHostDom ?? "unmapped-selection";
+        diagnostics.recordSelection({
+          surface: surfaceTag,
+          stage: "host-dom-gate",
+          fallback: reason,
+        });
         diagnostics.warn(
           "extract",
           formatActionBreadcrumb("extract.blocked", {
             surface: isContextSurface ? "review-context" : "review",
-            reason: "unmapped-selection",
+            reason,
             chars: renderedText.length,
           }),
         );
       } else {
+        diagnostics.recordSelection({
+          surface: surfaceTag,
+          stage: "capture",
+          noSelectionReason: "empty-selection",
+        });
         diagnostics.action("extract", "extract.blocked", {
           surface: isContextSurface ? "review-context" : "review",
           reason: "empty-selection",
@@ -7165,6 +7426,51 @@ export class IrReviewView extends ItemView {
           this.resolveProvenanceSourcePath(slot))
       : (slot.file?.path ?? this.resolveProvenanceSourcePath(slot));
     if (!sourcePath) {
+      if (this.settings.universalSelectionFallback !== false) {
+        if (!isContextSurface && !(await this.flushEdits())) return;
+        const bodyBeforeExtract = isContextSurface ? activeRaw : this.currentRaw;
+        const extractText =
+          textOverride ?? bodyBeforeExtract.slice(sel.start, sel.end);
+        const parentId = isContextSurface
+          ? (this.currentSourceMeta?.parentId ?? slot.id)
+          : slot.id;
+        const parentSlotEl = this.elementsById.get(parentId) ?? slot.element;
+        const cap = captureFromReview({
+          operationId: newOperationId(),
+          action: "extract",
+          surface: isContextSurface ? "review-source-context" : "review-body",
+          slotId: slot.id,
+          renderGeneration: this.renderSeq,
+          selectedText: extractText,
+        });
+        if (cap.ok) {
+          const svc = this.getSelectionActionService();
+          const { childPriority } = this.prepareExtractScheduleAndPriority(
+            { ...slot, id: parentId, element: parentSlotEl },
+            extractText.length,
+            Date.now(),
+            opts?.priorityOverride,
+          );
+          const outcome = await svc.execute(cap.capture, {
+            parentId,
+            priority: childPriority,
+            resolveOptions: { isLedgerOnlyReview: true },
+          });
+          if (outcome.kind === "created") {
+            this.adoptElement(outcome.element);
+            this.contentEl.ownerDocument?.getSelection()?.removeAllRanges();
+            if (!opts?.silent) {
+              this.flash(outcome.noticeText);
+            }
+            this.onChange?.();
+            return outcome.element;
+          }
+          if (outcome.kind === "error" || outcome.kind === "duplicate-blocked") {
+            new Notice(outcome.noticeText);
+            return;
+          }
+        }
+      }
       new Notice(
         "Incremental Reading: could not resolve a vault path for this extract.",
       );
@@ -7373,7 +7679,8 @@ export class IrReviewView extends ItemView {
     // Cloze from reading view must never flip the card into raw editor mode
     // (#153): apply the same formatting-tolerant fallback as Extract.
     const renderedText = rawRes.ok ? "" : (rawRes.renderedText ?? "");
-    if (!resolved && renderedText.trim() && targetRaw) {
+    const nonHostDom = rawRes.ok ? undefined : rawRes.nonHostDom;
+    if (!resolved && renderedText.trim() && !nonHostDom && targetRaw) {
       const f = fuzzyLocateInBody(targetRaw, renderedText);
       if (f) {
         const snapped = expandSelectionAroundLinks(targetRaw, f.start, f.end);
@@ -7386,16 +7693,97 @@ export class IrReviewView extends ItemView {
       }
     }
     if (!resolved) {
+      const surfaceTag = isContextSurface ? "review-source-context" : "review-body";
+      if (
+        renderedText.trim() &&
+        this.settings.universalSelectionFallback !== false
+      ) {
+        const snapSourcePath = isContextSurface
+          ? (this.currentSourceMeta?.path ||
+              slot.file?.path ||
+              this.resolveProvenanceSourcePath(slot) ||
+              undefined)
+          : (slot.file?.path ??
+              this.resolveProvenanceSourcePath(slot) ??
+              undefined);
+        const cap = captureFromReview({
+          operationId: newOperationId(),
+          action: "cloze",
+          surface: surfaceTag,
+          slotId: slot.id,
+          renderGeneration: this.renderSeq,
+          sourcePath: snapSourcePath,
+          selectedText: renderedText,
+          domClassification: nonHostDom
+            ? { kind: nonHostDom as "generated" | "transclusion" | "backlinks" | "math" | "cross-file" | "external" }
+            : undefined,
+        });
+        if (cap.ok) {
+          const hintR = await promptClozeHintInline(this.contentEl);
+          if (!hintR.ok) return;
+          const parentId = isContextSurface
+            ? (this.currentSourceMeta?.parentId ?? slot.id)
+            : slot.id;
+          const svc = this.getSelectionActionService();
+          let outcome = await svc.execute(cap.capture, {
+            parentId,
+            priority: slot.element.priority,
+            clozeHint: hintR.hint,
+            resolveOptions: {
+              currentBody: targetRaw,
+              isLedgerOnlyReview: !snapSourcePath,
+            },
+          });
+          if (outcome.kind === "needs-recovery") {
+            outcome = await openSelectionRecoveryModal(this.app, {
+              service: svc,
+              action: "cloze",
+              reason: outcome.reason,
+              prefillText: outcome.prefillText ?? renderedText,
+              contextText: outcome.contextText,
+              hint: hintR.hint,
+              sourcePath: outcome.sourcePath ?? snapSourcePath,
+              parentId,
+              priority: slot.element.priority,
+            });
+          }
+          if (outcome.kind === "created") {
+            this.adoptElement(outcome.element);
+            this.contentEl.ownerDocument?.getSelection()?.removeAllRanges();
+            this.flash(outcome.noticeText);
+            this.onChange?.();
+            return;
+          }
+          if (outcome.kind === "cancelled") {
+            return;
+          }
+          if (outcome.kind === "error" || outcome.kind === "duplicate-blocked") {
+            new Notice(outcome.noticeText);
+            return;
+          }
+        }
+      }
       if (renderedText.trim()) {
+        const reason = nonHostDom ?? "unmapped-selection";
+        diagnostics.recordSelection({
+          surface: surfaceTag,
+          stage: "host-dom-gate",
+          fallback: reason,
+        });
         diagnostics.warn(
           "cloze",
           formatActionBreadcrumb("cloze.blocked", {
             surface: isContextSurface ? "review-context" : "review",
-            reason: "unmapped-selection",
+            reason,
             chars: renderedText.length,
           }),
         );
       } else {
+        diagnostics.recordSelection({
+          surface: surfaceTag,
+          stage: "capture",
+          noSelectionReason: "empty-selection",
+        });
         diagnostics.action("cloze", "cloze.blocked", {
           surface: isContextSurface ? "review-context" : "review",
           reason: "empty-selection",
@@ -7547,6 +7935,43 @@ export class IrReviewView extends ItemView {
     const sourcePath =
       slot.file?.path ?? this.resolveProvenanceSourcePath(slot);
     if (!sourcePath) {
+      if (this.settings.universalSelectionFallback !== false) {
+        const extractText = bodyBeforeExtract.slice(span.start, span.end);
+        const cap = captureFromReview({
+          operationId: newOperationId(),
+          action: "extract",
+          surface: "review-body",
+          slotId: slot.id,
+          renderGeneration: this.renderSeq,
+          selectedText: extractText,
+        });
+        if (cap.ok) {
+          const svc = this.getSelectionActionService();
+          const { childPriority } = this.prepareExtractScheduleAndPriority(
+            slot,
+            extractText.length,
+            Date.now(),
+          );
+          const outcome = await svc.execute(cap.capture, {
+            parentId: slot.id,
+            priority: childPriority,
+            resolveOptions: { isLedgerOnlyReview: true },
+          });
+          if (outcome.kind === "created") {
+            this.adoptElement(outcome.element);
+            this.flash(outcome.noticeText);
+            this.onChange?.();
+            await this.reloadCurrentRaw();
+            await this.refreshDecorations?.();
+            await this.renderCard();
+            return;
+          }
+          if (outcome.kind === "error" || outcome.kind === "duplicate-blocked") {
+            new Notice(outcome.noticeText);
+            return;
+          }
+        }
+      }
       new Notice(
         "Incremental Reading: could not resolve a vault path for this extract.",
       );
@@ -7612,6 +8037,57 @@ export class IrReviewView extends ItemView {
       if (ctxAf instanceof TFile) placement = ctxAf;
     }
     if (!placement) {
+      if (this.settings.universalSelectionFallback !== false) {
+        if (!fromContext && !(await this.flushEdits())) return;
+        const sourceBody = fromContext
+          ? (this.currentSourceMeta?.raw ?? this.currentRaw)
+          : this.currentRaw;
+        const paraStart = Math.max(0, sourceBody.lastIndexOf("\n\n", sel.start));
+        const paraEndIdx = sourceBody.indexOf("\n\n", sel.end);
+        const paraEnd = paraEndIdx === -1 ? sourceBody.length : paraEndIdx;
+        const blockText = sourceBody
+          .slice(paraStart === 0 ? 0 : paraStart + 2, paraEnd)
+          .trim();
+        const cap = captureFromReview({
+          operationId: newOperationId(),
+          action: "cloze",
+          surface: fromContext ? "review-source-context" : "review-body",
+          slotId: slot.id,
+          renderGeneration: this.renderSeq,
+          sourcePath: this.resolveProvenanceSourcePath(slot) ?? undefined,
+          selectedText: sel.text,
+          renderedContext: {
+            left: sourceBody.slice(Math.max(0, sel.start - 120), sel.start),
+            right: sourceBody.slice(sel.end, sel.end + 120),
+            ...(blockText ? { blockText } : {}),
+          },
+        });
+        if (cap.ok) {
+          const parentId =
+            fromContext && this.currentSourceMeta?.parentId
+              ? this.currentSourceMeta.parentId
+              : slot.id;
+          const svc = this.getSelectionActionService();
+          const outcome = await svc.execute(cap.capture, {
+            parentId,
+            priority: slot.element.priority,
+            clozeHint: hint || undefined,
+            clozeContextText: blockText || undefined,
+            resolveOptions: { isLedgerOnlyReview: true },
+          });
+          if (outcome.kind === "created") {
+            this.adoptElement(outcome.element);
+            this.contentEl.ownerDocument?.getSelection()?.removeAllRanges();
+            this.flash(outcome.noticeText);
+            this.onChange?.();
+            return;
+          }
+          if (outcome.kind === "error" || outcome.kind === "duplicate-blocked") {
+            new Notice(outcome.noticeText);
+            return;
+          }
+        }
+      }
       new Notice(
         "Incremental Reading: could not find a vault-backed topic to place this cloze item.",
       );

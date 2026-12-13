@@ -299,6 +299,15 @@ export function foldFrom(
         if (element) {
           element.anchor = event.payload.anchor as Anchor;
           element.anchorState = "ok";
+          if (element.captureProvenance) {
+            const { reason: _clearedReason, ...rest } = element.captureProvenance;
+            element.captureProvenance = {
+              ...rest,
+              strength:
+                rest.strength === "exact" ? "exact" : "contextual",
+              sourcePath: element.anchor.sourcePath,
+            };
+          }
         }
         break;
       }
@@ -359,6 +368,12 @@ export function foldFrom(
               ...element.anchor,
               sourcePath: newPath,
               ...(nextMedia ? { media: nextMedia } : {}),
+            };
+          }
+          if (element.captureProvenance?.sourcePath === oldPath) {
+            element.captureProvenance = {
+              ...element.captureProvenance,
+              sourcePath: newPath,
             };
           }
         }

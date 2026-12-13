@@ -179,7 +179,11 @@ export function sourcePathRewrites(
   const out: SourcePathRewrite[] = [];
   const seen = new Set<string>();
   for (const el of elements) {
-    const candidates = [el.notePath, el.anchor?.sourcePath];
+    const candidates = [
+      el.notePath,
+      el.anchor?.sourcePath,
+      el.captureProvenance?.sourcePath,
+    ];
     for (const stored of candidates) {
       if (!stored) continue;
       const next = rewriteStoredPath(stored, from, to);

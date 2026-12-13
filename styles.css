@@ -5526,3 +5526,55 @@ button.ir-concept-chip {
   width: 100%;
   min-width: 0;
 }
+
+/* One-step selection recovery modal (unreadable iframe/canvas/OCR or cloze context). */
+.ir-selection-recovery-modal {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ir-recovery-explanation {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.ir-recovery-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--font-ui-small);
+  color: var(--text-normal);
+}
+
+.ir-recovery-textarea,
+.ir-recovery-input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background: var(--background-primary);
+  color: var(--text-normal);
+  padding: 6px 8px;
+  font-family: var(--font-text);
+}
+
+.ir-recovery-error {
+  margin: 0;
+  color: var(--text-error);
+  font-size: var(--font-ui-small);
+}
+
+.ir-recovery-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.ir-sr-only-copy {
+  position: fixed;
+  opacity: 0;
+  pointer-events: none;
+}

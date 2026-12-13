@@ -159,6 +159,7 @@ export function resolveSettings(saved: Partial<IrSettings> | null | undefined): 
       ? saved.spanSeparatorCustom
       : defaults.spanSeparatorCustom;
   result.debugLogging = saved.debugLogging === true;
+  result.universalSelectionFallback = saved.universalSelectionFallback !== false;
   result.intervalAlertMinDays = Math.round(
     finite(saved.intervalAlertMinDays, defaults.intervalAlertMinDays, 1, 3650),
   );

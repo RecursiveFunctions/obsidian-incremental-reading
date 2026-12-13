@@ -136,3 +136,29 @@ test("sourcePathRewrites: folder prefix updates notePath and anchor", () => {
     },
   ]);
 });
+
+test("sourcePathRewrites: updates detached snapshot elements via captureProvenance.sourcePath", () => {
+  const snap = newElement({
+    id: "el_snap" as ElementId,
+    type: "extract",
+    priority: 50,
+    parentId: "el_t" as ElementId,
+    text: "Snapshot text",
+    now: 0,
+  });
+  snap.anchorState = "detached";
+  snap.captureProvenance = {
+    surface: "markdown-reading",
+    strength: "source-identified",
+    reason: "generated-content",
+    sourcePath: "Papers/a.md",
+  };
+  const got = sourcePathRewrites([snap], "Papers", "Archive/Papers");
+  assert.deepEqual(got, [
+    {
+      elementId: "el_snap",
+      oldPath: "Papers/a.md",
+      newPath: "Archive/Papers/a.md",
+    },
+  ]);
+});
