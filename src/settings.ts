@@ -916,6 +916,22 @@ export class IrSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
+      .setName("Snapshot fallback for unmapped selections")
+      .setDesc(
+        "When exact source anchoring is unavailable (for example in generated blocks, " +
+          "transclusions, or ambiguous duplicates), save a reviewable snapshot extract or " +
+          "cloze instead of failing. Turn off to require exact source mapping.",
+      )
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.universalSelectionFallback)
+          .onChange(async (value) => {
+            this.plugin.settings.universalSelectionFallback = value;
+            await this.plugin.saveSettings();
+          }),
+      );
+
+    new Setting(containerEl)
       .setName("Report a bug")
       .setDesc(
         "Opens the GitHub bug report form with your plugin version, Obsidian " +
