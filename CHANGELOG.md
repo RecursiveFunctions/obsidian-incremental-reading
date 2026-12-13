@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Reading-mode selections and the mobile Extract/Cloze selection bar now work reliably in notes that contain embedded notes or transclusions (hidden editor embeds can no longer hijack Reading-view detection).
+- Extracting a child passage from a snapshot extract during Review now saves a clean snapshot child instead of attaching a broken source highlight to the original note.
+
 ## [0.19.0] - 2026-12-13
 
 ### Added

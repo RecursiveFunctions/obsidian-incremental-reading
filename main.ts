@@ -3375,7 +3375,24 @@ export default class IncrementalReadingPlugin extends Plugin {
   }
 
   private previewRoot(mv: MarkdownView): HTMLElement | null {
-    return mv.contentEl.querySelector(".markdown-preview-view");
+    // Avoid matching a nested .markdown-preview-view rendered inside a hidden
+    // Live Preview .cm-content .internal-embed before .markdown-reading-view.
+    const readingRoot =
+      mv.contentEl.querySelector<HTMLElement>(
+        ".markdown-reading-view > .markdown-preview-view",
+      ) ??
+      (mv.previewMode as { containerEl?: HTMLElement } | undefined)?.containerEl?.querySelector<HTMLElement>(
+        ":scope > .markdown-preview-view",
+      );
+    if (readingRoot) return readingRoot;
+    for (const el of Array.from(
+      mv.contentEl.querySelectorAll<HTMLElement>(".markdown-preview-view"),
+    )) {
+      if (!el.closest(".internal-embed") && !el.closest(".markdown-source-view")) {
+        return el;
+      }
+    }
+    return mv.contentEl.querySelector<HTMLElement>(".markdown-preview-view");
   }
 
   private previewSelectionRange(mv: MarkdownView): Range | null {

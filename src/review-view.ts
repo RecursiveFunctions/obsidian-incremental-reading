@@ -7420,11 +7420,16 @@ export class IrReviewView extends ItemView {
       spans.length > 1
         ? joinSelectionTexts(spans.map((s) => s.text), this.spanSeparator())
         : undefined;
-    const sourcePath = isContextSurface
+    const provenanceSourcePath = isContextSurface
       ? (this.currentSourceMeta?.path ||
           slot.file?.path ||
           this.resolveProvenanceSourcePath(slot))
       : (slot.file?.path ?? this.resolveProvenanceSourcePath(slot));
+    const isDetachedCardBody =
+      !isContextSurface &&
+      !slot.file &&
+      slot.element.anchorState === "detached";
+    const sourcePath = isDetachedCardBody ? null : provenanceSourcePath;
     if (!sourcePath) {
       if (this.settings.universalSelectionFallback !== false) {
         if (!isContextSurface && !(await this.flushEdits())) return;
@@ -7441,6 +7446,7 @@ export class IrReviewView extends ItemView {
           surface: isContextSurface ? "review-source-context" : "review-body",
           slotId: slot.id,
           renderGeneration: this.renderSeq,
+          ...(provenanceSourcePath ? { sourcePath: provenanceSourcePath } : {}),
           selectedText: extractText,
         });
         if (cap.ok) {
@@ -7932,8 +7938,11 @@ export class IrReviewView extends ItemView {
     }
     if (!(await this.flushEdits())) return;
     const bodyBeforeExtract = this.currentRaw;
-    const sourcePath =
+    const provenanceSourcePath =
       slot.file?.path ?? this.resolveProvenanceSourcePath(slot);
+    const isDetachedCardBody =
+      !slot.file && slot.element.anchorState === "detached";
+    const sourcePath = isDetachedCardBody ? null : provenanceSourcePath;
     if (!sourcePath) {
       if (this.settings.universalSelectionFallback !== false) {
         const extractText = bodyBeforeExtract.slice(span.start, span.end);
@@ -7943,6 +7952,7 @@ export class IrReviewView extends ItemView {
           surface: "review-body",
           slotId: slot.id,
           renderGeneration: this.renderSeq,
+          ...(provenanceSourcePath ? { sourcePath: provenanceSourcePath } : {}),
           selectedText: extractText,
         });
         if (cap.ok) {

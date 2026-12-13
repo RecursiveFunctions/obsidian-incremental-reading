@@ -121,6 +121,15 @@ test("Phase 5.4: Reading-view and Review-view cloze paths wire universal snapsho
     "clozeFromMarkdownView must never flip Reading mode to Edit mode (#153)",
   );
 
+  const previewRootStart = mainSrc.indexOf("private previewRoot(mv: MarkdownView)");
+  const previewRootEnd = mainSrc.indexOf("private previewSelectionRange(", previewRootStart);
+  assert.ok(previewRootStart !== -1 && previewRootEnd > previewRootStart);
+  const previewRootSlice = mainSrc.slice(previewRootStart, previewRootEnd);
+  assert.ok(
+    previewRootSlice.includes(".markdown-reading-view > .markdown-preview-view"),
+    "previewRoot must target .markdown-reading-view > .markdown-preview-view so hidden Live Preview embeds do not hijack Reading-mode selection",
+  );
+
   const clozeRevStart = reviewSrc.indexOf("private async handleClozeNow()");
   const clozeRevEnd = reviewSrc.indexOf("this.contentEl.querySelector(\".ir-review-dock\")", clozeRevStart);
   assert.ok(clozeRevStart !== -1 && clozeRevEnd > clozeRevStart);
@@ -132,6 +141,22 @@ test("Phase 5.4: Reading-view and Review-view cloze paths wire universal snapsho
   assert.ok(
     !clozeRevSlice.includes("switchToEditForExactSelection"),
     "handleClozeNow must never flip Review mode to Edit mode (#153)",
+  );
+
+  // Detached snapshot cards in Review must create detached snapshot children
+  // (preserving provenanceSourcePath) rather than fake host-file anchors.
+  const extFromSelStart = reviewSrc.indexOf("const isDetachedCardBody =");
+  assert.ok(
+    extFromSelStart !== -1,
+    "review-view must guard detached snapshot card bodies from inheriting host-file anchors",
+  );
+  const extSpanStart = reviewSrc.indexOf("private async extractSpanInReview(");
+  const extSpanEnd = reviewSrc.indexOf("private async commitCloze(", extSpanStart);
+  assert.ok(extSpanStart !== -1 && extSpanEnd > extSpanStart);
+  const extSpanSlice = reviewSrc.slice(extSpanStart, extSpanEnd);
+  assert.ok(
+    extSpanSlice.includes('slot.element.anchorState === "detached"'),
+    "extractSpanInReview must route detached snapshot card bodies through SelectionActionService",
   );
 });
 
