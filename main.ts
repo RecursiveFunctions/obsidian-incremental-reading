@@ -414,6 +414,7 @@ import {
 } from "./src/ir/selection-map";
 import {
   captureFromExternalView,
+  captureFromPdf,
   captureFromRenderedDom,
   newOperationId,
 } from "./src/ir/selection-capture";
@@ -673,7 +674,10 @@ export default class IncrementalReadingPlugin extends Plugin {
         getDeviceId: () => ledger.getDeviceId(),
         nextLamport: () => ledger.nextLamport(),
         now: () => Date.now(),
-        appendEvent: (ev) => ledger.appendEvent(ev),
+        appendEvent: (ev) =>
+          ev.kind === "element-created"
+            ? this.appendCreatedWithPlacement(ev)
+            : ledger.appendEvent(ev),
       });
     }
     return this.selectionActionService;
@@ -850,6 +854,43 @@ export default class IncrementalReadingPlugin extends Plugin {
       prefillText: inspected.classification.text,
       sourcePath: inspected.sourcePath,
       clearSelectionDoc: doc,
+    });
+  }
+
+  private async clozeFromPdfSelection(sel: PdfTextSelection): Promise<void> {
+    const svc = this.getSelectionActionService();
+    if (!svc) return;
+    const cap = captureFromPdf({
+      operationId: newOperationId(),
+      action: "cloze",
+      surface: "pdf-text",
+      sourcePath: sel.file.path,
+      selectedText: sel.text,
+      selector: {
+        page: sel.page,
+        selection: sel.selection,
+        ...(sel.segments && sel.segments.length > 1
+          ? { segments: sel.segments }
+          : {}),
+      },
+      pageHint: sel.page,
+    });
+    if (!cap.ok) return;
+    const parentId =
+      (await this.resolveElementIdForFile(sel.file)) ??
+      elementIdForPath(sel.file.path);
+    const priority = this.settings.defaultPriority;
+    const outcome = await svc.execute(cap.capture, {
+      parentId,
+      priority,
+    });
+    await this.finishSnapshotActionOutcome(svc, outcome, {
+      action: "cloze",
+      parentId,
+      priority,
+      prefillText: sel.text,
+      sourcePath: sel.file.path,
+      clearSelectionDoc: document,
     });
   }
 
@@ -1929,6 +1970,11 @@ export default class IncrementalReadingPlugin extends Plugin {
         const rv = this.getFocusedReviewView();
         if (rv) {
           if (!checking) void rv.handleCloze();
+          return true;
+        }
+        const pdfSel = this.activePdfSelection();
+        if (pdfSel && this.settings.universalSelectionFallback !== false) {
+          if (!checking) void this.clozeFromPdfSelection(pdfSel);
           return true;
         }
         const mv = this.app.workspace.getActiveViewOfType(MarkdownView);
@@ -3569,6 +3615,44 @@ export default class IncrementalReadingPlugin extends Plugin {
                 : {}),
             },
           );
+        } else if (
+          this.settings.universalSelectionFallback !== false &&
+          body.trim() &&
+          this.ledger
+        ) {
+          const svc = this.getSelectionActionService();
+          if (svc) {
+            const parentId =
+              (await this.resolveElementIdForFile(file)) ??
+              elementIdForPath(file.path);
+            const priority =
+              opts?.priorityOverride ?? this.settings.defaultPriority;
+            const outcome = await svc.execute(
+              {
+                operationId: newOperationId(),
+                action: "extract",
+                surface: "markdown-reading",
+                capturedText: body,
+                capturedAt: Date.now(),
+                sourcePath: file.path,
+                writableSource: false,
+              },
+              {
+                parentId,
+                priority,
+                resolveOptions: { isLedgerOnlyReview: true },
+              },
+            );
+            ok = outcome.kind === "created";
+            await this.finishSnapshotActionOutcome(svc, outcome, {
+              action: "extract",
+              parentId,
+              priority,
+              promote: opts?.promote,
+              prefillText: body,
+              sourcePath: file.path,
+            });
+          }
         } else {
           new Notice(
             "Incremental Reading: could not anchor the bundle in the source.",
@@ -3646,7 +3730,7 @@ export default class IncrementalReadingPlugin extends Plugin {
 
   private async extractFromMarkdownView(
     mv: MarkdownView,
-    opts?: { promote?: boolean; priorityOverride?: number },
+    opts?: { promote?: boolean; priorityOverride?: number; capturedText?: string },
     capturedRange?: Range | null,
   ): Promise<void> {
     const file = mv.file;
@@ -3666,6 +3750,18 @@ export default class IncrementalReadingPlugin extends Plugin {
     // selection survives; without it we re-read the live DOM as before.
     const range = capturedRange ?? this.previewSelectionRange(mv);
     const root = this.previewRoot(mv);
+    // Capture immutable DOM selection evidence synchronously BEFORE any await.
+    const syncCap =
+      range && root
+        ? captureFromRenderedDom({
+            operationId: newOperationId(),
+            action: "extract",
+            surface: "markdown-reading",
+            sourcePath: file.path,
+            root,
+            range,
+          })
+        : null;
     let live: BodyHeldSelection | null = null;
     if (range && root) {
       const fullRaw =
@@ -3674,23 +3770,27 @@ export default class IncrementalReadingPlugin extends Plugin {
       const body = stripFrontmatter(fullRaw);
       const hostRes = resolveHostRenderedSelection(body, root, range, {
         includeHeadingPrefix: true,
+        rawSelectionText: syncCap?.ok ? syncCap.capture.capturedText : undefined,
       });
       const mapped = hostRes.kind === "mapped" ? hostRes : null;
       if (!mapped && held.length === 0) {
-        const renderedText = range.toString();
+        const renderedText =
+          (syncCap?.ok ? syncCap.capture.capturedText : "") ||
+          range.toString() ||
+          (opts?.capturedText ?? "");
         if (
           renderedText.trim() &&
           this.settings.universalSelectionFallback !== false &&
           this.ledger
         ) {
-          const cap = captureFromRenderedDom({
-            operationId: newOperationId(),
-            action: "extract",
-            surface: "markdown-reading",
-            sourcePath: file.path,
-            root,
-            range,
-          });
+          const cap = syncCap?.ok
+            ? syncCap
+            : captureFromExternalView({
+                operationId: newOperationId(),
+                action: "extract",
+                selectedText: renderedText,
+                sourcePath: file.path,
+              });
           if (cap.ok) {
             const svc = this.getSelectionActionService();
             if (svc) {
@@ -3755,6 +3855,49 @@ export default class IncrementalReadingPlugin extends Plugin {
         };
       }
     } else if (held.length === 0) {
+      if (
+        opts?.capturedText?.trim() &&
+        this.settings.universalSelectionFallback !== false &&
+        this.ledger
+      ) {
+        const svc = this.getSelectionActionService();
+        if (svc) {
+          const parentId =
+            (await this.resolveElementIdForFile(file)) ??
+            elementIdForPath(file.path);
+          const priority =
+            opts?.priorityOverride ?? this.settings.defaultPriority;
+          const outcome = await svc.execute(
+            {
+              operationId: newOperationId(),
+              action: "extract",
+              surface: "markdown-reading",
+              capturedText: opts.capturedText.trim(),
+              capturedAt: Date.now(),
+              sourcePath: file.path,
+              writableSource: false,
+            },
+            {
+              parentId,
+              priority,
+              resolveOptions: { isLedgerOnlyReview: true },
+            },
+          );
+          if (
+            await this.finishSnapshotActionOutcome(svc, outcome, {
+              action: "extract",
+              parentId,
+              priority,
+              promote: opts?.promote,
+              prefillText: opts.capturedText.trim(),
+              sourcePath: file.path,
+              clearSelectionDoc: mv.contentEl.ownerDocument,
+            })
+          ) {
+            return;
+          }
+        }
+      }
       new Notice("Incremental Reading: nothing selected.");
       return;
     }
@@ -3948,11 +4091,20 @@ export default class IncrementalReadingPlugin extends Plugin {
       new Notice("Incremental Reading: nothing selected.");
       return;
     }
+    // Capture immutable DOM selection evidence synchronously BEFORE any await.
+    const syncCap = captureFromRenderedDom({
+      operationId: newOperationId(),
+      action: "cloze",
+      surface: "markdown-reading",
+      sourcePath: file.path,
+      root,
+      range,
+    });
+    const renderedSlice = syncCap.ok ? syncCap.capture.capturedText : range.toString();
     const fullRaw =
       (typeof mv.getViewData === "function" ? mv.getViewData() : "") ||
       (await this.app.vault.cachedRead(file));
     const body = stripFrontmatter(fullRaw);
-    const renderedSlice = range.toString();
     const hostRes = resolveHostRenderedSelection(body, root, range, {
       rawSelectionText: renderedSlice,
     });
@@ -3964,14 +4116,14 @@ export default class IncrementalReadingPlugin extends Plugin {
         this.settings.universalSelectionFallback !== false &&
         this.ledger
       ) {
-        const cap = captureFromRenderedDom({
-          operationId: newOperationId(),
-          action: "cloze",
-          surface: "markdown-reading",
-          sourcePath: file.path,
-          root,
-          range,
-        });
+        const cap = syncCap.ok
+          ? syncCap
+          : captureFromExternalView({
+              operationId: newOperationId(),
+              action: "cloze",
+              selectedText: renderedSlice,
+              sourcePath: file.path,
+            });
         if (cap.ok) {
           const svc = this.getSelectionActionService();
           if (svc) {
@@ -9485,6 +9637,7 @@ export default class IncrementalReadingPlugin extends Plugin {
       view: mv,
       filePath: mv.file.path,
       capturedRange,
+      capturedText: sel,
       hadSelection: true,
       computed,
     };

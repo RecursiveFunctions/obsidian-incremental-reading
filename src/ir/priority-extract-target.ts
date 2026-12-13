@@ -42,6 +42,7 @@ export type StagedPriorityExtractTarget<
       readonly view: TMarkdownView;
       readonly filePath: string;
       readonly capturedRange: TRange | null;
+      readonly capturedText?: string;
       readonly hadSelection: boolean;
       readonly computed: PriorityPreviewSummary;
     };
@@ -75,7 +76,7 @@ export interface PriorityExtractCommitAdapters<
   markdownHasLiveOrHeldSelection: (view: TMarkdownView) => boolean;
   extractMarkdown: (
     view: TMarkdownView,
-    opts: { readonly priorityOverride: number },
+    opts: { readonly priorityOverride: number; readonly capturedText?: string },
     capturedRange: TRange | null,
   ) => Promise<unknown>;
   onStaleTarget: (message: string) => void;
@@ -117,15 +118,24 @@ export async function commitStagedPriorityExtract<
         );
         return false;
       }
+      const hasCapturedText = Boolean(staged.capturedText?.trim());
       if (
         !staged.capturedRange &&
         !staged.hadSelection &&
+        !hasCapturedText &&
         !adapters.markdownHasLiveOrHeldSelection(staged.view)
       ) {
         adapters.onStaleTarget("Incremental Reading: nothing selected.");
         return false;
       }
-      await adapters.extractMarkdown(staged.view, opts, staged.capturedRange);
+      await adapters.extractMarkdown(
+        staged.view,
+        {
+          priorityOverride: priority,
+          ...(hasCapturedText ? { capturedText: staged.capturedText } : {}),
+        },
+        staged.capturedRange,
+      );
       return true;
     }
   }

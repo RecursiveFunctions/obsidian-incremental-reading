@@ -212,3 +212,66 @@ test("Phase 5.7: buildRecoveryDraft maps both capture NoSelectionReason and reco
   });
   assert.match(ocrDraft.explanation, /text layer|PDF/i);
 });
+
+test("Phase 5.8: sibling surfaces wire synchronous pre-await capture, stale bundle downgrade, touch/PDF fallbacks, and styled recovery UX", () => {
+  const mainSrc = readFileSync(join(process.cwd(), "main.ts"), "utf8");
+  const reviewSrc = readFileSync(join(process.cwd(), "src/review-view.ts"), "utf8");
+  const modalSrc = readFileSync(join(process.cwd(), "src/selection-recovery-view.ts"), "utf8");
+  const stylesSrc = readFileSync(join(process.cwd(), "styles.css"), "utf8");
+
+  // 1. Synchronous capture before await cachedRead in extractFromMarkdownView and clozeFromMarkdownView
+  const exStart = mainSrc.indexOf("private async extractFromMarkdownView(");
+  const exEnd = mainSrc.indexOf("private async extractMappedBodyRange(", exStart);
+  const exSlice = mainSrc.slice(exStart, exEnd);
+  assert.ok(
+    exSlice.indexOf("captureFromRenderedDom(") > -1 &&
+      exSlice.indexOf("captureFromRenderedDom(") < exSlice.indexOf("await this.app.vault.cachedRead("),
+    "extractFromMarkdownView must capture rendered DOM synchronously before awaiting cachedRead",
+  );
+
+  const clStart = mainSrc.indexOf("private async clozeFromMarkdownView(");
+  const clEnd = mainSrc.indexOf("private async extractSelection(", clStart);
+  const clSlice = mainSrc.slice(clStart, clEnd);
+  assert.ok(
+    clSlice.indexOf("captureFromRenderedDom(") > -1 &&
+      clSlice.indexOf("captureFromRenderedDom(") < clSlice.indexOf("await this.app.vault.cachedRead("),
+    "clozeFromMarkdownView must capture rendered DOM synchronously before awaiting cachedRead",
+  );
+
+  // 2. main.ts SelectionActionService routes element-created through appendCreatedWithPlacement
+  const svcStart = mainSrc.indexOf("private getSelectionActionService(");
+  const svcEnd = mainSrc.indexOf("private inspectExternalOrUnreadableLeaf(", svcStart);
+  assert.match(mainSrc.slice(svcStart, svcEnd), /appendCreatedWithPlacement/);
+
+  // 3. Stale bundle downgrade in main.ts commitCart and review-view.ts commitBundle
+  const cartStart = mainSrc.indexOf("const anchor = await this.bundleBodyAnchor(file, items);");
+  const cartSlice = mainSrc.slice(cartStart, cartStart + 1800);
+  assert.match(cartSlice, /getSelectionActionService\(/);
+
+  const rvBundleStart = reviewSrc.indexOf("const anchorRes = resolveBundleBodyAnchor(bodyBeforeExtract, cartItems);");
+  const rvBundleSlice = reviewSrc.slice(rvBundleStart, rvBundleStart + 2000);
+  assert.match(rvBundleSlice, /getSelectionActionService\(/);
+
+  // 4. Review touch extract falls back to snapshot instead of terminal dead end
+  const touchExStart = reviewSrc.indexOf("private async handleTouchExtract(");
+  const touchExEnd = reviewSrc.indexOf("private async handleTouchCloze(", touchExStart);
+  const touchExSlice = reviewSrc.slice(touchExStart, touchExEnd);
+  assert.match(touchExSlice, /getSelectionActionService\(/);
+
+  // 5. Review captures bind live renderSeq rather than hardcoded 0
+  assert.doesNotMatch(reviewSrc, /renderGeneration:\s*0\b/);
+  assert.match(reviewSrc, /renderGeneration:\s*this\.renderSeq\b/);
+
+  // 6. PDF cloze command path wired in main.ts
+  const clozeCmdStart = mainSrc.indexOf('id: "cloze-selection"');
+  const clozeCmdEnd = mainSrc.indexOf('id: "ir-actions-hub"', clozeCmdStart);
+  assert.match(mainSrc.slice(clozeCmdStart, clozeCmdEnd), /activePdfSelection\(/);
+
+  // 7. Recovery modal supports keyboard submit, copy without setClipboard, and native CSS styling
+  assert.match(modalSrc, /Ctrl|metaKey|ctrlKey/);
+  assert.match(modalSrc, /navigator\.clipboard/);
+  assert.doesNotMatch(modalSrc, /setClipboard/);
+  assert.match(stylesSrc, /\.ir-selection-recovery-modal\b/);
+  assert.match(stylesSrc, /\.ir-recovery-textarea\b/);
+  assert.match(stylesSrc, /\.ir-recovery-actions\b/);
+});

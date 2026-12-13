@@ -2228,6 +2228,67 @@ export class IrReviewView extends ItemView {
       if (located) spans.push(located);
     }
     if (spans.length === 0 || !sourcePath || !sourceRaw) {
+      if (
+        snap?.text.trim() &&
+        this.settings.universalSelectionFallback !== false
+      ) {
+        const cap = captureFromReview({
+          operationId: newOperationId(),
+          action: "extract",
+          surface: surface === "context" ? "review-source-context" : "review-body",
+          slotId: slot.id,
+          renderGeneration: this.renderSeq,
+          sourcePath: sourcePath ?? undefined,
+          selectedText: snap.text,
+          domClassification: snap.nonHostDom
+            ? {
+                kind: snap.nonHostDom as
+                  | "generated"
+                  | "transclusion"
+                  | "backlinks"
+                  | "math"
+                  | "cross-file"
+                  | "external",
+              }
+            : undefined,
+        });
+        if (cap.ok) {
+          await this.runAction(async () => {
+            const svc = this.getSelectionActionService();
+            let outcome = await svc.execute(cap.capture, {
+              parentId,
+              priority: slot.element.priority,
+              resolveOptions: {
+                currentBody: sourceRaw,
+                isLedgerOnlyReview: !sourcePath,
+              },
+            });
+            if (outcome.kind === "needs-recovery") {
+              outcome = await openSelectionRecoveryModal(this.app, {
+                service: svc,
+                action: "extract",
+                reason: outcome.reason,
+                prefillText: outcome.prefillText ?? snap.text,
+                sourcePath: outcome.sourcePath ?? sourcePath ?? undefined,
+                parentId,
+                priority: slot.element.priority,
+              });
+            }
+            if (outcome.kind === "created") {
+              this.adoptElement(outcome.element);
+              this.touchSelection.clearAll();
+              doc.getSelection()?.removeAllRanges();
+              this.flash(outcome.noticeText);
+              this.onChange?.();
+              return;
+            }
+            if (outcome.kind === "error" || outcome.kind === "duplicate-blocked") {
+              new Notice(outcome.noticeText);
+            }
+          });
+          return;
+        }
+      }
       new Notice("Incremental Reading: could not resolve selection offsets in source text.");
       return;
     }
@@ -6712,6 +6773,48 @@ export class IrReviewView extends ItemView {
           reason: anchorRes.reason,
         }),
       );
+      if (
+        this.settings.universalSelectionFallback !== false &&
+        body.trim()
+      ) {
+        const snapSourcePath =
+          slot.file?.path ?? this.resolveProvenanceSourcePath(slot) ?? undefined;
+        const cap = captureFromReview({
+          operationId: newOperationId(),
+          action: "extract",
+          surface: "review-body",
+          slotId: slot.id,
+          renderGeneration: this.renderSeq,
+          sourcePath: snapSourcePath,
+          selectedText: body,
+        });
+        if (cap.ok) {
+          const svc = this.getSelectionActionService();
+          const textLength = bundleTextLength(cartItems);
+          const { childPriority } = this.prepareExtractScheduleAndPriority(
+            slot,
+            textLength,
+            Date.now(),
+            priorityOverride,
+          );
+          const outcome = await svc.execute(cap.capture, {
+            parentId: slot.id,
+            priority: childPriority,
+            resolveOptions: { isLedgerOnlyReview: true },
+          });
+          if (outcome.kind === "created") {
+            this.adoptElement(outcome.element);
+            this.contentEl.ownerDocument?.getSelection()?.removeAllRanges();
+            this.flash(outcome.noticeText);
+            this.onChange?.();
+            return true;
+          }
+          if (outcome.kind === "error" || outcome.kind === "duplicate-blocked") {
+            new Notice(outcome.noticeText);
+            return false;
+          }
+        }
+      }
       new Notice(
         anchorRes.reason === "missing-image-anchor"
           ? "Incremental Reading: could not find the image this bundle starts with."
@@ -6917,7 +7020,7 @@ export class IrReviewView extends ItemView {
           action: "extract",
           surface: surfaceTag,
           slotId: slot.id,
-          renderGeneration: 0,
+          renderGeneration: this.renderSeq,
           sourcePath: snapSourcePath,
           selectedText: renderedText,
           domClassification: nonHostDom
@@ -7251,7 +7354,7 @@ export class IrReviewView extends ItemView {
           action: "cloze",
           surface: surfaceTag,
           slotId: slot.id,
-          renderGeneration: 0,
+          renderGeneration: this.renderSeq,
           sourcePath: snapSourcePath,
           selectedText: renderedText,
           domClassification: nonHostDom

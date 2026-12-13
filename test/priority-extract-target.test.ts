@@ -232,3 +232,42 @@ test("commitStagedPriorityExtract dispatches staged PDF selection with chosen pr
   assert.equal(committed, true);
   assert.deepEqual(pdfCalls, [{ pdfPath: "papers/a.pdf", priority: 9 }]);
 });
+
+test("commitStagedPriorityExtract preserves immutable capturedText when live selection and Range collapse before commit", async () => {
+  const mv = { filePath: "notes/reading.md" };
+  const staged: StagedPriorityExtractTarget<unknown, unknown, typeof mv, FakeRange> = {
+    kind: "markdown",
+    view: mv,
+    filePath: "notes/reading.md",
+    capturedRange: null,
+    capturedText: "Immutable captured prose that survived virtualization.",
+    hadSelection: false,
+    computed: { priority: 33, label: "Immutable captured prose" },
+  };
+
+  const calls: Array<{ priority: number; capturedText?: string }> = [];
+  const committed = await commitStagedPriorityExtract(33, staged, {
+    extractPdf: async () => {},
+    currentReviewElementId: () => null,
+    extractReview: async () => {},
+    markdownCurrentFilePath: (v) => v.filePath,
+    markdownHasLiveOrHeldSelection: () => false,
+    extractMarkdown: async (_v, opts) => {
+      calls.push({
+        priority: opts.priorityOverride,
+        capturedText: opts.capturedText,
+      });
+    },
+    onStaleTarget: () => {
+      throw new Error("should not report stale target when capturedText is staged");
+    },
+  });
+
+  assert.equal(committed, true);
+  assert.deepEqual(calls, [
+    {
+      priority: 33,
+      capturedText: "Immutable captured prose that survived virtualization.",
+    },
+  ]);
+});
