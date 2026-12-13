@@ -413,10 +413,19 @@ import {
   SWITCH_TO_EDIT_COPY,
 } from "./src/ir/selection-map";
 import {
+  captureFromExternalView,
   captureFromRenderedDom,
   newOperationId,
 } from "./src/ir/selection-capture";
-import { SelectionActionService } from "./src/ir/selection-action";
+import {
+  SelectionActionService,
+  type SelectionActionOutcome,
+} from "./src/ir/selection-action";
+import {
+  classifyUnreadableLeaf,
+  type UnreadableLeafClassification,
+} from "./src/ir/selection-recovery";
+import { openSelectionRecoveryModal } from "./src/selection-recovery-view";
 import {
   captureEditorSelection,
   restoreEditorSelection,
@@ -649,6 +658,200 @@ export default class IncrementalReadingPlugin extends Plugin {
    */
   private hubSelectionSnapshot: EditorSelectionSnapshot | null = null;
   private hubReadingRangeSnapshot: { path: string; range: Range } | null = null;
+  private selectionActionService: SelectionActionService | null = null;
+  private selectionActionLedger: IrLedger | null = null;
+
+  private getSelectionActionService(): SelectionActionService | null {
+    if (!this.ledger) return null;
+    if (
+      !this.selectionActionService ||
+      this.selectionActionLedger !== this.ledger
+    ) {
+      const ledger = this.ledger;
+      this.selectionActionLedger = ledger;
+      this.selectionActionService = new SelectionActionService({
+        getDeviceId: () => ledger.getDeviceId(),
+        nextLamport: () => ledger.nextLamport(),
+        now: () => Date.now(),
+        appendEvent: (ev) => ledger.appendEvent(ev),
+      });
+    }
+    return this.selectionActionService;
+  }
+
+  private inspectExternalOrUnreadableLeaf(): {
+    classification: UnreadableLeafClassification;
+    sourcePath?: string;
+  } | null {
+    if (this.settings.universalSelectionFallback === false || !this.ledger) {
+      return null;
+    }
+    const leaf = this.app.workspace.activeLeaf;
+    if (!leaf) return null;
+    const view = leaf.view;
+    const containerEl = (view as { containerEl?: HTMLElement }).containerEl;
+    const doc = containerEl?.ownerDocument ?? document;
+    const sel = doc.getSelection();
+    let selectedText = "";
+    if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
+      const text = sel.toString();
+      if (
+        text.trim() &&
+        (!containerEl ||
+          containerEl.contains(sel.anchorNode) ||
+          containerEl.contains(sel.focusNode))
+      ) {
+        selectedText = text;
+      }
+    }
+    const viewType =
+      typeof view.getViewType === "function" ? view.getViewType() : "";
+    const hasIframe = Boolean(containerEl?.querySelector("iframe, webview"));
+    const hasCanvas = Boolean(containerEl?.querySelector("canvas"));
+    const hasSelectablePdfText =
+      viewType === "pdf"
+        ? Boolean(containerEl?.querySelector(".textLayer span"))
+        : undefined;
+    const classification = classifyUnreadableLeaf({
+      viewType,
+      hasIframe,
+      hasCanvas,
+      hasSelectablePdfText,
+      selectedText,
+    });
+    if (classification.kind === "none") return null;
+    const file = (view as { file?: TFile | null }).file ?? null;
+    return {
+      classification,
+      ...(file?.path ? { sourcePath: file.path } : {}),
+    };
+  }
+
+  private async finishSnapshotActionOutcome(
+    svc: SelectionActionService,
+    initialOutcome: SelectionActionOutcome,
+    opts: {
+      action: "extract" | "cloze";
+      parentId: ElementId | null;
+      priority: number;
+      promote?: boolean;
+      prefillText?: string;
+      hint?: string;
+      sourcePath?: string;
+      clearSelectionDoc?: Document | null;
+    },
+  ): Promise<boolean> {
+    let outcome = initialOutcome;
+    if (outcome.kind === "needs-recovery") {
+      outcome = await openSelectionRecoveryModal(this.app, {
+        service: svc,
+        action: opts.action,
+        reason: outcome.reason,
+        prefillText: outcome.prefillText ?? opts.prefillText,
+        contextText: outcome.contextText,
+        hint: opts.hint,
+        sourcePath: outcome.sourcePath ?? opts.sourcePath,
+        parentId: opts.parentId,
+        priority: opts.priority,
+      });
+    }
+    if (outcome.kind === "created") {
+      opts.clearSelectionDoc?.getSelection()?.removeAllRanges();
+      await this.ledger?.reconcile();
+      void this.refreshStatusBar();
+      const promote =
+        opts.action === "extract" &&
+        (opts.promote ?? this.settings.extractCreatesStandaloneNote);
+      if (promote) {
+        try {
+          await this.applyIrPromote(outcome.element.id, outcome.element);
+        } catch (pe) {
+          console.error(
+            "Incremental Reading: promote after snapshot extract failed",
+            pe,
+          );
+        }
+      } else {
+        new Notice(outcome.noticeText);
+      }
+      return true;
+    }
+    if (outcome.kind === "cancelled") {
+      return true;
+    }
+    if (outcome.kind === "error" || outcome.kind === "duplicate-blocked") {
+      new Notice(outcome.noticeText);
+      return true;
+    }
+    return false;
+  }
+
+  private async handleExternalOrUnreadableSelection(
+    action: "extract" | "cloze",
+    inspected: {
+      classification: UnreadableLeafClassification;
+      sourcePath?: string;
+    },
+    opts?: { promote?: boolean },
+  ): Promise<void> {
+    const svc = this.getSelectionActionService();
+    if (!svc) return;
+    const parentFile = inspected.sourcePath
+      ? this.app.vault.getAbstractFileByPath(inspected.sourcePath)
+      : null;
+    const parentId =
+      parentFile instanceof TFile
+        ? ((await this.resolveElementIdForFile(parentFile)) ??
+            elementIdForPath(parentFile.path))
+        : null;
+    const priority = this.settings.defaultPriority;
+    const leaf = this.app.workspace.activeLeaf;
+    const containerEl = (leaf?.view as { containerEl?: HTMLElement } | undefined)
+      ?.containerEl;
+    const doc = containerEl?.ownerDocument ?? document;
+
+    if (inspected.classification.kind === "unreadable") {
+      const outcome = await openSelectionRecoveryModal(this.app, {
+        service: svc,
+        action,
+        reason: inspected.classification.reason,
+        sourcePath: inspected.sourcePath,
+        parentId,
+        priority,
+      });
+      await this.finishSnapshotActionOutcome(svc, outcome, {
+        action,
+        parentId,
+        priority,
+        promote: opts?.promote,
+        sourcePath: inspected.sourcePath,
+        clearSelectionDoc: doc,
+      });
+      return;
+    }
+
+    if (inspected.classification.kind !== "readable-external") return;
+    const cap = captureFromExternalView({
+      operationId: newOperationId(),
+      action,
+      selectedText: inspected.classification.text,
+      sourcePath: inspected.sourcePath,
+    });
+    if (!cap.ok) return;
+    const outcome = await svc.execute(cap.capture, {
+      parentId,
+      priority,
+    });
+    await this.finishSnapshotActionOutcome(svc, outcome, {
+      action,
+      parentId,
+      priority,
+      promote: opts?.promote,
+      prefillText: inspected.classification.text,
+      sourcePath: inspected.sourcePath,
+      clearSelectionDoc: doc,
+    });
+  }
 
   /**
    * Wall-clock when the current review pass started (Alt+R / Alt+N). The
@@ -1546,6 +1749,13 @@ export default class IncrementalReadingPlugin extends Plugin {
           if (!checking) void this.extractFromMarkdownView(mv);
           return true;
         }
+        const ext = this.inspectExternalOrUnreadableLeaf();
+        if (ext) {
+          if (!checking) {
+            void this.handleExternalOrUnreadableSelection("extract", ext);
+          }
+          return true;
+        }
         return false;
       },
     });
@@ -1592,6 +1802,15 @@ export default class IncrementalReadingPlugin extends Plugin {
         if (mv?.file && this.markdownViewHasSelection(mv)) {
           if (!checking) {
             void this.extractFromMarkdownView(mv, { promote: true });
+          }
+          return true;
+        }
+        const ext = this.inspectExternalOrUnreadableLeaf();
+        if (ext) {
+          if (!checking) {
+            void this.handleExternalOrUnreadableSelection("extract", ext, {
+              promote: true,
+            });
           }
           return true;
         }
@@ -1715,6 +1934,13 @@ export default class IncrementalReadingPlugin extends Plugin {
         const mv = this.app.workspace.getActiveViewOfType(MarkdownView);
         if (mv?.file && this.markdownViewHasSelection(mv)) {
           if (!checking) void this.clozeFromMarkdownView(mv);
+          return true;
+        }
+        const ext = this.inspectExternalOrUnreadableLeaf();
+        if (ext) {
+          if (!checking) {
+            void this.handleExternalOrUnreadableSelection("cloze", ext);
+          }
           return true;
         }
         return false;
@@ -3466,40 +3692,34 @@ export default class IncrementalReadingPlugin extends Plugin {
             range,
           });
           if (cap.ok) {
-            const parentId =
-              (await this.resolveElementIdForFile(file)) ??
-              elementIdForPath(file.path);
-            const svc = new SelectionActionService({
-              getDeviceId: () => this.ledger!.getDeviceId(),
-              nextLamport: () => this.ledger!.nextLamport(),
-              now: () => Date.now(),
-              appendEvent: (ev) => this.ledger!.appendEvent(ev),
-            });
-            const outcome = await svc.execute(cap.capture, {
-              parentId,
-              priority: opts?.priorityOverride ?? this.settings.defaultPriority,
-              resolveOptions: {
-                currentBody: body,
-                includeHeadingPrefix: true,
-              },
-            });
-            if (outcome.kind === "created") {
-              mv.contentEl.ownerDocument?.getSelection()?.removeAllRanges();
-              const promote =
-                opts?.promote ?? this.settings.extractCreatesStandaloneNote;
-              if (promote) {
-                try {
-                  await this.applyIrPromote(outcome.element.id, outcome.element);
-                } catch (pe) {
-                  console.error(
-                    "Incremental Reading: promote after snapshot extract failed",
-                    pe,
-                  );
-                }
-              } else {
-                new Notice(outcome.noticeText);
+            const svc = this.getSelectionActionService();
+            if (svc) {
+              const parentId =
+                (await this.resolveElementIdForFile(file)) ??
+                elementIdForPath(file.path);
+              const priority =
+                opts?.priorityOverride ?? this.settings.defaultPriority;
+              const outcome = await svc.execute(cap.capture, {
+                parentId,
+                priority,
+                resolveOptions: {
+                  currentBody: body,
+                  includeHeadingPrefix: true,
+                },
+              });
+              if (
+                await this.finishSnapshotActionOutcome(svc, outcome, {
+                  action: "extract",
+                  parentId,
+                  priority,
+                  promote: opts?.promote,
+                  prefillText: renderedText,
+                  sourcePath: file.path,
+                  clearSelectionDoc: mv.contentEl.ownerDocument,
+                })
+              ) {
+                return;
               }
-              return;
             }
           }
         }
@@ -3753,29 +3973,35 @@ export default class IncrementalReadingPlugin extends Plugin {
           range,
         });
         if (cap.ok) {
-          const hintR = await promptClozeHintInline(mv.contentEl);
-          if (!hintR.ok) return;
-          const parentId =
-            (await this.resolveElementIdForFile(file)) ??
-            elementIdForPath(file.path);
-          const svc = new SelectionActionService({
-            getDeviceId: () => this.ledger!.getDeviceId(),
-            nextLamport: () => this.ledger!.nextLamport(),
-            now: () => Date.now(),
-            appendEvent: (ev) => this.ledger!.appendEvent(ev),
-          });
-          const outcome = await svc.execute(cap.capture, {
-            parentId,
-            priority: this.settings.defaultPriority,
-            clozeHint: hintR.hint,
-            resolveOptions: {
-              currentBody: body,
-            },
-          });
-          if (outcome.kind === "created") {
-            mv.contentEl.ownerDocument?.getSelection()?.removeAllRanges();
-            new Notice(outcome.noticeText);
-            return;
+          const svc = this.getSelectionActionService();
+          if (svc) {
+            const hintR = await promptClozeHintInline(mv.contentEl);
+            if (!hintR.ok) return;
+            const parentId =
+              (await this.resolveElementIdForFile(file)) ??
+              elementIdForPath(file.path);
+            const priority = this.settings.defaultPriority;
+            const outcome = await svc.execute(cap.capture, {
+              parentId,
+              priority,
+              clozeHint: hintR.hint,
+              resolveOptions: {
+                currentBody: body,
+              },
+            });
+            if (
+              await this.finishSnapshotActionOutcome(svc, outcome, {
+                action: "cloze",
+                parentId,
+                priority,
+                prefillText: renderedSlice,
+                hint: hintR.hint,
+                sourcePath: file.path,
+                clearSelectionDoc: mv.contentEl.ownerDocument,
+              })
+            ) {
+              return;
+            }
           }
         }
       }
@@ -9754,8 +9980,17 @@ export default class IncrementalReadingPlugin extends Plugin {
           });
           const mapped = hostRes.kind === "mapped" ? hostRes : null;
           if (!mapped) {
+            const reason =
+              hostRes.kind === "blocked-non-host"
+                ? hostRes.domClassification.kind
+                : "unmapped-selection";
+            diagnostics.recordSelection({
+              surface: "markdown-reading",
+              stage: "host-dom-gate",
+              fallback: reason,
+            });
             new Notice(
-              "Incremental Reading: could not map that selection to the note body.",
+              "Incremental Reading: this selection cannot join an anchored bundle — press Alt+X to save it as a snapshot extract.",
             );
             return;
           }

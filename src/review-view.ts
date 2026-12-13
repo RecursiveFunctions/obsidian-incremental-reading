@@ -212,6 +212,7 @@ import {
 import { mapRenderedSelectionToRaw, resolveHostRenderedSelection, locateTextInBody, SWITCH_TO_EDIT_COPY, mapRenderedCaretToRaw, caretOffsetInRendered, renderedPlainText, previewScrollNeedle, uniqueIndex, alignRawOffsetToRendered, textPointAtTextOffset, expandSelectionAroundLinks, expandSelectionAroundHeadingPrefix } from "./ir/selection-map";
 import { captureFromReview, newOperationId } from "./ir/selection-capture";
 import { SelectionActionService } from "./ir/selection-action";
+import { openSelectionRecoveryModal } from "./selection-recovery-view";
 import {
   canUseReviewLivePreview,
   type ReviewEditorKind,
@@ -451,6 +452,19 @@ export class IrReviewView extends ItemView {
   private mobileLayoutCleanup?: () => void;
   /** Re-measures edit pane when the viewport or leaf size changes. */
   private mobileEditResizeObserver?: ResizeObserver;
+  private selectionActionService: SelectionActionService | null = null;
+
+  private getSelectionActionService(): SelectionActionService {
+    if (!this.selectionActionService) {
+      this.selectionActionService = new SelectionActionService({
+        getDeviceId: () => this.ledger.getDeviceId(),
+        nextLamport: () => this.ledger.nextLamport(),
+        now: () => Date.now(),
+        appendEvent: (ev) => this.ledger.appendEvent(ev),
+      });
+    }
+    return this.selectionActionService;
+  }
   /** Working text for the current slot; updated live by the textarea. */
   private currentRaw = "";
   /** Last known on-disk body for the current slot (for dirty-check). */
@@ -6914,13 +6928,8 @@ export class IrReviewView extends ItemView {
           const parentId = isContextSurface
             ? (this.currentSourceMeta?.parentId ?? slot.id)
             : slot.id;
-          const svc = new SelectionActionService({
-            getDeviceId: () => this.ledger.getDeviceId(),
-            nextLamport: () => this.ledger.nextLamport(),
-            now: () => Date.now(),
-            appendEvent: (ev) => this.ledger.appendEvent(ev),
-          });
-          const outcome = await svc.execute(cap.capture, {
+          const svc = this.getSelectionActionService();
+          let outcome = await svc.execute(cap.capture, {
             parentId,
             priority: opts?.priorityOverride ?? slot.element.priority,
             resolveOptions: {
@@ -6928,6 +6937,17 @@ export class IrReviewView extends ItemView {
               isLedgerOnlyReview: !snapSourcePath,
             },
           });
+          if (outcome.kind === "needs-recovery") {
+            outcome = await openSelectionRecoveryModal(this.app, {
+              service: svc,
+              action: "extract",
+              reason: outcome.reason,
+              prefillText: outcome.prefillText ?? renderedText,
+              sourcePath: outcome.sourcePath ?? snapSourcePath,
+              parentId,
+              priority: opts?.priorityOverride ?? slot.element.priority,
+            });
+          }
           if (outcome.kind === "created") {
             this.adoptElement(outcome.element);
             this.contentEl.ownerDocument?.getSelection()?.removeAllRanges();
@@ -6936,6 +6956,13 @@ export class IrReviewView extends ItemView {
             }
             this.onChange?.();
             return outcome.element;
+          }
+          if (outcome.kind === "cancelled") {
+            return;
+          }
+          if (outcome.kind === "error" || outcome.kind === "duplicate-blocked") {
+            new Notice(outcome.noticeText);
+            return;
           }
         }
       }
@@ -7237,13 +7264,8 @@ export class IrReviewView extends ItemView {
           const parentId = isContextSurface
             ? (this.currentSourceMeta?.parentId ?? slot.id)
             : slot.id;
-          const svc = new SelectionActionService({
-            getDeviceId: () => this.ledger.getDeviceId(),
-            nextLamport: () => this.ledger.nextLamport(),
-            now: () => Date.now(),
-            appendEvent: (ev) => this.ledger.appendEvent(ev),
-          });
-          const outcome = await svc.execute(cap.capture, {
+          const svc = this.getSelectionActionService();
+          let outcome = await svc.execute(cap.capture, {
             parentId,
             priority: slot.element.priority,
             clozeHint: hintR.hint,
@@ -7252,11 +7274,31 @@ export class IrReviewView extends ItemView {
               isLedgerOnlyReview: !snapSourcePath,
             },
           });
+          if (outcome.kind === "needs-recovery") {
+            outcome = await openSelectionRecoveryModal(this.app, {
+              service: svc,
+              action: "cloze",
+              reason: outcome.reason,
+              prefillText: outcome.prefillText ?? renderedText,
+              contextText: outcome.contextText,
+              hint: hintR.hint,
+              sourcePath: outcome.sourcePath ?? snapSourcePath,
+              parentId,
+              priority: slot.element.priority,
+            });
+          }
           if (outcome.kind === "created") {
             this.adoptElement(outcome.element);
             this.contentEl.ownerDocument?.getSelection()?.removeAllRanges();
             this.flash(outcome.noticeText);
             this.onChange?.();
+            return;
+          }
+          if (outcome.kind === "cancelled") {
+            return;
+          }
+          if (outcome.kind === "error" || outcome.kind === "duplicate-blocked") {
+            new Notice(outcome.noticeText);
             return;
           }
         }

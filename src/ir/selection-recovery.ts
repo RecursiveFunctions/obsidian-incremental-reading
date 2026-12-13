@@ -123,3 +123,44 @@ export async function submitRecoveryDraft(
     },
   });
 }
+
+export interface UnreadableLeafInput {
+  readonly viewType?: string;
+  readonly hasIframe?: boolean;
+  readonly hasCanvas?: boolean;
+  readonly hasSelectablePdfText?: boolean;
+  readonly selectedText?: string;
+}
+
+export type UnreadableLeafClassification =
+  | { readonly kind: "readable-external"; readonly text: string }
+  | {
+      readonly kind: "unreadable";
+      readonly reason: "cross-origin-iframe" | "canvas-unreadable" | "pdf-no-ocr";
+    }
+  | { readonly kind: "none" };
+
+/**
+ * Classify a non-Markdown / non-Review active leaf when the user triggers
+ * Extract or Cloze. Readable text becomes an external snapshot capture;
+ * unreadable iframe, canvas, or image-only PDF surfaces open one-step recovery.
+ */
+export function classifyUnreadableLeaf(
+  input: UnreadableLeafInput,
+): UnreadableLeafClassification {
+  const trimmed = sanitizeSnapshotText(input.selectedText ?? "").trim();
+  if (trimmed.length > 0) {
+    return { kind: "readable-external", text: trimmed };
+  }
+  const vt = (input.viewType ?? "").toLowerCase();
+  if (vt === "pdf" && input.hasSelectablePdfText === false) {
+    return { kind: "unreadable", reason: "pdf-no-ocr" };
+  }
+  if (input.hasIframe || vt.includes("webview") || vt.includes("iframe")) {
+    return { kind: "unreadable", reason: "cross-origin-iframe" };
+  }
+  if (input.hasCanvas || vt === "canvas") {
+    return { kind: "unreadable", reason: "canvas-unreadable" };
+  }
+  return { kind: "none" };
+}

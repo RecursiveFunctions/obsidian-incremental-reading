@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   buildRecoveryDraft,
   cancelRecoveryDraft,
+  classifyUnreadableLeaf,
   submitRecoveryDraft,
 } from "../src/ir/selection-recovery";
 import { SelectionActionService } from "../src/ir/selection-action";
@@ -132,4 +133,68 @@ test("Phase 5.4: Reading-view and Review-view cloze paths wire universal snapsho
     !clozeRevSlice.includes("switchToEditForExactSelection"),
     "handleClozeNow must never flip Review mode to Edit mode (#153)",
   );
+});
+
+test("Phase 5.5: classifyUnreadableLeaf distinguishes readable external selection from cross-origin iframe, canvas, and image-only PDF", () => {
+  assert.deepEqual(
+    classifyUnreadableLeaf({
+      viewType: "canvas",
+      hasCanvas: true,
+      selectedText: "  Card text on canvas  ",
+    }),
+    { kind: "readable-external", text: "Card text on canvas" },
+  );
+
+  assert.deepEqual(
+    classifyUnreadableLeaf({
+      viewType: "pdf",
+      hasCanvas: true,
+      hasSelectablePdfText: false,
+      selectedText: "",
+    }),
+    { kind: "unreadable", reason: "pdf-no-ocr" },
+  );
+
+  assert.deepEqual(
+    classifyUnreadableLeaf({
+      viewType: "webview",
+      hasIframe: true,
+      selectedText: "   ",
+    }),
+    { kind: "unreadable", reason: "cross-origin-iframe" },
+  );
+
+  assert.deepEqual(
+    classifyUnreadableLeaf({
+      viewType: "canvas",
+      hasCanvas: true,
+      selectedText: "",
+    }),
+    { kind: "unreadable", reason: "canvas-unreadable" },
+  );
+
+  assert.deepEqual(
+    classifyUnreadableLeaf({
+      viewType: "empty",
+      selectedText: "",
+    }),
+    { kind: "none" },
+  );
+});
+
+test("Phase 5.6: main.ts and review-view.ts share SelectionActionService, wire openSelectionRecoveryModal, reconcile after snapshot creation, and remove terminal cart dead-end", () => {
+  const mainSrc = readFileSync(join(process.cwd(), "main.ts"), "utf8");
+  const reviewSrc = readFileSync(join(process.cwd(), "src/review-view.ts"), "utf8");
+
+  assert.match(mainSrc, /openSelectionRecoveryModal/);
+  assert.match(mainSrc, /getSelectionActionService\(/);
+  assert.match(mainSrc, /captureFromExternalView\(/);
+  assert.match(mainSrc, /classifyUnreadableLeaf\(/);
+  assert.doesNotMatch(
+    mainSrc,
+    /Incremental Reading: could not map that selection to the note body\./,
+  );
+
+  assert.match(reviewSrc, /openSelectionRecoveryModal/);
+  assert.match(reviewSrc, /getSelectionActionService\(/);
 });
