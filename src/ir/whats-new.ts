@@ -18,6 +18,11 @@ export interface WhatsNewEntry {
 /** Newest first. Add an entry when cutting a version with user-visible changes. */
 export const WHATS_NEW: ReadonlyArray<WhatsNewEntry> = [
   {
+    version: "0.19.0",
+    headline:
+      "YouTube video topics, PDF region highlights, universal selection snapshot fallback with one-step recovery, and privacy-safe bug report trails.",
+  },
+  {
     version: "0.18.3",
     headline:
       "Fixed Alt+Z cloze and Alt+X extraction in Reading mode and Review, plus PDF rename highlight sync and promoted-note undo preservation.",
