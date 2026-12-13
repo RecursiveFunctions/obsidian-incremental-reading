@@ -184,6 +184,46 @@ export interface ReferenceMetadata {
   comment?: string;
 }
 
+export type CaptureProvenanceSurface =
+  | "markdown-source"
+  | "markdown-live-preview"
+  | "markdown-reading"
+  | "review-body"
+  | "review-source-context"
+  | "pdf-text"
+  | "pdf-region"
+  | "rendered-external"
+  | "mobile-touch"
+  | "manual-recovery";
+
+export type CaptureProvenanceStrength =
+  | "exact"
+  | "contextual"
+  | "source-identified"
+  | "snapshot-only";
+
+export type CaptureProvenanceReason =
+  | "ambiguous-source"
+  | "generated-content"
+  | "transclusion-unresolved"
+  | "selection-collapsed"
+  | "pdf-ocr"
+  | "external-view"
+  | "mapping-exhausted";
+
+/**
+ * Optional additive provenance metadata stored on elements captured via the
+ * universal selection pipeline. Older plugin versions ignore this field and
+ * continue reading `anchorState` ("ok" | "needs-reanchor" | "detached").
+ */
+export interface CaptureProvenance {
+  surface: CaptureProvenanceSurface;
+  strength: CaptureProvenanceStrength;
+  reason?: CaptureProvenanceReason;
+  sourcePath?: string;
+  pdfPageHint?: number;
+}
+
 export interface IrElement {
   id: ElementId;
   type: IrType;
@@ -202,6 +242,8 @@ export interface IrElement {
   /** Where the text came from. Absent for a root topic (the note is itself). */
   anchor?: Anchor;
   anchorState: AnchorState;
+  /** Optional additive capture provenance for snapshot/universal selections. */
+  captureProvenance?: CaptureProvenance;
   /** For a topic or promoted concept: the vault note path it represents. */
   notePath?: string;
   /** Read elements use this. */
@@ -449,6 +491,70 @@ function validReference(value: unknown): value is ReferenceMetadata {
   );
 }
 
+const CAPTURE_PROVENANCE_SURFACES = new Set<CaptureProvenanceSurface>([
+  "markdown-source",
+  "markdown-live-preview",
+  "markdown-reading",
+  "review-body",
+  "review-source-context",
+  "pdf-text",
+  "pdf-region",
+  "rendered-external",
+  "mobile-touch",
+  "manual-recovery",
+]);
+
+const CAPTURE_PROVENANCE_STRENGTHS = new Set<CaptureProvenanceStrength>([
+  "exact",
+  "contextual",
+  "source-identified",
+  "snapshot-only",
+]);
+
+const CAPTURE_PROVENANCE_REASONS = new Set<CaptureProvenanceReason>([
+  "ambiguous-source",
+  "generated-content",
+  "transclusion-unresolved",
+  "selection-collapsed",
+  "pdf-ocr",
+  "external-view",
+  "mapping-exhausted",
+]);
+
+function validCaptureProvenance(value: unknown): value is CaptureProvenance {
+  const cp = record(value);
+  if (!cp) return false;
+  if (
+    typeof cp.surface !== "string" ||
+    !CAPTURE_PROVENANCE_SURFACES.has(cp.surface as CaptureProvenanceSurface)
+  ) {
+    return false;
+  }
+  if (
+    typeof cp.strength !== "string" ||
+    !CAPTURE_PROVENANCE_STRENGTHS.has(cp.strength as CaptureProvenanceStrength)
+  ) {
+    return false;
+  }
+  if (
+    cp.reason !== undefined &&
+    (typeof cp.reason !== "string" ||
+      !CAPTURE_PROVENANCE_REASONS.has(cp.reason as CaptureProvenanceReason))
+  ) {
+    return false;
+  }
+  if (cp.sourcePath !== undefined && !safeVaultPath(cp.sourcePath)) {
+    return false;
+  }
+  if (
+    cp.pdfPageHint !== undefined &&
+    (!Number.isInteger(cp.pdfPageHint) || (cp.pdfPageHint as number) < 1)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function validElement(value: unknown): value is IrElement {
   const element = record(value);
   return !!element && isSafeElementId(element.id) &&
@@ -460,6 +566,7 @@ export function validElement(value: unknown): value is IrElement {
     typeof element.text === "string" &&
     (element.anchorState === "ok" || element.anchorState === "needs-reanchor" || element.anchorState === "detached") &&
     (element.anchor === undefined || validAnchor(element.anchor)) &&
+    (element.captureProvenance === undefined || validCaptureProvenance(element.captureProvenance)) &&
     (element.notePath === undefined || safeVaultPath(element.notePath)) &&
     (element.card === undefined || validCard(element.card)) &&
     (element.schedule === undefined || validSchedule(element.schedule)) &&
