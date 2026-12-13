@@ -36,7 +36,7 @@ flowchart LR
 > 3. Highlight an interesting paragraph and press `Alt+X` to extract it, or `Alt+Z` to turn a phrase into a fill-in-the-blank card.
 > 4. Press `Space` whenever you want to move on. Your scroll spot is saved automatically for next time.
 
-Your notes stay where they already live in your vault. Highlights paint directly over your notes and PDFs without rewriting the source files, and every extract or flashcard remembers which source it came from.
+Your notes stay where they already live in your vault. Highlights paint directly over your notes and PDFs without rewriting the source files, and every extract or flashcard remembers which source it came from. When a selection comes from a generated block (Dataview, math, embeds, or transclusions) or an unreadable surface (canvas, cross-origin iframe, or scanned PDF), the plugin saves a reviewable snapshot or opens a one-step recovery form instead of failing.
 
 ---
 
@@ -44,14 +44,14 @@ Your notes stay where they already live in your vault. Highlights paint directly
 
 | Material | Formats | How you use it |
 | :--- | :--- | :--- |
-| **Notes & web clips** | Markdown notes, pasted text, companion **IR Capture** browser clips | Read in place, pick up at your last scroll spot, highlight passages to extract, and trim finished sections. |
-| **Books & papers** | Text-layer PDFs, EPUBs, HTML files, SuperMemo imports (`.xml`, `.txt`, SM18/SM20) | Select text directly on PDF pages to extract, or import books split cleanly into chapters. |
-| **Video & audio** | `mp4`, `webm`, `mp3`, `m4a`, `ogg`, `wav`, approved stream notes, or youtube links (note `ir-media:` frontmatter, or the **Import YouTube topic from clipboard** command) | Resume playback where you stopped, mark start and end points on the timeline, and save timestamped clips. |
+| **Notes & web clips** | Markdown notes, generated blocks (Dataview, math, embeds), pasted text, companion **IR Capture** browser clips | Read in place, pick up at your last scroll spot, highlight passages to extract or cloze (with automatic snapshot fallback when a block has no direct source span), and trim finished sections. |
+| **Books & papers** | Text-layer PDFs, EPUBs, HTML files, SuperMemo imports (`.xml`, `.txt`, SM18/SM20) | Select text or drag region crops directly on PDF pages (both paint highlights in the source PDF), or import books split cleanly into chapters. |
+| **Video & audio** | `mp4`, `webm`, `mp3`, `m4a`, `ogg`, `wav`, approved stream notes, or YouTube links (note `ir-media:` frontmatter, or the **Import YouTube topic from clipboard** command) | Resume playback where you stopped, mark start and end points on the timeline, and save timestamped clips. |
 | **Cloze & spelling cards** | `{{c1::answer::hint}}` and `{{c1:=typed answer}}` | Standard fill-in-the-blank recall with optional hints, or typed answers that highlight missed letters. |
 | **Quizzes & image masks** | Multiple choice, step ordering, rectangle & polygon image masks (`Alt+O`) | Test procedures and diagrams in hide-all, hide-one, or single-card click-to-reveal mode. |
 
 > [!NOTE]
-> Text extracts from PDFs require selectable text in the PDF. Scanned image-only PDFs need OCR first, though you can still drag image crops from any PDF page with `Alt+Shift+I` (or turn a crop straight into an image mask card with `Alt+Shift+O`).
+> Text extracts from PDFs require selectable text in the PDF, and PDF region crops paint highlights directly in the source PDF. For scanned image-only PDFs, you can drag image crops with `Alt+Shift+I` (or turn a crop straight into an image mask card with `Alt+Shift+O`), or paste text into the one-step snapshot recovery form.
 
 ---
 
@@ -125,7 +125,7 @@ The mobile layout is built around one-handed thumb use rather than shrunk deskto
 | :--- | :--- | :--- |
 | **Notes, schedules & review log** | Stored in your vault (notes + `.ir/` folder). Syncs only through whatever vault sync you use. | Nothing. |
 | **Error ring & opt-in Debug logging** | Session errors (and extra activity only when you turn on **Debug logging** in Settings, off by default) stay in temporary memory and clear when Obsidian closes. Never written to disk. | Nothing. |
-| **Report a bug button** | Opens this repo's GitHub bug report form in your browser with plugin and Obsidian versions, platform, sanitized console/activity logs (IDs and file paths only, never note text, with token patterns scrubbed), and non-default settings already filled into each box, plus a full backup copy on your clipboard. | Nothing is submitted automatically. You can review, edit, or expand every box before clicking Create on GitHub. |
+| **Report a bug button** | Opens this repo's GitHub bug report form in your browser with plugin and Obsidian versions, platform, a privacy-safe trail of recent IR actions and errors (even with Debug logging off, with third-party console errors separated and filenames, vault paths, vault names, URLs, and note text stripped), and non-default settings pre-filled, plus a full backup copy on your clipboard. | Nothing is submitted automatically. You can review, edit, or expand every box before clicking Create on GitHub. |
 | **Browser clips & book imports** | Clips from the companion **IR Capture** extension and EPUB, HTML, or SuperMemo imports strip scripts and remote tracking images locally before touching your vault. | Nothing. |
 | **External video/audio streams & youtube embeds** | Nothing loads until you click to load the stream on that card; playback happens in the browser player. | The browser contacts the stream/youtube host after your approval. The plugin itself sends nothing. |
 
