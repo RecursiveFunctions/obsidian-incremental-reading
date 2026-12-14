@@ -1486,6 +1486,7 @@ export class IrStatsView extends ItemView {
     const opts = {
       matrix: this.host.getSm20Matrix?.(),
       arenaWeights: this.host.settings.sm20ArenaWeights,
+      autoAdaptArena: this.host.settings.sm20AutoAdaptArena,
       desiredRetention: this.host.settings.desiredRetention,
       priorityByElement: new Map(
         Array.from(state.elements.values()).map((el) => [el.id, el.priority] as const),
