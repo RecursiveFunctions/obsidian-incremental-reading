@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Stats (Models tab) now shows an Algorithm Arena R-dev calibration grid: observed Good/Easy rate vs predicted retention per scheduler (SM-2, SM-15, SM-19, SM-20, FSRS) and per priority decile, with a verdict badge per scheduler and a click drill-down to the raw reviews behind each cell.
 - YouTube links can now be incremental video topics: put a YouTube link in a note's `ir-media:` frontmatter, mark it as a topic, then watch, clip segments by timestamp, and review them later. Or copy a link and run **Import YouTube topic from clipboard**. Videos stream in the review card after you load them; nothing is downloaded.
 - PDF region extracts now paint a highlight in the source PDF, including mixed and multi-image bundles.
 - Universal selection snapshot fallback: extracting or clozing from generated blocks, transclusions, math, or ambiguous passages now saves a reviewable snapshot extract or cloze instead of failing, with an optional Settings toggle to roll back to strict source-only mapping.

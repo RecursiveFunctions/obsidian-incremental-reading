@@ -2365,6 +2365,95 @@ mark.ir-extract-highlight a {
   min-width: 5.5em;
 }
 
+/* R-dev calibration grid (#167): clickable scheduler / decile rows + badges. */
+.ir-rdev-grid {
+  display: flex;
+  flex-direction: column;
+  margin-top: 0.4em;
+}
+
+.ir-rdev-row {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6em;
+  width: 100%;
+  padding: 0.35em 0.4em;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  box-shadow: none;
+  text-align: left;
+  font-size: var(--font-ui-smaller);
+  cursor: pointer;
+}
+
+.ir-rdev-row:hover:not(:disabled),
+.ir-rdev-row:focus-visible,
+.ir-rdev-row.is-active {
+  background: var(--background-modifier-hover);
+}
+
+.ir-rdev-row:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.ir-rdev-label {
+  font-weight: var(--font-semibold);
+  min-width: 4.2em;
+}
+
+.ir-rdev-values {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.ir-rdev-badge {
+  margin-left: auto;
+  padding: 0.1em 0.55em;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  white-space: nowrap;
+}
+
+.ir-rdev-badge--calibrated {
+  color: var(--color-green, #4caf50);
+  border-color: color-mix(in srgb, var(--color-green, #4caf50) 45%, transparent);
+}
+
+.ir-rdev-badge--miscalibrated {
+  color: var(--color-orange, #e67e22);
+  border-color: color-mix(in srgb, var(--color-orange, #e67e22) 45%, transparent);
+}
+
+.ir-rdev-badge--extrapolating {
+  color: var(--color-yellow, #b58900);
+  border-color: color-mix(in srgb, var(--color-yellow, #b58900) 45%, transparent);
+}
+
+.ir-rdev-drill {
+  margin-top: 0.5em;
+}
+
+.ir-rdev-table th {
+  color: var(--text-muted);
+  font-weight: var(--font-semibold);
+  text-align: left;
+  padding: 0.3em 0.6em;
+}
+
+.ir-rdev-table td {
+  font-size: var(--font-ui-smaller);
+}
+
+.ir-rdev-id {
+  font-family: var(--font-monospace);
+  word-break: break-all;
+}
+
 .ir-repsort-preview {
   display: inline-flex;
   align-items: center;

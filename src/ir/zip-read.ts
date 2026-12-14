@@ -105,7 +105,19 @@ function decompressDeflateRawWithNodeZlib(
       `Cannot decompress deflate-raw ZIP entry "${entryName}": zlib.inflateRawSync unavailable.`,
     );
   }
-  const out = zlib.inflateRawSync(compressed, { maxOutputLength: maxBytes });
+  let out: Uint8Array;
+  try {
+    out = zlib.inflateRawSync(compressed, { maxOutputLength: maxBytes });
+  } catch (err) {
+    // Node zlib throws ERR_BUFFER_TOO_LARGE (instead of returning an
+    // oversized buffer) once output would exceed maxOutputLength.
+    if ((err as { code?: unknown } | null)?.code === "ERR_BUFFER_TOO_LARGE") {
+      throw new Error(
+        `ZIP entry "${entryName}" exceeds maximum uncompressed size (${maxBytes} bytes).`,
+      );
+    }
+    throw err;
+  }
   if (out.byteLength > maxBytes) {
     throw new Error(
       `ZIP entry "${entryName}" exceeds maximum uncompressed size (${maxBytes} bytes).`,
